@@ -1,10 +1,93 @@
-# 通用人身保險、財產保險與責任保險理賠模型 v0.0.6
+# 通用人身保險、財產保險與責任保險理賠模型 v0.0.7
 
-PostgreSQL 16 · 163 張表 · 611 個實體欄位 · 124 個明建索引 · 13 個檢視表
+PostgreSQL 16 · 185 張表 · 703 個實體欄位 · 125 個明建索引 · 17 個檢視表
 
 [通用更新鎖](#locking) · [憑據串接](#evidence) · [承保標的](#subjects) · [給付範圍](#rules) · [組織與團險](#org) · [關係圖](#erd) · [逐欄字典](#fields) · [正規化](#fd) · [驗收案例](#checks) · [完整 DDL](#ddl)
 
 <a id="rules"></a>
+
+## 0. 先分清事實、契約認定和給付決定
+
+一份病理報告可以同時支持多個不同的條款結論。醫療分期留在原始診斷、量測與證據。契約分類由每個給付項目的判準決定。理賠員再綜合各判準作成核定。下表使用假設條款及金額，僅供驗收。
+
+|同一診斷 D1|給付項目|採用的認定|本金核定|
+|---|---|---|---|
+|附約 A|初期癌症|A1 判為初期，A2 等待期通過|核准 100,000|
+|附約 A|重度癌症|A3 未達重度定義|拒賠|
+|附約 B|首次癌症|B1 符合首次，B2 等待期未滿|拒賠，保留 B1 符合的結論|
+|附約 C|一次金|C1 符合舊版定義|核准 200,000|
+
+B2 申訴改判時，新增 B2 認定與理算，沿用 B1，透過 prior_decision_id 串接原核定。診斷 D1、A 和 C 全部維持原樣。待補件時保留未核定責任，不用拒賠代替。已確認的事實若更正，另存新來源版本並保留當時快照。
+
+### BR-22　事實共用，認定逐項保存
+
+- 每個 exposure 固定一個保障、給付項目、承保對象及發生單位。benefit_criteria 列出該版項目必審的判準。判準引用不可變版本，criterion_outcomes 限定可用代碼。分類、等待期間、除外及因果關係分列。不同結果均保存為資料。
+- 先寫 contract_assessments，再掛多份 assessment_evidence 與適用的診斷、手術、量測。determination_id 是契約認定鍵，assessment_id 是既有量測鍵。新認定按責任、判準和時間追加。服務管理同一判準的前後版與生效順序。核定須經 run_assessments 每判準選一版，包含拒賠。decisions.run_id 唯一，故可直接查核定採用的認定，不重複建相同連結。原有專項查證仍保存查證來源。
+- 核定前檢查選用的責任、判準、事故、人員、證據收件時點。服務核對判準版本的法律適用性、必要的事實種類、身份角色是否齊備及各判準如何共同影響結果。變更商品定義須另建保障版本，既有判準清單不得補改。
+- 跨案件以 policy_ref、coverage_ref、benefit_ref、承保對象及 occurrence_ref 識別契約審理單位。服務需跨批改維持穩定鍵，發生鍵涵蓋實際事件、請求權對象與契約週期。不同附約可共用事實。相同單位已有決定時，後件以 DUPLICATE 或 TRANSFERRED 分流，補件回原責任重審。不同代碼指向同一事實仍需來源比對。
+- review_candidates 由獨立的手術清冊與保障規則產生。每筆 candidate_results 須綁定同案同項責任或列排除理由。合併計算可多筆指向同一責任。清冊完整性及對象、事故、手術對應仍須由服務與原件核對。
+
+### BR-23　逐項期限與延滯利息
+
+期限按 allocation 認定。其上游依序為受益人期款、給付、核定、理算和責任，可回查保障與給付項目。benefit_installments.due_on 是契約期款到期日。payment_deadlines.due_on 是考量文件齊備與契約或法令後認定的付款期限。文件實收日、該項齊備日、起息日與實付日分開保存。每一版期限可選多份文件。
+
+|分配|齊備日|付款期限|起息日|年率假設|本金|
+|---|---|---|---|---:|---:|
+|A 初期癌症|1/05|1/20|1/21|10%|100,000|
+|C 一次金|1/10|1/25|1/26|5%|200,000|
+
+同一受益人可以合併匯款，須保留分配明細。假設按實際日數除以 365、區間含首不含尾，各段四捨五入至小數四位。A 在 1/31 付本金 40,000，2/02 至 2/04 停計，2/07 結清。C 在 1/30 結清。
+
+|分配與期間|天數|計息本金|本段利息|
+|---|---:|---:|---:|
+|A 1/21 至 1/31|10|100,000|273.9726|
+|A 1/31 至 2/02|2|60,000|32.8767|
+|A 2/02 至 2/04|2|停計|0|
+|A 2/04 至 2/07|3|60,000|49.3151|
+|C 1/26 至 1/30|4|200,000|109.5890|
+
+A 累計 356.1644，若已核 273.9726，本次只新增 82.1918。C 獨立核付 109.5890。這些天數、日曆及年率均非系統預設或特定司法管轄區的法定結論。
+
+1. 以 benefit_deadline_rules 選定不可變的規則版本。規則服務根據法源、契約、歸責、時區、假日、階段利率、付款分配及退匯重建本金與日數，將輸入清冊封存於試算憑據。服務逐段重算，資料庫檢查區間連續、上限及差額。完整試算由起息日覆蓋至截止界線。利率或本金改變時拆段，停計另存原因和憑據。
+2. interest_decisions 可在本金核定後獨立產生。金額為累計核定額，與試算不符須列原因。先準備授權，再寫核定和同鍵調整，以同一 SERIALIZABLE 交易提交一個分配的一版核定。零差額不建授權，非零差額須精確相符。負差額授權引用原核定期間，僅可沖減可用未付款，已付溢息先走收回或付款沖正流程。已關閉責任先行政重開，單獨補息無須改本金。
+3. 計息明細不得當作給付本金或重占保障限額。利息結果按核定時間追加，重送同一試算由主鍵攔截。服務核對應付本金與利息在實際付款中的分拆，避免利滾利。資料庫未自動執行法域規則、法定利率更新或已付溢息的自動追收。
+
+### BR-24　改判、限額及結案
+
+- period_rights 是本版完整本金分布，每責任、受益人、權利日為一個期別，同日多筆合計。一次金也填權利日。零額省略。v_period_postings 按期對照差額，v_right_changes 再核對受益人總額。七月追收一萬、八月補一萬須分別入帳。同一期先沖未付，再追已付。十萬已付改判六萬再恢復十萬時，尚未收回的四萬以 recovery_releases 沖銷。已收一萬則沖三萬並補一萬。每筆追收宜限定同一受益人同一期，避免回收款歸屬不明。
+- limit_bases 逐計畫、憑據及來源行分配日期和用量。服務依來源拆期並核實日期，資料庫按帳戶勾稽來源總量。兩年各認列一萬、四萬時，零與五萬的帳戶分配應失敗。PERSON 使用統一對象，額度由計畫及期間區分。同幣純實支在 expense_caps 登錄，定額及混合給付另由規則核算。
+- 撤件與移轉採最新 coverage_assessments，v_active_links 保留歷史且只取有效申請。未決且無其他有效申請的試算可用 NOT_APPLICABLE 加原因終止。有決定時須處理既有義務。涉及實體重審的 REOPENED 須選 reopen_kind = REASSESS，重新結案須有重開後的最新核定封存。行政重開仍可沿用本金決定。
+
+- 責任險以 affected_parties 明列該責任涵蓋的受傷者，對應事故及實際就醫者。僅法律責任標的可使用此路徑，服務核對求償資格及因果關係。
+
+### 核心關聯與操作順序
+
+```mermaid
+erDiagram
+    coverage_benefits ||--o{ benefit_criteria : requires
+    exposures ||--o{ contract_assessments : evaluates
+    contract_assessments ||--o{ assessment_diagnoses : cites
+    diagnoses ||--o{ assessment_diagnoses : supports
+    contract_assessments ||--o{ assessment_evidence : cites
+    contract_assessments ||--o{ run_assessments : chosen
+    calculation_runs ||--o{ run_assessments : adopts
+    calculation_runs ||--o| decisions : decides
+    decisions ||--o{ period_rights : distributes
+    decisions ||--o{ benefits : grants
+    benefits ||--o{ benefit_installments : schedules
+    benefit_installments ||--o{ allocations : splits
+    allocations ||--o{ payment_deadlines : assesses
+    payment_deadlines ||--o{ deadline_evidence : cites
+    payment_deadlines ||--o{ interest_calculations : recalculates
+    interest_calculations ||--o{ interest_segments : accrues
+    interest_calculations ||--o{ interest_suspensions : pauses
+    interest_calculations ||--o| interest_decisions : decides
+    calculation_runs ||--o{ limit_bases : apportions
+```
+
+**版本範圍**　本檔涵蓋單一版本完整建庫 DDL。兩版各用獨立空白 schema，請勿在既有庫重跑。從 0.0.6 升級需先回填權利日、判準、歷史利息及限額分攤，再啟用新檢核。無法從舊資料判定時須人工查證。下方既有案例均須補齊本節的核定前置條件。
+
+**業界可核對範圍**　[Oracle Health Insurance 4.24.1](https://docs.oracle.com/en/industries/insurance/health-insurance-components/claims-4.24.1/operations/claims-flow/benefits/select-benefit-specifications.html) 說明逐明細選擇適用給付規格。[HL7 FHIR R4 ClaimResponse](https://hl7.org/fhir/R4/claimresponse-definitions.html#ClaimResponse.item.adjudication) 定義明細審定類別、原因及金額。前者限該產品及版本，後者為交換規格。兩項來源均不足以證實本節跨保單版本、改判與分段計息的整套流程。評選產品時應要求供應商用同一組輸入示範標準功能、設定與客製範圍，交付歷史結果及分錄供核對。
 
 ## 1. 從給付責任決定需要的資料
 
@@ -26,14 +109,14 @@ PostgreSQL 16 · 163 張表 · 611 個實體欄位 · 124 個明建索引 · 13 
 1. 按 claim_targets 展開投保清單。依條款和原件建立 benefit_occurrences。一個發生鍵識別一次可獨立審理事實，包含必要的事故、期別、手術、請求人等來源識別，不含明文個資。basis_id 指向可回查的不可變清單。相同事實重送必須沿用原鍵，服務負責從完整來源重建清單、比較項數及判斷合併或拆分。僅有契約項次仍不足以知道實際發生次數。
 2. 每筆 exposure 只能認領一筆清單事實，同一事實至多一筆責任。配對申請與事故，建立個人或群體資格、到期給付、額度歸屬後才開始理算。多人求償分鍵，共同受益於核定後分配。完全不適用的候選，以具證據的篩選單位記載理由，明確未投保的申請可直接作負向比對。
 3. v_unreviewed_benefits 中 occurrence_ref 為空代表對象及項次尚未展開，非空代表該次尚未立責任。已立責任而未審完的項目由 v_item_decisions 查閱。兩者都要清理。若來源從未登錄第三次手術，資料庫無法從前兩次自動猜出第三次，須以受理清單和證據交叉核對。
-4. 用 calculation_runs.basis_on 選擇規則包。run_basis_dates 可另列 COVERAGE、GROUP 與多筆 LIMIT 日期。前兩者未列時沿用主要基準日，GROUP 日期必須先於資格配對。效力、資格、額度分別驗證。若同一項次跨多個保障效力區間且判斷不同，按契約分開審理，單一理算內可用多個額度歸屬日。
+4. 用 calculation_runs.basis_on 選擇規則包。run_basis_dates 可另列 COVERAGE、GROUP 日期，限額改由 limit_bases 分計畫列出。前兩者未列時沿用主要基準日，GROUP 日期必須先於資格配對。效力、資格、額度分別驗證。若同一項次跨多個保障效力區間且判斷不同，按契約分開審理，單一理算內可用多個額度歸屬日。
 5. 修改條款須逐項列在 run_terms。採用集合須等於 rule_modifiers，已停效的條款不得採用。服務依條款確定排除理由及優先序。團險有資格者依單位方案查 plan_benefits，無資格者依查證結果拒賠。未具名對象無從立責任時，保留申請層負向比對及查證原件。
 
 **BR-21　查證、申覆與履行。** snapshot_id 指向當次不可變事實包，應含來源版本、採用值、日期、資格與完整清單，儲存端須能驗證內容及防覆寫。案件已存在截止日前的核身裁定時須明選採用版本，逐筆列入 run_identities，理算輸入須由 input_evidence 對應 run_evidence。每個 required_reviews 關卡取最後一次結論，經辦不得授權自己的理算。提交後更正另立版本，禁止覆寫過去採用的事實包。
 
 - 核定送達或依法免通知的原件逐一連 decision_notices。資料庫驗證每次核定至少有一筆及時間順序，服務驗證所有應通知人、法定期限與免通知理由。申覆先關聯原判及 review_evidence，UPHELD 維持原判，REVISED 需有申覆後直接取代原判且已封存的新核定。履行後才可關閉。
-- 受益人權利增加才列新增分配。減少時先解決在途款、沖減未付，再對原實付追收。同一受益人不得用同額補付及追收抵銷。重匯沿用原義務，不另造權利。
-- REVISION 限負向改判沖減，其他加減款須先有 settlement_authorizations 授權，調整鍵填授權交易鍵。部署時應僅授權獨立服務建立授權紀錄，建置 DDL 未授予角色權限。利息採起含迄不含，遇停計須拆行，服務保留利率與排除日明細。稅費及抵銷只能扣減。跨幣指令同交易建立 fx_confirmations，依核賠幣合計乘匯率後取指定小數位。不得在本表任意改變給付本金。
+- 逐期權利增加且扣除未收追收款後仍有差額才列新增分配。減少時先解決在途款、沖減未付，再對原實付追收。同一受益人同一期不得用同額補付及追收抵銷。重匯沿用原義務，不另造權利。
+- REVISION 限負向改判沖減，其他加減款須先有 settlement_authorizations 授權，調整鍵填授權交易鍵。部署時應僅授權獨立服務建立授權紀錄，建置 DDL 未授予角色權限。利息採起含迄不含，遇停計須拆行，計息分段及停計明細依 BR-23 保存。稅費及抵銷只能扣減。跨幣指令同交易建立 fx_confirmations，依核賠幣合計乘匯率後取指定小數位。不得在本表任意改變給付本金。
 - installment_events 控制單一期款，HELD 暫停、RELEASED 恢復、CANCELLED 永久取消。取消前須已處理餘額及在途款。新預占及實付重查最新核定期間與停付狀態。若在途結果未知，暫停後續送款，先對帳。豁免以 waiver_events 登錄實際執行、暫停、恢復或撤銷。
 
 **BR-22　逐帳戶占用。** limit_programs 定義金額、日數、次數或其他計量，僅金額有幣別。limit_scopes 區分個人、標的、事故或由契約端識別的家庭、團體及保單。每一制度依 exposure_scopes 選定一個共享範圍，再從不重疊的帳戶期間選取。個人、標的及事故比對內部鍵，集合成員資格須另由服務核對原件。每個範圍須沿用契約端唯一識別，不能為同一共享對象另造額度。
@@ -43,7 +126,7 @@ PostgreSQL 16 · 163 張表 · 611 個實體欄位 · 124 個明建索引 · 13 
 |前年度|100,000|0|−100,000|
 |新年度|0|100,000|+100,000|
 
-有額度限制時先放入所有 LIMIT 日期。v_required_accounts 列出理算、制度與適用帳戶，run_limits 按帳戶記完整目標量，同一制度每期只記一次。NET 制度各期合計須等於本版權利，RULE 由引擎依條款及證據核實用量，拒賠當期用量為零。v_required_movements 以核定、帳戶列出新占用減前版占用，前版獨有的帳戶須負向釋放。所有差額包括零均須提交。不跨責任抵銷。額度對象若更正，原責任先撤銷及釋放，再立正確歸屬。
+有額度限制時先放入各計畫的 limit_bases。v_required_accounts 列出理算、制度與適用帳戶，run_limits 按帳戶記完整目標量，同一制度每期只記一次。NET 制度各期合計須等於本版權利，RULE 由引擎依條款及證據核實用量，拒賠當期用量為零。v_required_movements 以核定、帳戶列出新占用減前版占用，前版獨有的帳戶須負向釋放。所有差額包括零均須提交。不跨責任抵銷。額度對象若更正，原責任先撤銷及釋放，再立正確歸屬。
 
 ### 契約項次與獨立審理
 
@@ -97,7 +180,7 @@ order by coverage_ref,benefit_ref,occurrence_ref,exposure_id;
 2. 每次事件認定先登記 incident_revisions，同交易補齊 revision_evidence 及 revision_causes，再交由 run_incidents 引用。採用後不得補掛。理算固定當時的規則、資料截止時間、核身及醫療證據。artifact_ref 為 sha256 加冒號及 64 位小寫十六進位摘要，服務須保存並驗算包含引擎、條款與進位方式的規則包。名稱、身分證號、生日或性別都不能取代主體鍵。
 3. 依序登錄理算明細、人工調整、資格期間、run_limits 和 run_reviews。最後一關必須為核定人本人的 AUTHORIZED，授權政策、額度及職務分離由服務查核。第一筆授權後即停止補寫理算依據，重算另開理算。現金核定保存本版權利總額，必須等於理算合計，差異先以具理由及經辦人的調整說明。純豁免或無現金拒賠可不填金額。填零時應有合計為零的計算。
 4. 同一 SERIALIZABLE 交易依序新增 decisions、採信與排除證據、完整 beneficiary_findings、履行義務、增加的期款及分配、沖減或追收、額度過帳，最後插入 decision_seals。核定寫入即凍結理算，提交前須封存核定。後續證據及申覆另開 review_cases，APPEAL 連回原判。後續改判指向同一責任最後一版，不能回寫舊判。
-5. v_decision_delta 只顯示總額差。v_right_changes 以核定及受益人比較本版與前版權利差 right_delta 和實際入帳差 booked_delta，增加建新期款，減少先用 REVISION 沖減未付本金，已支付才用 OVERPAYMENT 配對 recovery_sources。原實付未沖正、同責任且不能重複追收。服務另外核對退還義務人、稅費及利息、在途款與匯率。v_current_expenses 列出未被取代且獲核給的理算所用費用。
+5. v_decision_delta 只顯示總額差。v_right_changes 以核定及受益人比較本版與前版權利差 right_delta 和實際入帳差 booked_delta，增加建新期款，減少先用 REVISION 沖減未付本金，已支付才用 OVERPAYMENT 配對 recovery_sources。原實付未沖正、同責任且不能重複追收。依 BR-24 分期勾稽，服務另外核對退還義務人、稅費及利息、在途款與匯率。v_current_expenses 列出未被取代且獲核給的理算所用費用。
 6. 持續給付複查另開理算，以半開期間 [起日, 迄日) 登錄 FULL、PARTIAL 或 SUSPENDED。曾採用期間的責任重核時須重列完整期間。已登錄期間時新期款須以 entitlement_on 落於可付期間。復工比例、所得抵減由既有輸入與規則處理。服務確認應建期間齊全，跨期先拆分。實際付款日、契約應付日及歸屬日各自獨立。
 7. 建立指令、所有預占行及必要的代領授權後先提交再送銀行。FAILED 或 CANCELLED 才釋放失敗預占。逾時保留，成功以實付及明細同交易入帳。v_allocation_posted 依分配顯示應付、實付及未付，v_allocation_balance 再扣在途 in_transit 得可用 available。全額退匯按原交易沖回，已追收者禁止再全額退匯。服務驗證代領授權範圍、有效期及換匯原件。
 8. 審理結束可先登錄審理完成狀態，CLOSED 保留給最終結清。逐項清理待辦、準備金及未付與在途金額，再關閉責任和案件。獨立追收移交後可繼續。重開按案件、責任順序寫 REOPENED 和理由。案件外通知、訴訟移交及跨保單漏件由服務檢查。資料庫只對已匯入的契約、已列對象及申請比對紀錄驗證完整性。
@@ -231,7 +314,7 @@ order by coverage_ref,benefit_ref,occurrence_ref,exposure_id;
 |policy_versions.version_code|保單契約版次|條款或承保內容改版時另建版本|
 |assessment_metrics.version_code|量表計分標準版次|量表規則改版時登錄新版指標|
 
-**按寫入方式配置。** 以下列出可更新表。完整 163 張表各自的寫入規則見第 3 節。
+**按寫入方式配置。** 以下列出可更新表。完整 185 張表各自的寫入規則見第 3 節。
 
 |方式|適用對象|資料庫與寫入端的責任|
 |---|---|---|
@@ -1089,6 +1172,7 @@ erDiagram
     timestamptz occurred_at
     text actor_ref
     text reason
+    text reopen_kind
   }
   payment_events {
     uuid instruction_id PK, FK
@@ -1674,6 +1758,212 @@ erDiagram
 <a id="fields"></a>
 
 ## 3. 欄位字典
+
+### 0.0.7 新增表（均採追加，禁止更新與刪除）
+
+#### `benefit_criteria`　某項給付必審的一個條款判準
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `coverage_id` | uuid | 是 | 指定保障 |
+| `benefit_ref` | text | 是 | 保障內給付項次 |
+| `criterion_ref` | text | 是 | 不可變的條款判準版本 |
+
+#### `criterion_outcomes`　此判準允許的一個結果
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `criterion_ref` | text | 是 | 不可變的條款判準版本 |
+| `result_code` | text | 是 | 分類或符合性代碼 |
+
+#### `contract_assessments`　同一審理單位按一個判準作成的一次認定
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `determination_id` | uuid | 是 | 供理算及證據共同引用 |
+| `exposure_id` | uuid | 是 | 保障項目與本次審理單位 |
+| `criterion_ref` | text | 是 | 不可變的條款判準版本 |
+| `result_code` | text | 是 | 本版依條款得出的結果 |
+| `assessed_at` | timestamptz | 是 | 保留判斷時點 |
+| `assessor_ref` | text | 是 | 追溯審查者或規則引擎 |
+
+#### `assessment_evidence`　認定引用的一份來源
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `determination_id` | uuid | 是 | 引用認定版本 |
+| `evidence_id` | uuid | 是 | 憑據版本，保留原件來源 |
+
+#### `assessment_diagnoses`　認定採用的一筆診斷
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `determination_id` | uuid | 是 | 引用認定版本 |
+| `incident_party_id` | uuid | 是 | 定位事故當事人 |
+| `diagnosis_code` | text | 是 | 醫療診斷代碼 |
+| `confirmed_on` | date | 是 | 區分不同確診日 |
+
+#### `assessment_procedures`　認定採用的一次手術
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `determination_id` | uuid | 是 | 引用認定版本 |
+| `procedure_id` | uuid | 是 | 區分同次事故多次手術 |
+
+#### `assessment_observations`　契約認定引用的一筆量測
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `determination_id` | uuid | 是 | 引用認定版本 |
+| `assessment_id` | uuid | 是 | 原量測紀錄 |
+| `instrument_code` | text | 是 | 量表 |
+| `version_code` | text | 是 | 量表版本 |
+| `metric_code` | text | 是 | 量測項目 |
+
+#### `run_assessments`　理算與其唯一核定共同採用的一版認定
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `run_id` | uuid | 是 | 採用的理算版本 |
+| `determination_id` | uuid | 是 | 引用認定版本 |
+
+#### `benefit_deadline_rules`　給付項目可採的時限及利息規則
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `coverage_id` | uuid | 是 | 指定保障 |
+| `benefit_ref` | text | 是 | 保障內給付項次 |
+| `rule_ref` | text | 是 | 含法域、適用日曆、利率表與捨入方式的不可變版本 |
+
+#### `payment_deadlines`　一筆期款分配的期限認定版本
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `deadline_id` | uuid | 是 | 供多次重算引用 |
+| `allocation_id` | uuid | 是 | 期別及受益人本金分配 |
+| `rule_ref` | text | 是 | 適用時限及利率規則版本 |
+| `complete_on` | date | 是 | 本項所需文件齊備或視為齊備日 |
+| `due_on` | date | 是 | 依規則最後應付日 |
+| `starts_on` | date | 是 | 首個計息日 |
+| `assessed_at` | timestamptz | 是 | 固定認定時間 |
+| `assessor_ref` | text | 是 | 負責本版時限認定者 |
+
+#### `deadline_evidence`　期限認定採信的一份文件或時點證明
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `deadline_id` | uuid | 是 | 適用的期限版本 |
+| `evidence_id` | uuid | 是 | 憑據版本，保留原件來源 |
+
+#### `interest_calculations`　截至指定日的累計利息試算
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `calculation_id` | uuid | 是 | 分離重算與原試算 |
+| `deadline_id` | uuid | 是 | 適用的期限版本 |
+| `until_on` | date | 是 | 本次試算截止界線不含當日 |
+| `calculated_at` | timestamptz | 是 | 固定計算時點 |
+| `evidence_id` | uuid | 是 | 憑據版本，保留原件來源 |
+
+#### `interest_suspensions`　本次試算的一段停計期間
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `calculation_id` | uuid | 是 | 計息試算版本 |
+| `from_on` | date | 是 | 區間首日含當日 |
+| `until_on` | date | 是 | 區間終點不含當日 |
+| `reason_code` | text | 是 | 停計依據 |
+| `evidence_id` | uuid | 是 | 憑據版本，保留原件來源 |
+
+#### `interest_segments`　一段本金及年利率均固定的計息明細
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `calculation_id` | uuid | 是 | 計息試算版本 |
+| `from_on` | date | 是 | 區間首日含當日 |
+| `until_on` | date | 是 | 區間終點不含當日 |
+| `principal` | numeric(22,4) | 是 | 該段未付計息本金 |
+| `annual_rate` | numeric(18,12) | 是 | 年利率比例值如0.05 |
+| `amount` | numeric(22,4) | 是 | 規則捨入後的本段利息 |
+
+#### `interest_decisions`　採用一次試算的獨立利息核定
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `calculation_id` | uuid | 是 | 計息試算版本 |
+| `decided_at` | timestamptz | 是 | 核定先後順序 |
+| `reviewer_ref` | text | 是 | 核定責任人 |
+| `amount` | numeric(22,4) | 是 | 核定後累計應計利息 |
+| `reason` | text | 否 | 調整或否決時必填 |
+| `authorization_ref` | text | 否 | 有差額才連結入帳授權 |
+
+#### `period_rights`　本版核定每位受益人於每個權利日的完整本金
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `decision_id` | uuid | 是 | 本次核定版本 |
+| `beneficiary_id` | uuid | 是 | 權利對象 |
+| `entitlement_on` | date | 是 | 期別權利日 |
+| `amount` | numeric(22,4) | 是 | 本期改判後目標額 |
+
+#### `recovery_releases`　改判撤銷尚未收回的一筆來源本金
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `decision_id` | uuid | 是 | 本次核定版本 |
+| `recovery_id` | uuid | 是 | 原追收 |
+| `payment_ref` | text | 是 | 原付款 |
+| `allocation_id` | uuid | 是 | 期別及受益人本金分配 |
+| `amount` | numeric(22,4) | 是 | 本次減免債權金額 |
+
+#### `limit_bases`　每項限額計畫適用的一筆來源分攤
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `run_id` | uuid | 是 | 採用的理算版本 |
+| `program_ref` | text | 是 | 適用限額計畫 |
+| `basis_on` | date | 是 | 決定帳戶期間 |
+| `evidence_id` | uuid | 是 | 憑據版本，保留原件來源 |
+| `source_line` | text | 是 | 來源內明細識別 |
+| `usage_qty` | numeric(22,4) | 是 | 該明細按規則認列的用量 |
+
+#### `expense_caps`　限同幣別純實支的項目
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `coverage_id` | uuid | 是 | 指定保障 |
+| `benefit_ref` | text | 是 | 保障內給付項次 |
+
+#### `review_candidates`　依事實清冊獨立列出的一項候選手術
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `claim_id` | uuid | 是 | 所屬案件 |
+| `coverage_id` | uuid | 是 | 指定保障 |
+| `benefit_ref` | text | 是 | 保障內給付項次 |
+| `procedure_id` | uuid | 是 | 待審手術 |
+| `evidence_id` | uuid | 是 | 憑據版本，保留原件來源 |
+
+#### `candidate_results`　手術合併至責任或排除的依據
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `claim_id` | uuid | 是 | 案件 |
+| `coverage_id` | uuid | 是 | 指定保障 |
+| `benefit_ref` | text | 是 | 保障內給付項次 |
+| `procedure_id` | uuid | 是 | 來源手術 |
+| `exposure_id` | uuid | 否 | 合併或單獨審理的責任 |
+| `reason` | text | 否 | 排除原因 |
+
+#### `affected_parties`　第三人責任下的一名受傷者
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `exposure_id` | uuid | 是 | 保障項目與本次審理單位 |
+| `incident_party_id` | uuid | 是 | 就醫者及事故 |
+
+### 既有核心表及本版調整
+
 
 必填代表 NOT NULL。PK 為主鍵，UK 為其他候選鍵，FK 為外鍵。配對表的父列更新鎖由服務維護。
 
@@ -2329,7 +2619,7 @@ erDiagram
 | `installment_no` UK | `integer` | 是 | 期次 | 辨別同日到期的不同期款 |
 | `due_on` | `date` | 是 | 應付日 | 區分應付與實際付款日 |
 | `approved_amount` | `numeric(22,4)` | 是 | 本期核定額 | 核對權利人分配總額及未付義務 |
-| `entitlement_on` | `date` | 否 | 給付歸屬日 | 持續給付依歸屬日而非匯款日判斷資格 |
+| `entitlement_on` | `date` | 是 | 給付歸屬日 | 持續給付依歸屬日而非匯款日判斷資格 |
 
 - `(benefit_id)` → `benefits(benefit_id)`
 
@@ -2952,6 +3242,7 @@ erDiagram
 | `occurred_at` | `timestamptz` | 是 | 發生時間 | 核對處理時限 |
 | `actor_ref` | `text` | 是 | 執行者 | 追溯轉換責任 |
 | `reason` | `text` | 否 | 原因 | 撤回、拒絕、重啟或失敗時說明依據 |
+| `reopen_kind` | `text` | 否 | 重開目的 | 重開必填，ADMIN 行政處理或 REASSESS 本金重審 |
 
 - `(exposure_id)` → `exposures(exposure_id)`
 
@@ -3631,7 +3922,7 @@ erDiagram
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
 | `run_id` PK FK | `uuid` | 是 | 理算鍵 | 同責任可因更正重算 |
-| `purpose` PK | `text` | 是 | 用途 | 限定保障、團險、額度或其他判斷 |
+| `purpose` PK | `text` | 是 | 用途 | 保障、團險及其他非額度判斷 |
 | `basis_on` PK | `date` | 是 | 日期 | 同一用途允許多個歸屬日 |
 | `evidence_id` FK | `uuid` | 是 | 日期依據 | 核對當時可取得的事實 |
 
@@ -3885,6 +4176,38 @@ erDiagram
 
 ## 4. 正規化與相依
 
+### BR-22 至 BR-24 的相依
+
+¹ 在本節粒度與規則下通過。每列屬性為候選鍵聯集加右欄非主屬性。每個最小鍵決定該列所有非主屬性。複合鍵的各部分只識別來源、版本或分段，不能單獨決定該次結果。全主屬性關聯依組合排重。授權鍵可空，僅有值時唯一。外部規則版本及判準版本均不可變，版本定義由來源系統管理，尚未驗證外部函數相依。
+
+|表|候選鍵|非主屬性|3NF|
+|---|---|---|---|
+|benefit_criteria|(coverage_id,benefit_ref,criterion_ref)|全為主屬性|通過¹|
+|criterion_outcomes|(criterion_ref,result_code)|全為主屬性|通過¹|
+|contract_assessments|(determination_id) 或 (exposure_id,criterion_ref,assessed_at)|result_code, assessor_ref|通過¹|
+|assessment_evidence|(determination_id,evidence_id)|全為主屬性|通過¹|
+|assessment_diagnoses|(determination_id,incident_party_id,diagnosis_code,confirmed_on)|全為主屬性|通過¹|
+|assessment_procedures|(determination_id,procedure_id)|全為主屬性|通過¹|
+|assessment_observations|(determination_id,assessment_id,instrument_code,version_code,metric_code)|全為主屬性|通過¹|
+|run_assessments|(run_id,determination_id)|全為主屬性|通過¹|
+|benefit_deadline_rules|(coverage_id,benefit_ref,rule_ref)|全為主屬性|通過¹|
+|payment_deadlines|(deadline_id) 或 (allocation_id,assessed_at)|rule_ref, complete_on, due_on, starts_on, assessor_ref|通過¹|
+|deadline_evidence|(deadline_id,evidence_id)|全為主屬性|通過¹|
+|interest_calculations|(calculation_id) 或 (deadline_id,calculated_at)|until_on, evidence_id|通過¹|
+|interest_suspensions|(calculation_id,from_on)|until_on, reason_code, evidence_id|通過¹|
+|interest_segments|(calculation_id,from_on)|until_on, principal, annual_rate, amount|通過¹|
+|interest_decisions|(calculation_id)|decided_at, reviewer_ref, amount, reason, authorization_ref|通過¹|
+|period_rights|(decision_id,beneficiary_id,entitlement_on)|amount|通過¹|
+|recovery_releases|(decision_id,recovery_id,payment_ref,allocation_id)|amount|通過¹|
+|limit_bases|(run_id,program_ref,evidence_id,source_line)|basis_on, usage_qty|通過¹|
+|expense_caps|(coverage_id,benefit_ref)|全為主屬性|通過¹|
+|review_candidates|(claim_id,coverage_id,benefit_ref,procedure_id)|evidence_id|通過¹|
+|candidate_results|(claim_id,coverage_id,benefit_ref,procedure_id)|exposure_id, reason|通過¹|
+|affected_parties|(exposure_id,incident_party_id)|全為主屬性|通過¹|
+
+### 既有核心表
+
+
 發生鍵僅在案件、保障、給付項次與受保對象組合內唯一，與責任鍵構成兩組候選鍵。發生清單的原件不複寫到責任。共用池由契約項次決定，理算採用行不存池碼。制度決定單位、幣別及核對方式，帳戶只保存共享範圍、期間及上限。目標占用是本次理算事實，異動是獨立過帳，兩者須逐帳戶核對。
 
 保障與項次共同決定給付種類及約定版本，受理分類獨立於給付種類。責任以保障、項次和對象複合外鍵引用適用清單，不複製商品名稱、條款版本或給付種類。覆核序號只在理算內唯一，事故原因與憑據為兩個獨立集合。個人權利金額是核定事實，分配是履行增額，差額為衍生值。下表按已知相依列出條件，未證明所有外部業務相依。
@@ -3990,7 +4313,7 @@ erDiagram
 | `benefit_eligibility_periods` | (run_id, valid_from) | valid_until, state_code | BR-11 條件成立時符合 |
 | `benefits` | (benefit_id)、(decision_id, benefit_kind) | 全為主屬性 | BR-12 條件成立時符合 |
 | `claim_events` | (claim_id, event_no) | state_code, occurred_at, actor_ref, reason | BR-12 條件成立時符合 |
-| `exposure_events` | (exposure_id, event_no) | state_code, occurred_at, actor_ref, reason | BR-12 條件成立時符合 |
+| `exposure_events` | (exposure_id, event_no) | state_code, occurred_at, actor_ref, reason, reopen_kind | BR-12 條件成立時符合 |
 | `payment_events` | (instruction_id, event_no) | state_code, occurred_at, actor_ref, reason | BR-12 條件成立時符合 |
 | `payment_instructions` | (instruction_id)、(idempotency_key) | payee_id, currency_code, requested_amount | BR-13 條件成立時符合 |
 | `instruction_lines` | (instruction_id, allocation_id) | reserved_amount | BR-13 條件成立時符合 |
@@ -4152,7 +4475,7 @@ order by e.received_at, e.evidence_id;
 |同日兩筆準備金互沖、改寫案件幣別、封存後追加採信|拒絕。尚有準備金、未結調查、漏審、待付或在途金額不得最終結案|
 |原核定被申覆|重開已結案件與責任後再立案，申覆須指向同責任的原核定，缺終結結果不得結清|
 
-### v0.0.6 反推驗收
+### 延續 0.0.6 的反推驗收
 
 以下為靜態推導的預期結果。人工及外部服務核對項目另列，尚未執行 SQL。
 
@@ -5100,7 +5423,7 @@ create table benefit_installments (
     installment_no integer not null,
     due_on date not null,
     approved_amount numeric(22,4) not null,
-    entitlement_on date,
+    entitlement_on date not null,
     primary key (installment_id),
     unique (benefit_id, installment_no),
     foreign key (benefit_id) references benefits (benefit_id) on delete restrict,
@@ -5199,6 +5522,8 @@ create table exposure_events (
     occurred_at timestamptz not null,
     actor_ref text not null,
     reason text,
+    reopen_kind text,
+    check ((state_code='REOPENED')=(reopen_kind is not null) and reopen_kind in ('ADMIN','REASSESS')),
     primary key (exposure_id, event_no),
     foreign key (exposure_id) references exposures (exposure_id) on delete restrict,
     check (btrim(state_code) <> ''),
@@ -6051,7 +6376,7 @@ create table settlement_authorizations (
     check (btrim(adjustment_code) <> ''),
     check (amount <> 'NaN'::numeric),
     check (btrim(approver_ref) <> ''),
-    check (((adjustment_code='INTEREST' and amount>0 and accrual_from is not null and accrual_until is not null and accrual_until>accrual_from) or (adjustment_code in ('TAX','OFFSET') and amount<0 and accrual_from is null and accrual_until is null)))
+    check (((adjustment_code='INTEREST' and amount<>0 and accrual_from is not null and accrual_until is not null and accrual_until>accrual_from) or (adjustment_code in ('TAX','OFFSET') and amount<0 and accrual_from is null and accrual_until is null)))
 );
 
 create table fx_confirmations (
@@ -7085,12 +7410,228 @@ begin
 end;
 $$;
 
+create table benefit_criteria (
+    coverage_id uuid not null,
+    benefit_ref text not null check (btrim(benefit_ref) <> ''),
+    criterion_ref text not null check (btrim(criterion_ref) <> ''),
+    primary key (coverage_id,benefit_ref,criterion_ref),
+    foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref) on delete restrict
+);
+create table criterion_outcomes (
+    criterion_ref text not null check (btrim(criterion_ref) <> ''),
+    result_code text not null check (btrim(result_code) <> ''),
+    primary key (criterion_ref,result_code)
+);
+create table contract_assessments (
+    determination_id uuid not null,
+    exposure_id uuid not null,
+    criterion_ref text not null check (btrim(criterion_ref) <> ''),
+    result_code text not null check (btrim(result_code) <> ''),
+    assessed_at timestamptz not null,
+    assessor_ref text not null check (btrim(assessor_ref) <> ''),
+    primary key (determination_id),
+    unique (exposure_id,criterion_ref,assessed_at),
+    foreign key (exposure_id) references exposures (exposure_id) on delete restrict,
+    foreign key (criterion_ref,result_code) references criterion_outcomes (criterion_ref,result_code) on delete restrict
+);
+create table assessment_evidence (
+    determination_id uuid not null,
+    evidence_id uuid not null,
+    primary key (determination_id,evidence_id),
+    foreign key (determination_id) references contract_assessments (determination_id) on delete restrict,
+    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+);
+create table assessment_diagnoses (
+    determination_id uuid not null,
+    incident_party_id uuid not null,
+    diagnosis_code text not null check (btrim(diagnosis_code) <> ''),
+    confirmed_on date not null,
+    primary key (determination_id,incident_party_id,diagnosis_code,confirmed_on),
+    foreign key (determination_id) references contract_assessments (determination_id) on delete restrict,
+    foreign key (incident_party_id,diagnosis_code,confirmed_on) references diagnoses (incident_party_id,diagnosis_code,confirmed_on) on delete restrict
+);
+create table assessment_procedures (
+    determination_id uuid not null,
+    procedure_id uuid not null,
+    primary key (determination_id,procedure_id),
+    foreign key (determination_id) references contract_assessments (determination_id) on delete restrict,
+    foreign key (procedure_id) references procedures (procedure_id) on delete restrict
+);
+create table assessment_observations (
+    determination_id uuid not null,
+    assessment_id uuid not null,
+    instrument_code text not null check (btrim(instrument_code) <> ''),
+    version_code text not null check (btrim(version_code) <> ''),
+    metric_code text not null check (btrim(metric_code) <> ''),
+    primary key (determination_id,assessment_id,instrument_code,version_code,metric_code),
+    foreign key (determination_id) references contract_assessments (determination_id) on delete restrict,
+    foreign key (assessment_id) references assessments (assessment_id) on delete restrict,
+    foreign key (assessment_id,instrument_code,version_code,metric_code) references assessment_results (assessment_id,instrument_code,version_code,metric_code) on delete restrict
+);
+create table run_assessments (
+    run_id uuid not null,
+    determination_id uuid not null,
+    primary key (run_id,determination_id),
+    foreign key (run_id) references calculation_runs (run_id) on delete restrict,
+    foreign key (determination_id) references contract_assessments (determination_id) on delete restrict
+);
+create table benefit_deadline_rules (
+    coverage_id uuid not null,
+    benefit_ref text not null check (btrim(benefit_ref) <> ''),
+    rule_ref text not null check (btrim(rule_ref) <> ''),
+    primary key (coverage_id,benefit_ref,rule_ref),
+    foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref) on delete restrict
+);
+create table payment_deadlines (
+    deadline_id uuid not null,
+    allocation_id uuid not null,
+    rule_ref text not null check (btrim(rule_ref) <> ''),
+    complete_on date not null,
+    due_on date not null,
+    starts_on date not null,
+    assessed_at timestamptz not null,
+    assessor_ref text not null check (btrim(assessor_ref) <> ''),
+    primary key (deadline_id),
+    unique (allocation_id,assessed_at),
+    foreign key (allocation_id) references allocations (allocation_id) on delete restrict,
+    check (starts_on>=due_on)
+);
+create table deadline_evidence (
+    deadline_id uuid not null,
+    evidence_id uuid not null,
+    primary key (deadline_id,evidence_id),
+    foreign key (deadline_id) references payment_deadlines (deadline_id) on delete restrict,
+    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+);
+create table interest_calculations (
+    calculation_id uuid not null,
+    deadline_id uuid not null,
+    until_on date not null,
+    calculated_at timestamptz not null,
+    evidence_id uuid not null,
+    primary key (calculation_id),
+    unique (deadline_id,calculated_at),
+    foreign key (deadline_id) references payment_deadlines (deadline_id) on delete restrict,
+    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+);
+create table interest_suspensions (
+    calculation_id uuid not null,
+    from_on date not null,
+    until_on date not null,
+    reason_code text not null check (btrim(reason_code) <> ''),
+    evidence_id uuid not null,
+    primary key (calculation_id,from_on),
+    foreign key (calculation_id) references interest_calculations (calculation_id) on delete restrict,
+    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+    check (until_on>from_on)
+);
+create table interest_segments (
+    calculation_id uuid not null,
+    from_on date not null,
+    until_on date not null,
+    principal numeric(22,4) not null,
+    annual_rate numeric(18,12) not null,
+    amount numeric(22,4) not null,
+    primary key (calculation_id,from_on),
+    foreign key (calculation_id) references interest_calculations (calculation_id) on delete restrict,
+    check (until_on>from_on and principal>0 and principal<'NaN'::numeric and annual_rate>=0 and annual_rate<'NaN'::numeric and amount>=0 and amount<'NaN'::numeric)
+);
+create table interest_decisions (
+    calculation_id uuid not null,
+    decided_at timestamptz not null,
+    reviewer_ref text not null check (btrim(reviewer_ref) <> ''),
+    amount numeric(22,4) not null,
+    reason text check (btrim(reason) <> ''),
+    authorization_ref text check (btrim(authorization_ref) <> ''),
+    primary key (calculation_id),
+    foreign key (calculation_id) references interest_calculations (calculation_id) on delete restrict,
+    foreign key (authorization_ref) references settlement_authorizations (authorization_ref) on delete restrict,
+    unique (authorization_ref),
+    check (amount>=0 and amount<'NaN'::numeric)
+);
+create table period_rights (
+    decision_id uuid not null,
+    beneficiary_id uuid not null,
+    entitlement_on date not null,
+    amount numeric(22,4) not null,
+    primary key (decision_id,beneficiary_id,entitlement_on),
+    foreign key (decision_id) references decisions (decision_id) on delete restrict,
+    foreign key (beneficiary_id) references parties (party_id) on delete restrict,
+    check (amount>0 and amount<'NaN'::numeric),
+    foreign key (decision_id,beneficiary_id) references beneficiary_findings (decision_id,beneficiary_id) on delete restrict
+);
+create table recovery_releases (
+    decision_id uuid not null,
+    recovery_id uuid not null,
+    payment_ref text not null check (btrim(payment_ref) <> ''),
+    allocation_id uuid not null,
+    amount numeric(22,4) not null,
+    primary key (decision_id,recovery_id,payment_ref,allocation_id),
+    foreign key (decision_id) references decisions (decision_id) on delete restrict,
+    foreign key (recovery_id) references recoveries (recovery_id) on delete restrict,
+    foreign key (allocation_id) references allocations (allocation_id) on delete restrict,
+    check (amount>0 and amount<'NaN'::numeric),
+    foreign key (recovery_id,payment_ref,allocation_id) references recovery_sources (recovery_id,payment_ref,allocation_id) on delete restrict
+);
+create table limit_bases (
+    run_id uuid not null,
+    program_ref text not null check (btrim(program_ref) <> ''),
+    basis_on date not null,
+    evidence_id uuid not null,
+    source_line text not null check (btrim(source_line) <> ''),
+    usage_qty numeric(22,4) not null,
+    primary key (run_id,program_ref,evidence_id,source_line),
+    foreign key (run_id) references calculation_runs (run_id) on delete restrict,
+    foreign key (program_ref) references limit_programs (program_ref) on delete restrict,
+    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+    check (usage_qty>=0 and usage_qty<'NaN'::numeric)
+);
+create table expense_caps (
+    coverage_id uuid not null,
+    benefit_ref text not null check (btrim(benefit_ref) <> ''),
+    primary key (coverage_id,benefit_ref),
+    foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref) on delete restrict
+);
+create table review_candidates (
+    claim_id uuid not null,
+    coverage_id uuid not null,
+    benefit_ref text not null check (btrim(benefit_ref) <> ''),
+    procedure_id uuid not null,
+    evidence_id uuid not null,
+    primary key (claim_id,coverage_id,benefit_ref,procedure_id),
+    foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+    foreign key (procedure_id) references procedures (procedure_id) on delete restrict,
+    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+    foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref) on delete restrict
+);
+create table candidate_results (
+    claim_id uuid not null,
+    coverage_id uuid not null,
+    benefit_ref text not null check (btrim(benefit_ref) <> ''),
+    procedure_id uuid not null,
+    exposure_id uuid,
+    reason text check (btrim(reason) <> ''),
+    primary key (claim_id,coverage_id,benefit_ref,procedure_id),
+    foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+    foreign key (procedure_id) references procedures (procedure_id) on delete restrict,
+    foreign key (exposure_id) references exposures (exposure_id) on delete restrict,
+    foreign key (claim_id,coverage_id,benefit_ref,procedure_id) references review_candidates (claim_id,coverage_id,benefit_ref,procedure_id) on delete restrict,
+    check ((exposure_id is null)<>(reason is null))
+);
+create table affected_parties (
+    exposure_id uuid not null,
+    incident_party_id uuid not null,
+    primary key (exposure_id,incident_party_id),
+    foreign key (exposure_id) references exposures (exposure_id) on delete restrict,
+    foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict
+);
+
 create view v_required_accounts as
 select distinct r.run_id,s.program_ref,a.account_ref
 from calculation_runs r join exposures e using(exposure_id)
 join coverage_limits c on c.coverage_id=e.coverage_id and c.benefit_ref=e.benefit_ref
 join exposure_scopes s on s.exposure_id=e.exposure_id and s.program_ref=c.program_ref
-join run_basis_dates b on b.run_id=r.run_id and b.purpose='LIMIT'
+join limit_bases b on b.run_id=r.run_id and b.program_ref=c.program_ref
 join limit_accounts a on a.program_ref=s.program_ref and a.scope_ref=s.scope_ref
     and b.basis_on>=a.valid_from and b.basis_on<a.valid_until;
 
@@ -7125,13 +7666,22 @@ begin
        where e.exposure_id=target and (
          (p.unit_code='AMOUNT' and p.currency_code<>curr)
          or not exists(select 1 from v_required_accounts v where v.run_id=selected_run and v.program_ref=p.program_ref)
-         or exists(select 1 from run_basis_dates b where b.run_id=selected_run and b.purpose='LIMIT'
+         or exists(select 1 from limit_bases b where b.run_id=selected_run and b.program_ref=p.program_ref
             and not exists(select 1 from v_required_accounts v join limit_accounts a using(account_ref)
                where v.run_id=selected_run and v.program_ref=p.program_ref
                  and b.basis_on>=a.valid_from and b.basis_on<a.valid_until))
          or (p.mode_code='NET' and (select sum(j.target_usage) from run_limits j join limit_accounts a using(account_ref)
             where j.run_id=selected_run and a.program_ref=p.program_ref) is distinct from award)
        )) then raise exception 'Missing scope, period or unreconciled amount'; end if;
+    if exists(select 1 from limit_bases h join evidence_records f using(evidence_id)
+       join calculation_runs r using(run_id) join exposures e using(exposure_id)
+       where h.run_id=selected_run and (f.received_at>r.knowledge_at or not exists(
+       select 1 from coverage_limits c where c.coverage_id=e.coverage_id and c.benefit_ref=e.benefit_ref and c.program_ref=h.program_ref)))
+       or exists(select 1 from run_limits j join limit_accounts z using(account_ref)
+       where j.run_id=selected_run and j.target_usage is distinct from
+       (select sum(h.usage_qty) from limit_bases h where h.run_id=j.run_id and h.program_ref=z.program_ref
+       and h.basis_on>=z.valid_from and h.basis_on<z.valid_until))
+       then raise exception 'Limit source period mismatch'; end if;
     if exists(select 1 from (select account_ref from v_required_accounts where run_id=selected_run) v
        full join (select account_ref from run_limits where run_id=selected_run) j using(account_ref)
        where v.account_ref is null or j.account_ref is null)
@@ -7219,7 +7769,7 @@ begin
           or a.amount>=0 or a.adjustment_code<>'REVISION')) then
         raise exception 'Invalid revision offset';
     end if;
-    if raised - cut - debt <> delta then
+    if raised + coalesce((select sum(amount) from recovery_releases where decision_id=did),0) - cut - debt <> delta then
         raise exception 'Revision delta must equal installments or offsets plus recoveries';
     end if;
     return null;
@@ -7690,6 +8240,254 @@ begin
 end;
 $$;
 
+
+create unique index one_person_scope on limit_scopes(party_id) where scope_kind='PERSON';
+
+create function protect_observation7() returns trigger language plpgsql as $$
+begin
+ if exists(select 1 from assessment_observations where assessment_id=old.assessment_id) then raise exception 'Referenced observation'; end if;
+ if tg_op='DELETE' then return old; end if;
+ return new;
+end;
+$$;
+create trigger sealed_measure before update or delete on assessment_results for each row execute function protect_observation7();
+create trigger sealed_test before update or delete on assessments for each row execute function protect_observation7();
+create function protect_procedure7() returns trigger language plpgsql as $$
+begin
+ if exists(select 1 from assessment_procedures where procedure_id=old.procedure_id) or
+    exists(select 1 from review_candidates where procedure_id=old.procedure_id) then raise exception 'Procedure in use'; end if;
+ if tg_op='DELETE' then return old; end if;
+ return new;
+end;
+$$;
+create trigger sealed_procedure before update or delete on procedures for each row execute function protect_procedure7();
+create view v_period_postings as
+select x.decision_id,a.beneficiary_id,i.entitlement_on,sum(x.qty) as booked,
+       sum(greatest(x.qty,0)) as increases
+from (
+ select b.decision_id,a.allocation_id,a.principal as qty
+ from benefits b join benefit_installments i using(benefit_id) join allocations a using(installment_id)
+ union all select x.decision_id,x.allocation_id,j.amount
+ from decision_offsets x join adjustments j using(allocation_id,adjustment_ref)
+ union all select d.decision_id,s.allocation_id,-s.amount from decision_recoveries d join recovery_sources s using(recovery_id)
+ union all select decision_id,allocation_id,amount from recovery_releases
+) x join allocations a using(allocation_id) join benefit_installments i using(installment_id)
+group by x.decision_id,a.beneficiary_id,i.entitlement_on;
+
+create view v_interest_history as
+select d.*,p.allocation_id,p.starts_on,c.until_on,
+ d.amount-lag(d.amount,1,0::numeric) over(partition by p.allocation_id order by d.decided_at) as delta
+from interest_decisions d join interest_calculations c using(calculation_id)
+join payment_deadlines p using(deadline_id);
+
+create function check_interest7() returns trigger language plpgsql as $$
+declare
+ v v_interest_history%rowtype;
+ k uuid;
+begin
+ if tg_table_name='settlement_authorizations' then
+    if new.adjustment_code='INTEREST' and not exists(select 1 from interest_decisions where authorization_ref=new.authorization_ref)
+    then raise exception 'Unlinked interest authorization'; end if;
+    return null;
+ end if;
+ k:=new.calculation_id;
+ select * into strict v from v_interest_history where calculation_id=k;
+ if exists(select 1 from v_interest_history h where h.allocation_id=v.allocation_id and h.calculation_id<>k and h.decided_at>=v.decided_at)
+ or not exists(
+ select 1 from interest_calculations c join payment_deadlines p using(deadline_id)
+ join allocations a using(allocation_id) join benefit_installments i using(installment_id)
+ join benefits b using(benefit_id) join decisions d using(decision_id) join decision_seals s using(decision_id)
+ join calculation_runs r using(run_id) join exposures e using(exposure_id)
+ join benefit_deadline_rules z on z.coverage_id=e.coverage_id and z.benefit_ref=e.benefit_ref and z.rule_ref=p.rule_ref
+ join evidence_records f on f.evidence_id=c.evidence_id
+ where c.calculation_id=k and p.assessed_at<=c.calculated_at and c.calculated_at<=v.decided_at
+ and f.received_at<=c.calculated_at and s.sealed_at<=v.decided_at
+ and exists(select 1 from deadline_evidence where deadline_id=p.deadline_id)
+ and not exists(select 1 from deadline_evidence j join evidence_records y using(evidence_id)
+     where j.deadline_id=p.deadline_id and y.received_at>p.assessed_at))
+ then raise exception 'Interest version, evidence or applicable rule invalid'; end if;
+ if exists(with spans as (
+    select from_on,until_on from interest_segments where calculation_id=k
+    union all select from_on,until_on from interest_suspensions where calculation_id=k
+ ), ordered as (select *,lag(until_on,1,v.starts_on) over(order by from_on,until_on) as expected from spans)
+ select 1 from ordered where expected<>from_on or until_on>v.until_on)
+ or greatest(v.starts_on,v.until_on)<>coalesce((select max(t) from (
+ select until_on as t from interest_segments where calculation_id=k
+ union all select until_on from interest_suspensions where calculation_id=k) q),v.starts_on)
+ or exists(select 1 from interest_segments g join allocations a on a.allocation_id=v.allocation_id
+ where g.calculation_id=k and g.principal>a.principal)
+ then raise exception 'Interest gap, overlap or principal excess'; end if;
+ if v.amount<>coalesce((select sum(amount) from interest_segments where calculation_id=k),0) and v.reason is null
+ then raise exception 'Explain interest override'; end if;
+ if (v.delta=0)<>(v.authorization_ref is null) or (v.delta<>0 and not exists(
+ select 1 from settlement_authorizations a join adjustments j on j.allocation_id=a.allocation_id and j.adjustment_ref=a.authorization_ref
+ where a.authorization_ref=v.authorization_ref and a.allocation_id=v.allocation_id
+ and a.adjustment_code='INTEREST' and a.amount=v.delta and j.amount=v.delta
+ and ((v.delta>0 and a.accrual_from=v.starts_on and a.accrual_until=v.until_on) or (v.delta<0 and exists(select 1 from v_interest_history old_v where old_v.allocation_id=v.allocation_id and old_v.decided_at<v.decided_at and old_v.starts_on=a.accrual_from and old_v.until_on=a.accrual_until)))))
+ then raise exception 'Post authorized cumulative interest difference exactly once'; end if;
+ return null;
+end;
+$$;
+create constraint trigger audit_interest after insert on interest_decisions deferrable initially deferred for each row execute function check_interest7();
+create constraint trigger link_interest after insert on settlement_authorizations deferrable initially deferred for each row execute function check_interest7();
+
+create function freeze7() returns trigger language plpgsql as $$
+begin
+ if tg_table_name in ('interest_segments','interest_suspensions') then
+   if exists(select 1 from interest_decisions where calculation_id=new.calculation_id) then raise exception 'Interest sealed'; end if;
+ elsif tg_table_name='deadline_evidence' then
+   if exists(select 1 from interest_calculations where deadline_id=new.deadline_id) then raise exception 'Deadline used'; end if;
+ elsif tg_table_name in ('run_assessments','limit_bases') then
+   if exists(select 1 from decisions where run_id=new.run_id) then raise exception 'Run used'; end if;
+ elsif tg_table_name in ('period_rights','recovery_releases') then
+   if exists(select 1 from decision_seals where decision_id=new.decision_id) then raise exception 'Decision sealed'; end if;
+ elsif tg_table_name in ('review_candidates','candidate_results') then
+   if (select state_code from claim_events where claim_id=new.claim_id order by event_no desc limit 1)='CLOSED' then raise exception 'Reopen claim'; end if;
+ else
+   if exists(select 1 from run_assessments where determination_id=new.determination_id) then raise exception 'Assessment used'; end if;
+ end if;
+ return new;
+end;
+$$;
+
+create function lock_criteria7() returns trigger language plpgsql as $$
+begin
+ if exists(select 1 from exposures e join calculation_runs r using(exposure_id) join decisions d using(run_id)
+ where e.coverage_id=new.coverage_id and e.benefit_ref=new.benefit_ref) then raise exception 'Create a new product version'; end if;
+ return new;
+end;
+$$;
+create trigger criteria7 before insert on benefit_criteria for each row execute function lock_criteria7();
+create trigger caps7 before insert on expense_caps for each row execute function lock_criteria7();
+create view v_active_links as
+select l.* from item_exposures l join exposures e using(exposure_id)
+where coalesce((select a.result_code from coverage_assessments a where a.item_id=l.item_id and a.claim_id=e.claim_id
+ order by assessed_at desc limit 1),'PENDING') not in ('WITHDRAWN','TRANSFERRED');
+
+create view v_contract_units as
+select e.exposure_id,v.policy_ref,g.coverage_ref,e.benefit_ref,e.subject_id,e.occurrence_ref
+from exposures e join policy_coverages g using(coverage_id) join policy_versions v using(policy_version_ref);
+
+create function review7() returns trigger language plpgsql as $$
+declare
+ r calculation_runs%rowtype;
+ e exposures%rowtype;
+begin
+ select * into strict r from calculation_runs where run_id=new.run_id;
+ select * into strict e from exposures where exposure_id=r.exposure_id;
+ if not exists(select 1 from run_assessments where run_id=r.run_id)
+ or exists(select 1 from benefit_criteria b where b.coverage_id=e.coverage_id and b.benefit_ref=e.benefit_ref
+ and (select count(*) from run_assessments j join contract_assessments a using(determination_id)
+ where j.run_id=r.run_id and a.criterion_ref=b.criterion_ref)<>1)
+ or exists(select 1 from run_assessments j join contract_assessments a using(determination_id)
+ where j.run_id=r.run_id and (a.exposure_id<>e.exposure_id or a.assessed_at>r.calculated_at
+ or not exists(select 1 from benefit_criteria b where b.coverage_id=e.coverage_id and b.benefit_ref=e.benefit_ref and b.criterion_ref=a.criterion_ref)
+ or not exists(select 1 from assessment_evidence h where h.determination_id=a.determination_id)
+ or exists(select 1 from assessment_evidence h join evidence_records f using(evidence_id)
+ where h.determination_id=a.determination_id and f.received_at>least(a.assessed_at,r.knowledge_at))))
+ then raise exception 'Missing, duplicate, foreign or untimely finding'; end if;
+ if exists(select 1 from run_assessments x join (
+ select determination_id,incident_party_id from assessment_diagnoses
+ union all select determination_id,incident_party_id from assessment_observations join assessments using(assessment_id)
+ union all select determination_id,incident_party_id from assessment_procedures join procedures using(procedure_id)
+ ) y using(determination_id) join incident_parties p on p.incident_party_id=y.incident_party_id
+ where x.run_id=r.run_id and (((p.party_id=insured_person(e.exposure_id) or exists(select 1 from affected_parties h join subject_liabilities l on l.subject_id=e.subject_id where h.exposure_id=e.exposure_id and h.incident_party_id=p.incident_party_id))) is not true or not exists(
+ select 1 from run_incidents z join incident_revisions f using(revision_id) where z.run_id=r.run_id and f.incident_id=p.incident_id)))
+ then raise exception 'Medical fact outside covered occurrence'; end if;
+ if exists(select 1 from expense_caps where coverage_id=e.coverage_id and benefit_ref=e.benefit_ref)
+ and coalesce(new.cash_entitlement,0)>coalesce((select sum(recognized) from run_expenses where run_id=r.run_id),0)
+ then raise exception 'Indemnity exceeds accepted expenses'; end if;
+ if exists(select 1 from v_contract_units a join v_contract_units b using(policy_ref,coverage_ref,benefit_ref,subject_id,occurrence_ref)
+ join calculation_runs z on z.exposure_id=b.exposure_id join decisions d on d.run_id=z.run_id
+ where a.exposure_id=e.exposure_id and b.exposure_id<>a.exposure_id)
+ then raise exception 'Reuse prior decision chain across claims'; end if;
+ if exists(select 1 from run_identities h join identity_reviews j using(identity_entry_id,reviewed_at)
+ where h.run_id=r.run_id and j.party_id is distinct from insured_person(e.exposure_id)
+ and not exists(select 1 from run_incidents z join incident_revisions f using(revision_id)
+ join incident_parties p using(incident_id) where z.run_id=r.run_id and p.party_id=j.party_id)
+ and not exists(select 1 from exposure_claimants u where u.exposure_id=e.exposure_id and u.party_id=j.party_id)
+ and not exists(select 1 from item_exposures l join item_parties u using(item_id) where l.exposure_id=e.exposure_id and u.party_id=j.party_id))
+ then raise exception 'Unrelated identity'; end if;
+ return new;
+end;
+$$;
+create trigger review7 before insert on decisions for each row execute function review7();
+
+create function check_release7() returns trigger language plpgsql as $$
+begin
+ if not exists(select 1 from decision_recoveries x join v_decision_delta a using(decision_id)
+ join v_decision_delta b on b.decision_id=new.decision_id join decisions p on p.decision_id=x.decision_id
+ join decisions q on q.decision_id=new.decision_id
+ where x.recovery_id=new.recovery_id and a.exposure_id=b.exposure_id and p.decided_at<q.decided_at)
+ or (select sum(amount) from recovery_releases where recovery_id=new.recovery_id and payment_ref=new.payment_ref
+ and allocation_id=new.allocation_id)>(select amount from recovery_sources where recovery_id=new.recovery_id
+ and payment_ref=new.payment_ref and allocation_id=new.allocation_id)
+ or (select sum(amount) from recovery_releases where recovery_id=new.recovery_id)
+ +coalesce((select sum(amount) from recovery_receipts where recovery_id=new.recovery_id),0)>
+ (select expected_amount from recoveries where recovery_id=new.recovery_id)
+ then raise exception 'Invalid release of outstanding debt'; end if;
+ return null;
+end;
+$$;
+create constraint trigger release7 after insert on recovery_releases deferrable initially deferred for each row execute function check_release7();
+create trigger write7 before update or delete on benefit_criteria for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso7 before insert on benefit_criteria for each row execute function require_serializable();
+create trigger write7 before update or delete on criterion_outcomes for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso7 before insert on criterion_outcomes for each row execute function require_serializable();
+create trigger write7 before update or delete on contract_assessments for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso7 before insert on contract_assessments for each row execute function require_serializable();
+create trigger write7 before update or delete on assessment_evidence for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso7 before insert on assessment_evidence for each row execute function require_serializable();
+create trigger write7 before update or delete on assessment_diagnoses for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso7 before insert on assessment_diagnoses for each row execute function require_serializable();
+create trigger write7 before update or delete on assessment_procedures for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso7 before insert on assessment_procedures for each row execute function require_serializable();
+create trigger write7 before update or delete on assessment_observations for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso7 before insert on assessment_observations for each row execute function require_serializable();
+create trigger write7 before update or delete on run_assessments for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso7 before insert on run_assessments for each row execute function require_serializable();
+create trigger write7 before update or delete on benefit_deadline_rules for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso7 before insert on benefit_deadline_rules for each row execute function require_serializable();
+create trigger write7 before update or delete on payment_deadlines for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso7 before insert on payment_deadlines for each row execute function require_serializable();
+create trigger write7 before update or delete on deadline_evidence for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso7 before insert on deadline_evidence for each row execute function require_serializable();
+create trigger write7 before update or delete on interest_calculations for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso7 before insert on interest_calculations for each row execute function require_serializable();
+create trigger write7 before update or delete on interest_suspensions for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso7 before insert on interest_suspensions for each row execute function require_serializable();
+create trigger write7 before update or delete on interest_segments for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso7 before insert on interest_segments for each row execute function require_serializable();
+create trigger write7 before update or delete on interest_decisions for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso7 before insert on interest_decisions for each row execute function require_serializable();
+create trigger write7 before update or delete on period_rights for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso7 before insert on period_rights for each row execute function require_serializable();
+create trigger write7 before update or delete on recovery_releases for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso7 before insert on recovery_releases for each row execute function require_serializable();
+create trigger write7 before update or delete on limit_bases for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso7 before insert on limit_bases for each row execute function require_serializable();
+create trigger write7 before update or delete on expense_caps for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso7 before insert on expense_caps for each row execute function require_serializable();
+create trigger write7 before update or delete on review_candidates for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso7 before insert on review_candidates for each row execute function require_serializable();
+create trigger write7 before update or delete on candidate_results for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso7 before insert on candidate_results for each row execute function require_serializable();
+create trigger write7 before update or delete on affected_parties for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso7 before insert on affected_parties for each row execute function require_serializable();
+create trigger freeze7 before insert on interest_segments for each row execute function freeze7();
+create trigger freeze7 before insert on interest_suspensions for each row execute function freeze7();
+create trigger freeze7 before insert on deadline_evidence for each row execute function freeze7();
+create trigger freeze7 before insert on run_assessments for each row execute function freeze7();
+create trigger freeze7 before insert on limit_bases for each row execute function freeze7();
+create trigger freeze7 before insert on period_rights for each row execute function freeze7();
+create trigger freeze7 before insert on recovery_releases for each row execute function freeze7();
+create trigger freeze7 before insert on assessment_evidence for each row execute function freeze7();
+create trigger freeze7 before insert on assessment_observations for each row execute function freeze7();
+create trigger freeze7 before insert on assessment_diagnoses for each row execute function freeze7();
+create trigger freeze7 before insert on assessment_procedures for each row execute function freeze7();
+create trigger freeze7 before insert on review_candidates for each row execute function freeze7();
+create trigger freeze7 before insert on candidate_results for each row execute function freeze7();
+
 create view v_right_changes as
 with rights as (
     select d.decision_id,f.beneficiary_id,coalesce(f.right_amount,0) as delta
@@ -7698,6 +8496,8 @@ with rights as (
     select d.decision_id,f.beneficiary_id,-coalesce(f.right_amount,0)
     from decisions d join beneficiary_findings f on f.decision_id=d.prior_decision_id
 ), moved as (
+    select x.decision_id,a.beneficiary_id,x.amount as amount from recovery_releases x join allocations a using(allocation_id)
+    union all
     select b.decision_id,a.beneficiary_id,a.principal as amount
     from allocations a join benefit_installments i using(installment_id) join benefits b using(benefit_id)
     union all
@@ -7726,7 +8526,7 @@ begin
             raise exception 'Reused reversal';
         end if;
     elsif tg_table_name='recovery_receipts' then
-        if (select sum(amount) from recovery_receipts where recovery_id=new.recovery_id)>
+        if (select sum(amount) from recovery_receipts where recovery_id=new.recovery_id)+coalesce((select sum(amount) from recovery_releases where recovery_id=new.recovery_id),0)>
            (select expected_amount from recoveries where recovery_id=new.recovery_id) then
             raise exception 'Excess collections';
         end if;
@@ -7750,7 +8550,7 @@ begin
             where s.recovery_id=rid and (old_run.exposure_id<>r.exposure_id or original.decided_at>=d.decided_at
              or exists(select 1 from payout_reversals z where z.payment_ref=s.payment_ref)
              or (select sum(y.amount) from recovery_sources y where y.payment_ref=s.payment_ref
-                 and y.allocation_id=s.allocation_id)>p.settled_amount)) then
+                 and y.allocation_id=s.allocation_id)-coalesce((select sum(z.amount) from recovery_releases z where z.payment_ref=s.payment_ref and z.allocation_id=s.allocation_id),0)>p.settled_amount)) then
             raise exception 'Invalid recovered payment';
         end if;
         if exists(select 1 from recovery_sources s where s.recovery_id=rid)
@@ -7935,7 +8735,10 @@ begin
            and not exists(select 1 from exposures where claim_id=cid) then
             raise exception 'Empty case';
         end if;
-        if exists(select 1 from v_unreviewed_benefits where claim_id=cid)
+        if exists(select 1 from review_candidates c left join candidate_results x using(claim_id,coverage_id,benefit_ref,procedure_id)
+          where c.claim_id=cid and (x.claim_id is null or (x.exposure_id is not null and not exists(
+          select 1 from exposures e where e.exposure_id=x.exposure_id and e.claim_id=c.claim_id and e.coverage_id=c.coverage_id and e.benefit_ref=c.benefit_ref))))
+          or exists(select 1 from v_unreviewed_benefits where claim_id=cid)
            or exists(select 1 from v_item_decisions where claim_id=cid and
              coalesce(state_code,'OPEN') not in ('CLOSED','NOT_APPLICABLE')) then
             raise exception 'Unreviewed benefits or open exposure';
@@ -7944,7 +8747,7 @@ begin
               select distinct on(item_id) item_id,result_code from coverage_assessments
               where claim_id=cid order by item_id,assessed_at desc
             ), linked as (
-              select distinct l.item_id from item_exposures l join exposures e using(exposure_id)
+              select distinct l.item_id from v_active_links l join exposures e using(exposure_id)
               where e.claim_id=cid
             ) select 1 from current_items a full join linked l using(item_id)
               where a.result_code is null or a.result_code='PENDING'
@@ -7956,8 +8759,11 @@ begin
         eid:=new.exposure_id;
         select claim_id into strict cid from exposures where exposure_id=eid;
         if (new.state_code='CLOSED')<>exists(select 1 from calculation_runs r join decisions d using(run_id)
-            join decision_seals s using(decision_id) where r.exposure_id=eid and s.sealed_at<=new.occurred_at)
-            or (new.state_code='NOT_APPLICABLE' and exists(select 1 from item_exposures where exposure_id=eid)) then
+            join decision_seals s using(decision_id) where r.exposure_id=eid and s.sealed_at<=new.occurred_at
+              and not exists(select 1 from decisions f where f.prior_decision_id=d.decision_id)
+              and not exists(select 1 from exposure_events h where h.exposure_id=eid and h.state_code='REOPENED'
+              and h.event_no<new.event_no and h.occurred_at>d.decided_at and h.reopen_kind='REASSESS'))
+            or (new.state_code='NOT_APPLICABLE' and exists(select 1 from v_active_links where exposure_id=eid)) then
             raise exception 'Missing determination or improper exclusion';
         end if;
     end if;
@@ -8456,7 +9262,7 @@ begin
     if exists(select 1 from run_expenses x where x.run_id=r.run_id) and not exists(select 1 from coverage_benefits z where z.coverage_id=e.coverage_id and z.benefit_ref=e.benefit_ref and z.expense_pool is not null) then raise exception 'Contract must define reimbursement pool'; end if;
     if exists(select 1 from run_expenses x join medical_encounters m using(encounter_id)
        join incident_parties p on p.incident_party_id=m.incident_party_id
-       where x.run_id=r.run_id and (p.party_id is distinct from person_key or person_key is null
+       where x.run_id=r.run_id and (((p.party_id=insured_person(e.exposure_id) or exists(select 1 from affected_parties h join subject_liabilities l on l.subject_id=e.subject_id where h.exposure_id=e.exposure_id and h.incident_party_id=p.incident_party_id))) is not true
           or not exists(select 1 from run_incidents i join incident_revisions v using(revision_id)
                          where i.run_id=x.run_id and v.incident_id=p.incident_id)
           or not exists(select 1 from item_receipt_lines l join item_exposures h using(item_id)
@@ -8537,20 +9343,24 @@ begin
        where r.exposure_id=target and x.in_transit>0 and installment_payable(i.installment_id) is not true) then
         raise exception 'Resolve pending transfers before suspending an obligation';
     end if;
-    if exists(select 1 from v_right_changes v where v.decision_id=new.decision_id
-         and greatest(v.right_delta,0)<>(select coalesce(sum(a.principal),0) from benefits b
-           join benefit_installments i using(benefit_id) join allocations a using(installment_id)
-           where b.decision_id=v.decision_id and a.beneficiary_id=v.beneficiary_id)) then
-        raise exception 'Opposing transactions for a single beneficiary';
-    end if;
-    if exists(select 1 from v_right_changes v join allocations a using(beneficiary_id)
-        join v_allocation_balance bal using(allocation_id) join benefit_installments i using(installment_id)
-        join benefits b using(benefit_id) join decisions d on d.decision_id=b.decision_id join calculation_runs r using(run_id)
-        where v.decision_id=new.decision_id and v.right_delta<0 and r.exposure_id=target and
-          (bal.in_transit>0 or (bal.outstanding>0 and exists(select 1 from decision_recoveries x
-             join recovery_sources s using(recovery_id) join allocations y using(allocation_id)
-             where x.decision_id=v.decision_id and y.beneficiary_id=v.beneficiary_id)))) then
-        raise exception 'Resolve in-flight payments and offset unpaid amount first';
+    if exists(select 1 from beneficiary_findings f where f.decision_id=new.decision_id
+       and coalesce(f.right_amount,0)<>coalesce((select sum(p.amount) from period_rights p where p.decision_id=f.decision_id and p.beneficiary_id=f.beneficiary_id),0))
+    or exists(with expected as (
+       select p.beneficiary_id,p.entitlement_on,sum(case when p.decision_id=new.decision_id then p.amount else -p.amount end) as qty
+       from period_rights p join decisions d on d.decision_id=new.decision_id
+       where p.decision_id in (d.decision_id,d.prior_decision_id) group by p.beneficiary_id,p.entitlement_on)
+       select 1 from expected f full join (select * from v_period_postings where decision_id=new.decision_id) x using(beneficiary_id,entitlement_on)
+       where coalesce(f.qty,0)<>coalesce(x.booked,0) or coalesce(x.increases,0)<>greatest(coalesce(f.qty,0),0))
+    or exists(select 1 from benefits nb join benefit_installments ni using(benefit_id) join allocations na using(installment_id)
+       join allocations oa on oa.beneficiary_id=na.beneficiary_id join benefit_installments oi on oi.installment_id=oa.installment_id
+       join recovery_sources rs on rs.allocation_id=oa.allocation_id join recoveries rr on rr.recovery_id=rs.recovery_id
+       where nb.decision_id=new.decision_id and oi.entitlement_on=ni.entitlement_on and rr.exposure_id=target
+       and rr.expected_amount>coalesce((select sum(amount) from recovery_receipts where recovery_id=rr.recovery_id),0)
+       +coalesce((select sum(amount) from recovery_releases where recovery_id=rr.recovery_id),0))
+    or exists(select 1 from decision_recoveries d join recovery_sources z using(recovery_id)
+       join allocations a using(allocation_id) join v_allocation_balance v using(allocation_id)
+       where d.decision_id=new.decision_id and (v.in_transit>0 or v.outstanding>0))
+    then raise exception 'Reconcile by beneficiary and entitlement date before collection';
     end if;
     return new;
 end;
