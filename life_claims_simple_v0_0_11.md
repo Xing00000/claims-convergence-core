@@ -2,7 +2,7 @@
 
 PostgreSQL 16 · 175 張表 · 694 個實體欄位 · 112 個明建索引 · 22 個檢視表
 
-[多次認定與差額給付](#history11) · [保險專業詞彙](#terms) · [給付流程](#flow) · [組織與團險](#org) · [關係圖](#erd) · [逐欄字典](#dictionary) · [正規化](#normal) · [驗收案例](#cases) · [完整建置 DDL](#ddl)
+[多次認定與差額給付](#history11) · [保險專業詞彙](#terms) · [給付流程](#flow) · [組織與團險](#org) · [中英表名對照](#table-index) · [關係圖](#erd) · [逐欄字典](#dictionary) · [正規化](#normal) · [驗收案例](#cases) · [完整建置 DDL](#ddl)
 
 本版適用個人壽險、團體壽險及人身保險附約。相較[通用版](./insurance_claims_v0_0_11.md)，省去財物標的、責任分攤、查勘定損及跨險種標的子型。兩份文件各自包含建表定義，請擇一在空白 schema 建置。同名表的欄位及鍵可能不同，不能直接疊加。
 
@@ -519,7 +519,7 @@ order by coverage_ref,benefit_ref,occurrence_ref,review_unit_id;
 
 ## 2. 關係圖
 
-**讀圖方式**　圖框標題使用繁體中文，圖後的中英對照保留實際表名。框內依序列出資料型別、英文欄位、鍵別及中文用途。只顯示名稱的方框代表其他分圖詳列的關聯表。每條線由被參照表連至持有外鍵的表，線上的中文標籤指出關聯依據。
+**讀圖方式**　每個圖框同時顯示英文表名與繁體中文名稱，圖下的英文表名可直接開啟欄位字典。框內依序列出資料型別、英文欄位、鍵別及中文用途。只顯示名稱的方框代表其他分圖詳列的關聯表。每條線由被參照表連至持有外鍵的表，線上的中文標籤指出關聯依據。
 
 |圖例|讀法|
 |---|---|
@@ -567,44 +567,44 @@ order by coverage_ref,benefit_ref,occurrence_ref,review_unit_id;
 ```mermaid
 erDiagram
   direction TB
-  parties["主體"] {
+  parties["parties　主體"] {
     uuid party_id PK "主體鍵"
     text party_kind "主體類別"
     text display_name "登錄名稱"
     bigint lock_version "更新鎖版次"
   }
-  persons["自然人"] {
+  persons["persons　自然人"] {
     uuid party_id PK, FK "自然人鍵"
     date birth_date "出生日期"
     text gender_code "證載性別碼"
     bigint lock_version "更新鎖版次"
   }
-  party_identifiers["主體識別資料"] {
+  party_identifiers["party_identifiers　主體識別資料"] {
     uuid party_id PK, FK "持有人"
     text identifier_scheme PK "證件制度碼"
     text identifier_value PK "標準化識別號碼"
   }
-  organizations["組織"] {
+  organizations["organizations　組織"] {
     uuid party_id PK, FK "組織鍵"
   }
-  organization_units["組織單位"] {
+  organization_units["organization_units　組織單位"] {
     uuid unit_id PK "單位鍵"
     uuid organization_id FK, UK "所屬組織"
     text unit_code UK "組織內代碼"
   }
-  unit_names["單位名稱"] {
+  unit_names["unit_names　單位名稱"] {
     uuid unit_id PK, FK "單位鍵"
     date valid_from PK "名稱生效日"
     timestamptz recorded_at PK "登錄時間"
     text unit_name "單位名稱"
   }
-  organization_unit_relations["單位關聯"] {
+  organization_unit_relations["organization_unit_relations　單位關聯"] {
     uuid child_unit_id PK, FK "下級單位"
     date valid_from PK "異動生效日"
     timestamptz recorded_at PK "登錄時間"
     uuid parent_unit_id FK "直接上級"
   }
-  party_roles["組織角色"] {
+  party_roles["party_roles　組織角色"] {
     uuid party_id PK, FK "角色持有人"
     uuid organization_id PK, FK "角色所屬組織"
     text role_code PK "業務角色"
@@ -612,7 +612,7 @@ erDiagram
     timestamptz recorded_at PK "登錄時間"
     date valid_until "終止首日"
   }
-  party_assignments["任職及成員歸屬"] {
+  party_assignments["party_assignments　任職及成員歸屬"] {
     uuid assignment_id PK "任職版本鍵"
     uuid party_id FK, UK "人員鍵"
     uuid unit_id FK, UK "所屬單位"
@@ -636,15 +636,15 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|主體|`parties`|[圖 1](#fig-1)|
-|自然人|`persons`|[圖 1](#fig-1)|
-|主體識別資料|`party_identifiers`|[圖 1](#fig-1)|
-|組織|`organizations`|[圖 1](#fig-1)|
-|組織單位|`organization_units`|[圖 1](#fig-1)|
-|單位名稱|`unit_names`|[圖 1](#fig-1)|
-|單位關聯|`organization_unit_relations`|[圖 1](#fig-1)|
-|組織角色|`party_roles`|[圖 1](#fig-1)|
-|任職及成員歸屬|`party_assignments`|[圖 1](#fig-1)|
+|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
+|自然人|[`persons`](#tbl-persons)|[圖 1](#fig-1)|
+|主體識別資料|[`party_identifiers`](#tbl-party_identifiers)|[圖 1](#fig-1)|
+|組織|[`organizations`](#tbl-organizations)|[圖 1](#fig-1)|
+|組織單位|[`organization_units`](#tbl-organization_units)|[圖 1](#fig-1)|
+|單位名稱|[`unit_names`](#tbl-unit_names)|[圖 1](#fig-1)|
+|單位關聯|[`organization_unit_relations`](#tbl-organization_unit_relations)|[圖 1](#fig-1)|
+|組織角色|[`party_roles`](#tbl-party_roles)|[圖 1](#fig-1)|
+|任職及成員歸屬|[`party_assignments`](#tbl-party_assignments)|[圖 1](#fig-1)|
 
 <a id="fig-2"></a>
 
@@ -655,18 +655,18 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  parties["主體"]
-  evidence_sources["憑據來源"] {
+  parties["parties　主體"]
+  evidence_sources["evidence_sources　憑據來源"] {
     text source_code PK "來源代碼"
     text source_name "來源名稱"
     bigint lock_version "更新鎖版次"
   }
-  evidence_types["憑據類別"] {
+  evidence_types["evidence_types　憑據類別"] {
     text type_code PK "類型碼"
     text type_name "類型名稱"
     bigint lock_version "更新鎖版次"
   }
-  evidence_records["來源憑據"] {
+  evidence_records["evidence_records　來源憑據"] {
     uuid evidence_id PK "來源憑據鍵"
     text source_code FK, UK "來源代碼"
     text source_ref UK "外部紀錄鍵"
@@ -675,7 +675,7 @@ erDiagram
     uuid issuer_party_id FK "出具主體"
     timestamptz received_at "首次收件時間"
   }
-  identity_evidence["待查證身分記載"] {
+  identity_evidence["identity_evidence　待查證身分記載"] {
     uuid identity_entry_id PK "身分記載鍵"
     uuid evidence_id FK, UK "來源憑據鍵"
     integer entry_no UK "來源項次"
@@ -685,14 +685,14 @@ erDiagram
     date birth_date "來源所載生日"
     text gender_code "來源所載性別"
   }
-  identity_reviews["身分查證結果"] {
+  identity_reviews["identity_reviews　身分查證結果"] {
     uuid identity_entry_id PK, FK "來源鍵"
     timestamptz reviewed_at PK "裁定時間"
     uuid party_id FK "核定主體"
     text reviewer_ref "覆核人"
     text reason "裁定依據"
   }
-  identity_review_evidence["身分查證憑據"] {
+  identity_review_evidence["identity_review_evidence　身分查證憑據"] {
     uuid identity_entry_id PK, FK "身分記載鍵"
     timestamptz reviewed_at PK, FK "裁定時間"
     uuid evidence_id PK, FK "來源憑據鍵"
@@ -709,13 +709,13 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|憑據來源|`evidence_sources`|[圖 2](#fig-2)|
-|憑據類別|`evidence_types`|[圖 2](#fig-2)|
-|來源憑據|`evidence_records`|[圖 2](#fig-2)|
-|待查證身分記載|`identity_evidence`|[圖 2](#fig-2)|
-|身分查證結果|`identity_reviews`|[圖 2](#fig-2)|
-|身分查證憑據|`identity_review_evidence`|[圖 2](#fig-2)|
-|主體|`parties`|[圖 1](#fig-1)|
+|憑據來源|[`evidence_sources`](#tbl-evidence_sources)|[圖 2](#fig-2)|
+|憑據類別|[`evidence_types`](#tbl-evidence_types)|[圖 2](#fig-2)|
+|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
+|待查證身分記載|[`identity_evidence`](#tbl-identity_evidence)|[圖 2](#fig-2)|
+|身分查證結果|[`identity_reviews`](#tbl-identity_reviews)|[圖 2](#fig-2)|
+|身分查證憑據|[`identity_review_evidence`](#tbl-identity_review_evidence)|[圖 2](#fig-2)|
+|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
 
 <a id="fig-3"></a>
 
@@ -726,13 +726,13 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  parties["主體"]
-  policy_versions["保險契約版本"] {
+  parties["parties　主體"]
+  policy_versions["policy_versions　保險契約版本"] {
     text policy_version_ref PK "版本鍵"
     text policy_ref UK "保單識別"
     text version_code UK "版次"
   }
-  policy_roles["保險契約關係人"] {
+  policy_roles["policy_roles　保險契約關係人"] {
     text policy_version_ref PK, FK "版本鍵"
     uuid party_id PK, FK "主體鍵"
     text role_code PK "契約角色"
@@ -743,9 +743,9 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|保險契約版本|`policy_versions`|[圖 3](#fig-3)|
-|保險契約關係人|`policy_roles`|[圖 3](#fig-3)|
-|主體|`parties`|[圖 1](#fig-1)|
+|保險契約版本|[`policy_versions`](#tbl-policy_versions)|[圖 3](#fig-3)|
+|保險契約關係人|[`policy_roles`](#tbl-policy_roles)|[圖 3](#fig-3)|
+|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
 
 <a id="fig-4"></a>
 
@@ -756,9 +756,9 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  persons["自然人"]
-  policy_versions["保險契約版本"]
-  policy_coverages["承保項目"] {
+  persons["persons　自然人"]
+  policy_versions["policy_versions　保險契約版本"]
+  policy_coverages["policy_coverages　承保項目"] {
     uuid coverage_id PK "承保項目鍵"
     text policy_version_ref FK, UK "契約版本"
     text coverage_scope "保障範圍"
@@ -766,38 +766,38 @@ erDiagram
     text component_kind "承保項目類型"
     text product_version_ref "商品或條款版鍵"
   }
-  coverage_subjects["承保對象"] {
+  coverage_subjects["coverage_subjects　承保對象"] {
     uuid coverage_id PK, FK "承保項目鍵"
     uuid party_id PK, FK "被保險人"
   }
-  coverage_relations["承保項目關聯"] {
+  coverage_relations["coverage_relations　承保項目關聯"] {
     uuid coverage_id PK, FK "承保項目鍵"
     uuid related_coverage_id PK, FK "被作用項次"
     text relation_code PK "關係種類"
   }
-  coverage_effectivity["承保效力異動"] {
+  coverage_effectivity["coverage_effectivity　承保效力異動"] {
     uuid coverage_id PK, FK "承保項目鍵"
     date effective_on PK "效力起日"
     timestamptz recorded_at PK "入庫時間"
     text status_code "效力狀態"
   }
-  benefit_types["給付種類"] {
+  benefit_types["benefit_types　給付種類"] {
     text benefit_code PK "給付種類碼"
     text benefit_name "顯示名稱"
   }
-  coverage_benefits["保險給付項目"] {
+  coverage_benefits["coverage_benefits　保險給付項目"] {
     uuid coverage_id PK, FK "承保項目鍵"
     text benefit_ref PK "給付項次"
     text benefit_code FK "給付種類"
     text terms_ref "約定版本"
     text expense_pool "實支共用範圍"
   }
-  benefit_term_applications["給付條款適用"] {
+  benefit_term_applications["benefit_term_applications　給付條款適用"] {
     uuid coverage_id PK, FK "承保項目鍵"
     text benefit_ref PK, FK "給付項次"
     uuid modifier_id PK, FK "修改條款"
   }
-  benefit_subjects["給付適用對象"] {
+  benefit_subjects["benefit_subjects　給付適用對象"] {
     uuid coverage_id PK, FK "承保項目鍵"
     text benefit_ref PK, FK "給付項次"
     uuid party_id PK, FK "被保險人鍵"
@@ -818,16 +818,16 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|承保項目|`policy_coverages`|[圖 4](#fig-4)|
-|承保對象|`coverage_subjects`|[圖 4](#fig-4)|
-|承保項目關聯|`coverage_relations`|[圖 4](#fig-4)|
-|承保效力異動|`coverage_effectivity`|[圖 4](#fig-4)|
-|給付種類|`benefit_types`|[圖 4](#fig-4)|
-|保險給付項目|`coverage_benefits`|[圖 4](#fig-4)|
-|給付條款適用|`benefit_term_applications`|[圖 4](#fig-4)|
-|給付適用對象|`benefit_subjects`|[圖 4](#fig-4)|
-|自然人|`persons`|[圖 1](#fig-1)|
-|保險契約版本|`policy_versions`|[圖 3](#fig-3)|
+|承保項目|[`policy_coverages`](#tbl-policy_coverages)|[圖 4](#fig-4)|
+|承保對象|[`coverage_subjects`](#tbl-coverage_subjects)|[圖 4](#fig-4)|
+|承保項目關聯|[`coverage_relations`](#tbl-coverage_relations)|[圖 4](#fig-4)|
+|承保效力異動|[`coverage_effectivity`](#tbl-coverage_effectivity)|[圖 4](#fig-4)|
+|給付種類|[`benefit_types`](#tbl-benefit_types)|[圖 4](#fig-4)|
+|保險給付項目|[`coverage_benefits`](#tbl-coverage_benefits)|[圖 4](#fig-4)|
+|給付條款適用|[`benefit_term_applications`](#tbl-benefit_term_applications)|[圖 4](#fig-4)|
+|給付適用對象|[`benefit_subjects`](#tbl-benefit_subjects)|[圖 4](#fig-4)|
+|自然人|[`persons`](#tbl-persons)|[圖 1](#fig-1)|
+|保險契約版本|[`policy_versions`](#tbl-policy_versions)|[圖 3](#fig-3)|
 
 <a id="fig-5"></a>
 
@@ -838,18 +838,18 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  claim_calculations["理賠理算"]
-  coverage_benefits["保險給付項目"]
-  evidence_records["來源憑據"]
-  organization_units["組織單位"]
-  persons["自然人"]
-  policy_coverages["承保項目"]
-  group_coverage_units["團險承保單位"] {
+  claim_calculations["claim_calculations　理賠理算"]
+  coverage_benefits["coverage_benefits　保險給付項目"]
+  evidence_records["evidence_records　來源憑據"]
+  organization_units["organization_units　組織單位"]
+  persons["persons　自然人"]
+  policy_coverages["policy_coverages　承保項目"]
+  group_coverage_units["group_coverage_units　團險承保單位"] {
     uuid coverage_id PK, FK "承保項目鍵"
     uuid unit_id PK, FK "承保單位"
     text plan_ref "單位方案參照"
   }
-  group_enrollments["團險加退保"] {
+  group_enrollments["group_enrollments　團險加退保"] {
     uuid enrollment_id PK "加保版本鍵"
     uuid coverage_id FK, UK "承保項目鍵"
     uuid insured_id FK, UK "被保險人"
@@ -858,15 +858,15 @@ erDiagram
     timestamptz recorded_at UK "登錄時間"
     date valid_until "退保首日"
   }
-  enrollment_evidence["加退保憑據"] {
+  enrollment_evidence["enrollment_evidence　加退保憑據"] {
     uuid enrollment_id PK, FK "加保版本鍵"
     uuid evidence_id PK, FK "來源憑據鍵"
   }
-  group_exclusions["團險資格排除"] {
+  group_exclusions["group_exclusions　團險資格排除"] {
     uuid run_id PK, FK "理算版本鍵"
     text reason "排除依據"
   }
-  plan_benefits["團險方案給付"] {
+  plan_benefits["plan_benefits　團險方案給付"] {
     text plan_ref PK "方案版本"
     uuid coverage_id PK, FK "承保項目鍵"
     text benefit_ref PK, FK "給付項次"
@@ -884,17 +884,17 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|團險承保單位|`group_coverage_units`|[圖 5](#fig-5)|
-|團險加退保|`group_enrollments`|[圖 5](#fig-5)|
-|加退保憑據|`enrollment_evidence`|[圖 5](#fig-5)|
-|團險資格排除|`group_exclusions`|[圖 5](#fig-5)|
-|團險方案給付|`plan_benefits`|[圖 5](#fig-5)|
-|理賠理算|`claim_calculations`|[圖 19](#fig-19)|
-|保險給付項目|`coverage_benefits`|[圖 4](#fig-4)|
-|來源憑據|`evidence_records`|[圖 2](#fig-2)|
-|組織單位|`organization_units`|[圖 1](#fig-1)|
-|自然人|`persons`|[圖 1](#fig-1)|
-|承保項目|`policy_coverages`|[圖 4](#fig-4)|
+|團險承保單位|[`group_coverage_units`](#tbl-group_coverage_units)|[圖 5](#fig-5)|
+|團險加退保|[`group_enrollments`](#tbl-group_enrollments)|[圖 5](#fig-5)|
+|加退保憑據|[`enrollment_evidence`](#tbl-enrollment_evidence)|[圖 5](#fig-5)|
+|團險資格排除|[`group_exclusions`](#tbl-group_exclusions)|[圖 5](#fig-5)|
+|團險方案給付|[`plan_benefits`](#tbl-plan_benefits)|[圖 5](#fig-5)|
+|理賠理算|[`claim_calculations`](#tbl-claim_calculations)|[圖 19](#fig-19)|
+|保險給付項目|[`coverage_benefits`](#tbl-coverage_benefits)|[圖 4](#fig-4)|
+|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
+|組織單位|[`organization_units`](#tbl-organization_units)|[圖 1](#fig-1)|
+|自然人|[`persons`](#tbl-persons)|[圖 1](#fig-1)|
+|承保項目|[`policy_coverages`](#tbl-policy_coverages)|[圖 4](#fig-4)|
 
 <a id="fig-6"></a>
 
@@ -905,9 +905,9 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  coverage_benefits["保險給付項目"]
-  policy_coverages["承保項目"]
-  calculation_rule_versions["理算規則版本"] {
+  coverage_benefits["coverage_benefits　保險給付項目"]
+  policy_coverages["policy_coverages　承保項目"]
+  calculation_rule_versions["calculation_rule_versions　理算規則版本"] {
     uuid rule_version_id PK "規則版本鍵"
     text rule_code UK "規則碼"
     text version_code UK "規則版次"
@@ -916,47 +916,47 @@ erDiagram
     timestamptz recorded_at "登錄時點"
     text artifact_ref "規則原件參照"
   }
-  benefit_rules["保險給付規則"] {
+  benefit_rules["benefit_rules　保險給付規則"] {
     uuid coverage_id PK, FK "承保項目鍵"
     text benefit_ref PK, FK "給付項次"
     uuid rule_version_id PK, FK "規則版本"
   }
-  rule_modifiers["規則包修改條款"] {
+  rule_modifiers["rule_modifiers　規則包修改條款"] {
     uuid rule_version_id PK, FK "版本鍵"
     uuid modifier_id PK, FK "條款鍵"
   }
-  benefit_criteria["給付要件"] {
+  benefit_criteria["benefit_criteria　給付要件"] {
     uuid coverage_id PK, FK "承保項目鍵"
     text benefit_ref PK, FK "給付項次"
     text criterion_ref PK "不可變的條款判準版本"
   }
-  criterion_outcomes["判準允許結果"] {
+  criterion_outcomes["criterion_outcomes　判準允許結果"] {
     text criterion_ref PK "不可變的條款判準版本"
     text result_code PK "分類或符合性代碼"
   }
-  benefit_coordination_rules["給付項目協調規則"] {
+  benefit_coordination_rules["benefit_coordination_rules　給付項目協調規則"] {
     uuid coverage_id PK, FK "承保項目鍵"
     text benefit_ref PK, FK "給付項次"
     uuid rule_version_id PK, FK "對應條款的理算規則版本"
     text mode_code "指定差額、擇高、互斥或給付終止"
   }
-  benefit_dependencies["給付項目間的扣抵與互斥"] {
+  benefit_dependencies["benefit_dependencies　給付項目間的扣抵與互斥"] {
     uuid coverage_id PK, FK "承保項目鍵"
     text benefit_ref PK, FK "給付項次"
     uuid rule_version_id PK, FK "對應條款的理算規則版本"
     uuid source_coverage_id PK, FK "須查核的來源承保項目"
     text source_benefit_ref PK, FK "須查核的來源給付項次"
   }
-  benefit_deadline_rules["給付期限規則"] {
+  benefit_deadline_rules["benefit_deadline_rules　給付期限規則"] {
     uuid coverage_id PK, FK "承保項目鍵"
     text benefit_ref PK, FK "給付項次"
     text rule_ref PK "含法域"
   }
-  required_reviews["必要覆核"] {
+  required_reviews["required_reviews　必要覆核"] {
     uuid rule_version_id PK, FK "規則包"
     text stage_code PK "關卡碼"
   }
-  expense_caps["純實支給付項目"] {
+  expense_caps["expense_caps　純實支給付項目"] {
     uuid coverage_id PK, FK "承保項目鍵"
     text benefit_ref PK, FK "給付項次"
   }
@@ -975,18 +975,18 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|理算規則版本|`calculation_rule_versions`|[圖 6](#fig-6)|
-|保險給付規則|`benefit_rules`|[圖 6](#fig-6)|
-|規則包修改條款|`rule_modifiers`|[圖 6](#fig-6)|
-|給付要件|`benefit_criteria`|[圖 6](#fig-6)|
-|判準允許結果|`criterion_outcomes`|[圖 6](#fig-6)|
-|給付項目協調規則|`benefit_coordination_rules`|[圖 6](#fig-6)|
-|給付項目間的扣抵與互斥|`benefit_dependencies`|[圖 6](#fig-6)|
-|給付期限規則|`benefit_deadline_rules`|[圖 6](#fig-6)|
-|必要覆核|`required_reviews`|[圖 6](#fig-6)|
-|純實支給付項目|`expense_caps`|[圖 6](#fig-6)|
-|保險給付項目|`coverage_benefits`|[圖 4](#fig-4)|
-|承保項目|`policy_coverages`|[圖 4](#fig-4)|
+|理算規則版本|[`calculation_rule_versions`](#tbl-calculation_rule_versions)|[圖 6](#fig-6)|
+|保險給付規則|[`benefit_rules`](#tbl-benefit_rules)|[圖 6](#fig-6)|
+|規則包修改條款|[`rule_modifiers`](#tbl-rule_modifiers)|[圖 6](#fig-6)|
+|給付要件|[`benefit_criteria`](#tbl-benefit_criteria)|[圖 6](#fig-6)|
+|判準允許結果|[`criterion_outcomes`](#tbl-criterion_outcomes)|[圖 6](#fig-6)|
+|給付項目協調規則|[`benefit_coordination_rules`](#tbl-benefit_coordination_rules)|[圖 6](#fig-6)|
+|給付項目間的扣抵與互斥|[`benefit_dependencies`](#tbl-benefit_dependencies)|[圖 6](#fig-6)|
+|給付期限規則|[`benefit_deadline_rules`](#tbl-benefit_deadline_rules)|[圖 6](#fig-6)|
+|必要覆核|[`required_reviews`](#tbl-required_reviews)|[圖 6](#fig-6)|
+|純實支給付項目|[`expense_caps`](#tbl-expense_caps)|[圖 6](#fig-6)|
+|保險給付項目|[`coverage_benefits`](#tbl-coverage_benefits)|[圖 4](#fig-4)|
+|承保項目|[`policy_coverages`](#tbl-policy_coverages)|[圖 4](#fig-4)|
 
 <a id="fig-7"></a>
 
@@ -997,25 +997,25 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  coverage_benefits["保險給付項目"]
-  incidents["申報事故"]
-  parties["主體"]
-  persons["自然人"]
-  limit_programs["限額制度"] {
+  coverage_benefits["coverage_benefits　保險給付項目"]
+  incidents["incidents　申報事故"]
+  parties["parties　主體"]
+  persons["persons　自然人"]
+  limit_programs["limit_programs　限額制度"] {
     text program_ref PK "規則版本"
     text scope_kind "歸屬種類"
     text unit_code "耗用單位"
     text currency_code "幣別"
     text mode_code "核對方式"
   }
-  limit_scopes["限額歸屬範圍"] {
+  limit_scopes["limit_scopes　限額歸屬範圍"] {
     text scope_ref PK "範圍鍵"
     text scope_kind "對象類別"
     uuid party_id FK "對象"
     uuid incident_id FK "事故鍵"
     uuid subject_id FK "標的鍵"
   }
-  limit_accounts["限額帳戶"] {
+  limit_accounts["limit_accounts　限額帳戶"] {
     text account_ref PK "額度交易帳號"
     text program_ref FK, UK "制度鍵"
     text scope_ref FK, UK "範圍鍵"
@@ -1023,7 +1023,7 @@ erDiagram
     date valid_until "迄日不含"
     numeric ceiling "上限"
   }
-  coverage_limits["給付適用限額"] {
+  coverage_limits["coverage_limits　給付適用限額"] {
     uuid coverage_id PK, FK "承保項目鍵"
     text benefit_ref PK, FK "給付項次"
     text program_ref PK, FK "制度鍵"
@@ -1039,14 +1039,14 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|限額制度|`limit_programs`|[圖 7](#fig-7)|
-|限額歸屬範圍|`limit_scopes`|[圖 7](#fig-7)|
-|限額帳戶|`limit_accounts`|[圖 7](#fig-7)|
-|給付適用限額|`coverage_limits`|[圖 7](#fig-7)|
-|保險給付項目|`coverage_benefits`|[圖 4](#fig-4)|
-|申報事故|`incidents`|[圖 9](#fig-9)|
-|主體|`parties`|[圖 1](#fig-1)|
-|自然人|`persons`|[圖 1](#fig-1)|
+|限額制度|[`limit_programs`](#tbl-limit_programs)|[圖 7](#fig-7)|
+|限額歸屬範圍|[`limit_scopes`](#tbl-limit_scopes)|[圖 7](#fig-7)|
+|限額帳戶|[`limit_accounts`](#tbl-limit_accounts)|[圖 7](#fig-7)|
+|給付適用限額|[`coverage_limits`](#tbl-coverage_limits)|[圖 7](#fig-7)|
+|保險給付項目|[`coverage_benefits`](#tbl-coverage_benefits)|[圖 4](#fig-4)|
+|申報事故|[`incidents`](#tbl-incidents)|[圖 9](#fig-9)|
+|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
+|自然人|[`persons`](#tbl-persons)|[圖 1](#fig-1)|
 
 <a id="fig-8"></a>
 
@@ -1057,57 +1057,57 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  evidence_records["來源憑據"]
-  identity_reviews["身分查證結果"]
-  parties["主體"]
-  persons["自然人"]
-  policy_versions["保險契約版本"]
-  claim_submissions["理賠申請"] {
+  evidence_records["evidence_records　來源憑據"]
+  identity_reviews["identity_reviews　身分查證結果"]
+  parties["parties　主體"]
+  persons["persons　自然人"]
+  policy_versions["policy_versions　保險契約版本"]
+  claim_submissions["claim_submissions　理賠申請"] {
     uuid submission_id PK "送件鍵"
     timestamptz received_at "收件時間"
     bigint lock_version "更新鎖版次"
   }
-  submission_items["理賠請求項目"] {
+  submission_items["submission_items　理賠請求項目"] {
     uuid item_id PK "理賠請求項目鍵"
     uuid submission_id FK "送件鍵"
     text request_code "申請分類"
     bigint lock_version "更新鎖版次"
   }
-  item_parties["請求項目關係人"] {
+  item_parties["item_parties　請求項目關係人"] {
     uuid item_id PK, FK "理賠請求項目鍵"
     uuid party_id PK, FK "主體鍵"
     text role_code PK "申請角色"
   }
-  item_evidence["請求項目憑據"] {
+  item_evidence["item_evidence　請求項目憑據"] {
     uuid item_id PK, FK "理賠請求項目鍵"
     uuid evidence_id PK, FK "來源憑據鍵"
   }
-  policy_claims["理賠案件"] {
+  policy_claims["policy_claims　理賠案件"] {
     uuid claim_id PK "案件鍵"
     text policy_version_ref FK "承保版本鍵"
     text currency_code "理賠幣別"
     bigint lock_version "更新鎖版次"
   }
-  claim_item_assignments["請求項目分案"] {
+  claim_item_assignments["claim_item_assignments　請求項目分案"] {
     uuid claim_id PK, FK "案件鍵"
     uuid item_id PK, FK "理賠請求項目鍵"
     timestamptz assigned_at "分派時間"
   }
-  claim_links["案件關聯"] {
+  claim_links["claim_links　案件關聯"] {
     uuid claim_id PK, FK "原案"
     uuid related_id PK, FK "目的案"
     text link_code "關係"
   }
-  claim_identities["案件採用身分查證"] {
+  claim_identities["claim_identities　案件採用身分查證"] {
     uuid claim_id PK, FK "案件鍵"
     uuid identity_entry_id PK, FK "申報鍵"
     timestamptz reviewed_at PK, FK "覆核時點"
   }
-  claim_targets["案件比對對象"] {
+  claim_targets["claim_targets　案件比對對象"] {
     uuid claim_id PK, FK "案件鍵"
     uuid party_id PK, FK "標的鍵"
   }
-  claim_events["案件狀態異動"] {
+  claim_events["claim_events　案件狀態異動"] {
     uuid claim_id PK, FK "管理對象"
     integer event_no PK "事件序號"
     text state_code "轉入狀態"
@@ -1134,21 +1134,21 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|理賠申請|`claim_submissions`|[圖 8](#fig-8)|
-|理賠請求項目|`submission_items`|[圖 8](#fig-8)|
-|請求項目關係人|`item_parties`|[圖 8](#fig-8)|
-|請求項目憑據|`item_evidence`|[圖 8](#fig-8)|
-|理賠案件|`policy_claims`|[圖 8](#fig-8)|
-|請求項目分案|`claim_item_assignments`|[圖 8](#fig-8)|
-|案件關聯|`claim_links`|[圖 8](#fig-8)|
-|案件採用身分查證|`claim_identities`|[圖 8](#fig-8)|
-|案件比對對象|`claim_targets`|[圖 8](#fig-8)|
-|案件狀態異動|`claim_events`|[圖 8](#fig-8)|
-|來源憑據|`evidence_records`|[圖 2](#fig-2)|
-|身分查證結果|`identity_reviews`|[圖 2](#fig-2)|
-|主體|`parties`|[圖 1](#fig-1)|
-|自然人|`persons`|[圖 1](#fig-1)|
-|保險契約版本|`policy_versions`|[圖 3](#fig-3)|
+|理賠申請|[`claim_submissions`](#tbl-claim_submissions)|[圖 8](#fig-8)|
+|理賠請求項目|[`submission_items`](#tbl-submission_items)|[圖 8](#fig-8)|
+|請求項目關係人|[`item_parties`](#tbl-item_parties)|[圖 8](#fig-8)|
+|請求項目憑據|[`item_evidence`](#tbl-item_evidence)|[圖 8](#fig-8)|
+|理賠案件|[`policy_claims`](#tbl-policy_claims)|[圖 8](#fig-8)|
+|請求項目分案|[`claim_item_assignments`](#tbl-claim_item_assignments)|[圖 8](#fig-8)|
+|案件關聯|[`claim_links`](#tbl-claim_links)|[圖 8](#fig-8)|
+|案件採用身分查證|[`claim_identities`](#tbl-claim_identities)|[圖 8](#fig-8)|
+|案件比對對象|[`claim_targets`](#tbl-claim_targets)|[圖 8](#fig-8)|
+|案件狀態異動|[`claim_events`](#tbl-claim_events)|[圖 8](#fig-8)|
+|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
+|身分查證結果|[`identity_reviews`](#tbl-identity_reviews)|[圖 2](#fig-2)|
+|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
+|自然人|[`persons`](#tbl-persons)|[圖 1](#fig-1)|
+|保險契約版本|[`policy_versions`](#tbl-policy_versions)|[圖 3](#fig-3)|
 
 <a id="fig-9"></a>
 
@@ -1159,42 +1159,42 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  evidence_records["來源憑據"]
-  persons["自然人"]
-  submission_items["理賠請求項目"]
-  incidents["申報事故"] {
+  evidence_records["evidence_records　來源憑據"]
+  persons["persons　自然人"]
+  submission_items["submission_items　理賠請求項目"]
+  incidents["incidents　申報事故"] {
     uuid incident_id PK "事故鍵"
     uuid party_id FK "被保險人"
     date reported_on_date "首報所載事件日"
     bigint lock_version "更新鎖版次"
   }
-  incident_categories["事故類別"] {
+  incident_categories["incident_categories　事故類別"] {
     uuid incident_id PK, FK "事故鍵"
     text category_code PK "性質碼"
   }
-  incident_causes["事故原因"] {
+  incident_causes["incident_causes　事故原因"] {
     uuid incident_id PK, FK "事故鍵"
     text cause_code PK "成因碼"
   }
-  item_incidents["請求項目與事故"] {
+  item_incidents["item_incidents　請求項目與事故"] {
     uuid item_id PK, FK "理賠請求項目鍵"
     uuid incident_id PK, FK "事故鍵"
   }
-  incident_links["事故關聯"] {
+  incident_links["incident_links　事故關聯"] {
     uuid prior_id PK, FK "先行事件"
     uuid subsequent_id PK, FK "後續事件"
   }
-  incident_revisions["事故版本"] {
+  incident_revisions["incident_revisions　事故版本"] {
     uuid revision_id PK "認定鍵"
     uuid incident_id FK, UK "事件鍵"
     date effective_on "事實發生日"
     timestamptz recorded_at UK "入庫時點"
   }
-  revision_causes["事故版本原因"] {
+  revision_causes["revision_causes　事故版本原因"] {
     uuid revision_id PK, FK "版本鍵"
     text cause_code PK "原因碼"
   }
-  revision_evidence["事故版本憑據"] {
+  revision_evidence["revision_evidence　事故版本憑據"] {
     uuid revision_id PK, FK "認定鍵"
     uuid evidence_id PK, FK "來源憑據鍵"
   }
@@ -1213,17 +1213,17 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|申報事故|`incidents`|[圖 9](#fig-9)|
-|事故類別|`incident_categories`|[圖 9](#fig-9)|
-|事故原因|`incident_causes`|[圖 9](#fig-9)|
-|請求項目與事故|`item_incidents`|[圖 9](#fig-9)|
-|事故關聯|`incident_links`|[圖 9](#fig-9)|
-|事故版本|`incident_revisions`|[圖 9](#fig-9)|
-|事故版本原因|`revision_causes`|[圖 9](#fig-9)|
-|事故版本憑據|`revision_evidence`|[圖 9](#fig-9)|
-|來源憑據|`evidence_records`|[圖 2](#fig-2)|
-|自然人|`persons`|[圖 1](#fig-1)|
-|理賠請求項目|`submission_items`|[圖 8](#fig-8)|
+|申報事故|[`incidents`](#tbl-incidents)|[圖 9](#fig-9)|
+|事故類別|[`incident_categories`](#tbl-incident_categories)|[圖 9](#fig-9)|
+|事故原因|[`incident_causes`](#tbl-incident_causes)|[圖 9](#fig-9)|
+|請求項目與事故|[`item_incidents`](#tbl-item_incidents)|[圖 9](#fig-9)|
+|事故關聯|[`incident_links`](#tbl-incident_links)|[圖 9](#fig-9)|
+|事故版本|[`incident_revisions`](#tbl-incident_revisions)|[圖 9](#fig-9)|
+|事故版本原因|[`revision_causes`](#tbl-revision_causes)|[圖 9](#fig-9)|
+|事故版本憑據|[`revision_evidence`](#tbl-revision_evidence)|[圖 9](#fig-9)|
+|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
+|自然人|[`persons`](#tbl-persons)|[圖 1](#fig-1)|
+|理賠請求項目|[`submission_items`](#tbl-submission_items)|[圖 8](#fig-8)|
 
 <a id="fig-10"></a>
 
@@ -1234,16 +1234,16 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  benefit_subjects["給付適用對象"]
-  evidence_records["來源憑據"]
-  incidents["申報事故"]
-  limit_programs["限額制度"]
-  limit_scopes["限額歸屬範圍"]
-  organization_units["組織單位"]
-  parties["主體"]
-  policy_claims["理賠案件"]
-  submission_items["理賠請求項目"]
-  benefit_occurrences["給付審理事由"] {
+  benefit_subjects["benefit_subjects　給付適用對象"]
+  evidence_records["evidence_records　來源憑據"]
+  incidents["incidents　申報事故"]
+  limit_programs["limit_programs　限額制度"]
+  limit_scopes["limit_scopes　限額歸屬範圍"]
+  organization_units["organization_units　組織單位"]
+  parties["parties　主體"]
+  policy_claims["policy_claims　理賠案件"]
+  submission_items["submission_items　理賠請求項目"]
+  benefit_occurrences["benefit_occurrences　給付審理事由"] {
     uuid claim_id PK, FK "案件鍵"
     uuid coverage_id PK, FK "承保項目鍵"
     text benefit_ref PK, FK "給付項次"
@@ -1251,7 +1251,7 @@ erDiagram
     text occurrence_ref PK "條款定義的發生鍵"
     uuid basis_id FK "事實清單原件"
   }
-  claim_review_units["理賠審理單元"] {
+  claim_review_units["claim_review_units　理賠審理單元"] {
     uuid review_unit_id PK "審理單元鍵"
     uuid claim_id FK, UK "案件鍵"
     uuid coverage_id FK, UK "承保項目鍵"
@@ -1260,31 +1260,31 @@ erDiagram
     text occurrence_ref FK, UK "發生鍵"
     bigint lock_version "更新鎖版次"
   }
-  item_review_units["請求與審理單元"] {
+  item_review_units["item_review_units　請求與審理單元"] {
     uuid item_id PK, FK "理賠請求項目鍵"
     uuid review_unit_id PK, FK "審理單元鍵"
   }
-  review_unit_claimants["理賠請求人"] {
+  review_unit_claimants["review_unit_claimants　理賠請求人"] {
     uuid review_unit_id PK, FK "審理單元鍵"
     uuid party_id FK "主張人"
   }
-  review_unit_incidents["審理單元與事故"] {
+  review_unit_incidents["review_unit_incidents　審理單元與事故"] {
     uuid review_unit_id PK, FK "審理單元鍵"
     uuid incident_id PK, FK "事件鍵"
   }
-  benefit_due_events["到期給付基準"] {
+  benefit_due_events["benefit_due_events　到期給付基準"] {
     uuid review_unit_id PK, FK "審理單元鍵"
     date due_on "約定到期日"
     bigint lock_version "更新鎖版次"
   }
-  claim_unit_assignments["案件承辦單位"] {
+  claim_unit_assignments["claim_unit_assignments　案件承辦單位"] {
     uuid claim_id PK, FK "案件鍵"
     text duty_code PK "職責"
     timestamptz effective_at PK "生效時刻"
     timestamptz recorded_at PK "記錄時刻"
     uuid unit_id FK "承辦單位"
   }
-  review_unit_events["審理單元狀態異動"] {
+  review_unit_events["review_unit_events　審理單元狀態異動"] {
     uuid review_unit_id PK, FK "審理單元鍵"
     integer event_no PK "事件序號"
     text state_code "轉入狀態"
@@ -1293,7 +1293,7 @@ erDiagram
     text reason "原因"
     text reopen_kind "重開目的"
   }
-  review_unit_scopes["審理單元限額歸屬"] {
+  review_unit_scopes["review_unit_scopes　審理單元限額歸屬"] {
     uuid review_unit_id PK, FK "審理單元鍵"
     text program_ref PK, FK "制度鍵"
     text scope_ref FK "實際範圍"
@@ -1322,24 +1322,24 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|給付審理事由|`benefit_occurrences`|[圖 10](#fig-10)|
-|理賠審理單元|`claim_review_units`|[圖 10](#fig-10)|
-|請求與審理單元|`item_review_units`|[圖 10](#fig-10)|
-|理賠請求人|`review_unit_claimants`|[圖 10](#fig-10)|
-|審理單元與事故|`review_unit_incidents`|[圖 10](#fig-10)|
-|到期給付基準|`benefit_due_events`|[圖 10](#fig-10)|
-|案件承辦單位|`claim_unit_assignments`|[圖 10](#fig-10)|
-|審理單元狀態異動|`review_unit_events`|[圖 10](#fig-10)|
-|審理單元限額歸屬|`review_unit_scopes`|[圖 10](#fig-10)|
-|給付適用對象|`benefit_subjects`|[圖 4](#fig-4)|
-|來源憑據|`evidence_records`|[圖 2](#fig-2)|
-|申報事故|`incidents`|[圖 9](#fig-9)|
-|限額制度|`limit_programs`|[圖 7](#fig-7)|
-|限額歸屬範圍|`limit_scopes`|[圖 7](#fig-7)|
-|組織單位|`organization_units`|[圖 1](#fig-1)|
-|主體|`parties`|[圖 1](#fig-1)|
-|理賠案件|`policy_claims`|[圖 8](#fig-8)|
-|理賠請求項目|`submission_items`|[圖 8](#fig-8)|
+|給付審理事由|[`benefit_occurrences`](#tbl-benefit_occurrences)|[圖 10](#fig-10)|
+|理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
+|請求與審理單元|[`item_review_units`](#tbl-item_review_units)|[圖 10](#fig-10)|
+|理賠請求人|[`review_unit_claimants`](#tbl-review_unit_claimants)|[圖 10](#fig-10)|
+|審理單元與事故|[`review_unit_incidents`](#tbl-review_unit_incidents)|[圖 10](#fig-10)|
+|到期給付基準|[`benefit_due_events`](#tbl-benefit_due_events)|[圖 10](#fig-10)|
+|案件承辦單位|[`claim_unit_assignments`](#tbl-claim_unit_assignments)|[圖 10](#fig-10)|
+|審理單元狀態異動|[`review_unit_events`](#tbl-review_unit_events)|[圖 10](#fig-10)|
+|審理單元限額歸屬|[`review_unit_scopes`](#tbl-review_unit_scopes)|[圖 10](#fig-10)|
+|給付適用對象|[`benefit_subjects`](#tbl-benefit_subjects)|[圖 4](#fig-4)|
+|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
+|申報事故|[`incidents`](#tbl-incidents)|[圖 9](#fig-9)|
+|限額制度|[`limit_programs`](#tbl-limit_programs)|[圖 7](#fig-7)|
+|限額歸屬範圍|[`limit_scopes`](#tbl-limit_scopes)|[圖 7](#fig-7)|
+|組織單位|[`organization_units`](#tbl-organization_units)|[圖 1](#fig-1)|
+|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
+|理賠案件|[`policy_claims`](#tbl-policy_claims)|[圖 8](#fig-8)|
+|理賠請求項目|[`submission_items`](#tbl-submission_items)|[圖 8](#fig-8)|
 
 <a id="fig-11"></a>
 
@@ -1350,9 +1350,9 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  policy_claims["理賠案件"]
-  submission_items["理賠請求項目"]
-  coverage_assessments["承保比對結果"] {
+  policy_claims["policy_claims　理賠案件"]
+  submission_items["submission_items　理賠請求項目"]
+  coverage_assessments["coverage_assessments　承保比對結果"] {
     uuid claim_id PK, FK "案件鍵"
     uuid item_id PK, FK "理賠請求項目"
     timestamptz assessed_at PK "評估時間"
@@ -1366,9 +1366,9 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|承保比對結果|`coverage_assessments`|[圖 11](#fig-11)|
-|理賠案件|`policy_claims`|[圖 8](#fig-8)|
-|理賠請求項目|`submission_items`|[圖 8](#fig-8)|
+|承保比對結果|[`coverage_assessments`](#tbl-coverage_assessments)|[圖 11](#fig-11)|
+|理賠案件|[`policy_claims`](#tbl-policy_claims)|[圖 8](#fig-8)|
+|理賠請求項目|[`submission_items`](#tbl-submission_items)|[圖 8](#fig-8)|
 
 <a id="fig-12"></a>
 
@@ -1379,33 +1379,33 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  claim_review_units["理賠審理單元"]
-  evidence_records["來源憑據"]
-  document_requirements["理賠應備文件"] {
+  claim_review_units["claim_review_units　理賠審理單元"]
+  evidence_records["evidence_records　來源憑據"]
+  document_requirements["document_requirements　理賠應備文件"] {
     uuid requirement_id PK "追溯同一項要求"
     uuid review_unit_id FK, UK "審理單元鍵"
     text requirement_ref UK "在審理單元內識別需求與補件輪次"
     timestamptz requested_at "確定本次補件何時提出"
   }
-  requirement_assessments["文件需求審查"] {
+  requirement_assessments["requirement_assessments　文件需求審查"] {
     uuid finding_id PK "串接該次文件判斷的依據"
     uuid requirement_id FK, UK "追溯同一項要求"
     timestamptz assessed_at UK "按時間取得當時有效認定"
     text result_code "欠缺、滿足、替代或免附"
     text reviewer_ref "誰處理這次審查"
   }
-  requirement_evidence["文件審查憑據"] {
+  requirement_evidence["requirement_evidence　文件審查憑據"] {
     uuid finding_id PK, FK "串接該次文件判斷的依據"
     uuid evidence_id PK, FK "來源憑據鍵"
   }
-  completeness_assessments["文件齊備認定"] {
+  completeness_assessments["completeness_assessments　文件齊備認定"] {
     uuid completeness_id PK "固定期限引用的齊備快照"
     uuid review_unit_id FK, UK "審理單元鍵"
     timestamptz assessed_at UK "按時間取得當時有效認定"
     date complete_on "視為齊備之日，空值表示尚未齊備"
     text assessor_ref "認定人或規則服務"
   }
-  claim_deadlines["理賠期限"] {
+  claim_deadlines["claim_deadlines　理賠期限"] {
     uuid deadline_id PK "固定計息採用的期限版本"
     uuid completeness_id FK, UK "固定期限引用的齊備快照"
     text rule_ref "不可變的期限與利率規則版本"
@@ -1415,7 +1415,7 @@ erDiagram
     timestamptz assessed_at UK "按時間取得當時有效認定"
     text assessor_ref "認定人或規則服務"
   }
-  deadline_evidence["期限認定憑據"] {
+  deadline_evidence["deadline_evidence　期限認定憑據"] {
     uuid deadline_id PK, FK "適用的期限版本"
     uuid evidence_id PK, FK "來源憑據鍵"
   }
@@ -1431,14 +1431,14 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|理賠應備文件|`document_requirements`|[圖 12](#fig-12)|
-|文件需求審查|`requirement_assessments`|[圖 12](#fig-12)|
-|文件審查憑據|`requirement_evidence`|[圖 12](#fig-12)|
-|文件齊備認定|`completeness_assessments`|[圖 12](#fig-12)|
-|理賠期限|`claim_deadlines`|[圖 12](#fig-12)|
-|期限認定憑據|`deadline_evidence`|[圖 12](#fig-12)|
-|理賠審理單元|`claim_review_units`|[圖 10](#fig-10)|
-|來源憑據|`evidence_records`|[圖 2](#fig-2)|
+|理賠應備文件|[`document_requirements`](#tbl-document_requirements)|[圖 12](#fig-12)|
+|文件需求審查|[`requirement_assessments`](#tbl-requirement_assessments)|[圖 12](#fig-12)|
+|文件審查憑據|[`requirement_evidence`](#tbl-requirement_evidence)|[圖 12](#fig-12)|
+|文件齊備認定|[`completeness_assessments`](#tbl-completeness_assessments)|[圖 12](#fig-12)|
+|理賠期限|[`claim_deadlines`](#tbl-claim_deadlines)|[圖 12](#fig-12)|
+|期限認定憑據|[`deadline_evidence`](#tbl-deadline_evidence)|[圖 12](#fig-12)|
+|理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
+|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
 
 <a id="fig-13"></a>
 
@@ -1449,23 +1449,23 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  claim_review_units["理賠審理單元"]
-  reserve_categories["準備金類別"] {
+  claim_review_units["claim_review_units　理賠審理單元"]
+  reserve_categories["reserve_categories　準備金類別"] {
     text category_code PK "準備金分類"
     text cost_type "成本性質"
   }
-  claim_reserve_lines["個案賠款準備金明細"] {
+  claim_reserve_lines["claim_reserve_lines　個案賠款準備金明細"] {
     uuid reserve_line_id PK "準備金明細鍵"
     uuid review_unit_id FK, UK "審理單元鍵"
     text category_code FK, UK "成本分類"
   }
-  reserve_movements["準備金異動"] {
+  reserve_movements["reserve_movements　準備金異動"] {
     text posting_ref PK "過帳鍵"
     uuid reserve_line_id FK "準備金明細鍵"
     date posted_on "入帳日"
     numeric delta_amount "增減金額"
   }
-  reserve_reversals["準備金沖正"] {
+  reserve_reversals["reserve_reversals　準備金沖正"] {
     text original_ref PK, FK "原過帳鍵"
     text reversing_ref FK, UK "對沖過帳鍵"
   }
@@ -1478,11 +1478,11 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|準備金類別|`reserve_categories`|[圖 13](#fig-13)|
-|個案賠款準備金明細|`claim_reserve_lines`|[圖 13](#fig-13)|
-|準備金異動|`reserve_movements`|[圖 13](#fig-13)|
-|準備金沖正|`reserve_reversals`|[圖 13](#fig-13)|
-|理賠審理單元|`claim_review_units`|[圖 10](#fig-10)|
+|準備金類別|[`reserve_categories`](#tbl-reserve_categories)|[圖 13](#fig-13)|
+|個案賠款準備金明細|[`claim_reserve_lines`](#tbl-claim_reserve_lines)|[圖 13](#fig-13)|
+|準備金異動|[`reserve_movements`](#tbl-reserve_movements)|[圖 13](#fig-13)|
+|準備金沖正|[`reserve_reversals`](#tbl-reserve_reversals)|[圖 13](#fig-13)|
+|理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
 
 <a id="fig-14"></a>
 
@@ -1493,10 +1493,10 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  evidence_records["來源憑據"]
-  incidents["申報事故"]
-  persons["自然人"]
-  benefit_checks["專項給付查證"] {
+  evidence_records["evidence_records　來源憑據"]
+  incidents["incidents　申報事故"]
+  persons["persons　自然人"]
+  benefit_checks["benefit_checks　專項給付查證"] {
     uuid check_id PK "查證鍵"
     uuid party_id FK "查核對象"
     text criterion_ref "版本化判準"
@@ -1504,11 +1504,11 @@ erDiagram
     text result_code "查證結論"
     timestamptz checked_at "查核時間"
   }
-  check_incidents["查證涉及事故"] {
+  check_incidents["check_incidents　查證涉及事故"] {
     uuid check_id PK, FK "查證鍵"
     uuid incident_id PK, FK "事故鍵"
   }
-  check_evidence["專項查證憑據"] {
+  check_evidence["check_evidence　專項查證憑據"] {
     uuid check_id PK, FK "查證鍵"
     uuid evidence_id PK, FK "來源憑據鍵"
   }
@@ -1521,12 +1521,12 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|專項給付查證|`benefit_checks`|[圖 14](#fig-14)|
-|查證涉及事故|`check_incidents`|[圖 14](#fig-14)|
-|專項查證憑據|`check_evidence`|[圖 14](#fig-14)|
-|來源憑據|`evidence_records`|[圖 2](#fig-2)|
-|申報事故|`incidents`|[圖 9](#fig-9)|
-|自然人|`persons`|[圖 1](#fig-1)|
+|專項給付查證|[`benefit_checks`](#tbl-benefit_checks)|[圖 14](#fig-14)|
+|查證涉及事故|[`check_incidents`](#tbl-check_incidents)|[圖 14](#fig-14)|
+|專項查證憑據|[`check_evidence`](#tbl-check_evidence)|[圖 14](#fig-14)|
+|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
+|申報事故|[`incidents`](#tbl-incidents)|[圖 9](#fig-9)|
+|自然人|[`persons`](#tbl-persons)|[圖 1](#fig-1)|
 
 <a id="fig-15"></a>
 
@@ -1537,10 +1537,10 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  evidence_records["來源憑據"]
-  incidents["申報事故"]
-  submission_items["理賠請求項目"]
-  medical_encounters["就醫紀錄"] {
+  evidence_records["evidence_records　來源憑據"]
+  incidents["incidents　申報事故"]
+  submission_items["submission_items　理賠請求項目"]
+  medical_encounters["medical_encounters　就醫紀錄"] {
     uuid encounter_id PK "就醫鍵"
     uuid incident_id FK "事故鍵"
     text encounter_type "就醫類別"
@@ -1549,29 +1549,29 @@ erDiagram
     date ended_on "就醫迄日"
     bigint lock_version "更新鎖版次"
   }
-  ward_segments["病房區段"] {
+  ward_segments["ward_segments　病房區段"] {
     uuid encounter_id PK, FK "住院鍵"
     timestamptz started_at PK "入房時間"
     timestamptz ended_at "離房時間"
     text ward_code "病房類別"
     bigint lock_version "更新鎖版次"
   }
-  item_stays["請求項目與住院"] {
+  item_stays["item_stays　請求項目與住院"] {
     uuid item_id PK, FK "理賠請求項目鍵"
     uuid encounter_id PK, FK "住院鍵"
   }
-  diagnoses["診斷"] {
+  diagnoses["diagnoses　診斷"] {
     uuid incident_id PK, FK "事故鍵"
     text diagnosis_code PK "診斷碼"
     date confirmed_on PK "確診日"
   }
-  diagnosis_evidence["診斷憑據"] {
+  diagnosis_evidence["diagnosis_evidence　診斷憑據"] {
     uuid incident_id PK, FK "事故鍵"
     text diagnosis_code PK, FK "診斷碼"
     date confirmed_on PK, FK "確診日"
     uuid evidence_id PK, FK "來源憑據鍵"
   }
-  diagnosis_versions["診斷版本"] {
+  diagnosis_versions["diagnosis_versions　診斷版本"] {
     uuid fact_version_id PK "固定當時採信的診斷版本"
     text fact_ref UK "同一診斷歷次更正共用來源鍵"
     uuid incident_id FK "定位人身事故"
@@ -1580,29 +1580,29 @@ erDiagram
     timestamptz recorded_at UK "限制可採用的知悉時點"
     text state_code "區分有效聲明與撤回"
   }
-  diagnosis_sources["診斷版本來源"] {
+  diagnosis_sources["diagnosis_sources　診斷版本來源"] {
     uuid fact_version_id PK, FK "固定當時採信的診斷版本"
     uuid evidence_id PK, FK "來源憑據鍵"
   }
-  procedures["手術及處置"] {
+  procedures["procedures　手術及處置"] {
     uuid procedure_id PK "處置鍵"
     uuid incident_id FK "事故鍵"
     text procedure_code "處置碼"
     date performed_on "實施日"
     bigint lock_version "更新鎖版次"
   }
-  assessments["臨床評估"] {
+  assessments["assessments　臨床評估"] {
     uuid assessment_id PK "評估鍵"
     uuid incident_id FK "事故鍵"
     date assessed_on "評估日"
     bigint lock_version "更新鎖版次"
   }
-  assessment_metrics["量表指標"] {
+  assessment_metrics["assessment_metrics　量表指標"] {
     text instrument_code PK "量表碼"
     text version_code PK "版次"
     text metric_code PK "指標碼"
   }
-  assessment_results["量測結果"] {
+  assessment_results["assessment_results　量測結果"] {
     uuid assessment_id PK, FK "評估鍵"
     text instrument_code PK, FK "量表碼"
     text version_code PK, FK "版次"
@@ -1628,20 +1628,20 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|就醫紀錄|`medical_encounters`|[圖 15](#fig-15)|
-|病房區段|`ward_segments`|[圖 15](#fig-15)|
-|請求項目與住院|`item_stays`|[圖 15](#fig-15)|
-|診斷|`diagnoses`|[圖 15](#fig-15)|
-|診斷憑據|`diagnosis_evidence`|[圖 15](#fig-15)|
-|診斷版本|`diagnosis_versions`|[圖 15](#fig-15)|
-|診斷版本來源|`diagnosis_sources`|[圖 15](#fig-15)|
-|手術及處置|`procedures`|[圖 15](#fig-15)|
-|臨床評估|`assessments`|[圖 15](#fig-15)|
-|量表指標|`assessment_metrics`|[圖 15](#fig-15)|
-|量測結果|`assessment_results`|[圖 15](#fig-15)|
-|來源憑據|`evidence_records`|[圖 2](#fig-2)|
-|申報事故|`incidents`|[圖 9](#fig-9)|
-|理賠請求項目|`submission_items`|[圖 8](#fig-8)|
+|就醫紀錄|[`medical_encounters`](#tbl-medical_encounters)|[圖 15](#fig-15)|
+|病房區段|[`ward_segments`](#tbl-ward_segments)|[圖 15](#fig-15)|
+|請求項目與住院|[`item_stays`](#tbl-item_stays)|[圖 15](#fig-15)|
+|診斷|[`diagnoses`](#tbl-diagnoses)|[圖 15](#fig-15)|
+|診斷憑據|[`diagnosis_evidence`](#tbl-diagnosis_evidence)|[圖 15](#fig-15)|
+|診斷版本|[`diagnosis_versions`](#tbl-diagnosis_versions)|[圖 15](#fig-15)|
+|診斷版本來源|[`diagnosis_sources`](#tbl-diagnosis_sources)|[圖 15](#fig-15)|
+|手術及處置|[`procedures`](#tbl-procedures)|[圖 15](#fig-15)|
+|臨床評估|[`assessments`](#tbl-assessments)|[圖 15](#fig-15)|
+|量表指標|[`assessment_metrics`](#tbl-assessment_metrics)|[圖 15](#fig-15)|
+|量測結果|[`assessment_results`](#tbl-assessment_results)|[圖 15](#fig-15)|
+|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
+|申報事故|[`incidents`](#tbl-incidents)|[圖 9](#fig-9)|
+|理賠請求項目|[`submission_items`](#tbl-submission_items)|[圖 8](#fig-8)|
 
 <a id="fig-16"></a>
 
@@ -1652,16 +1652,16 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  incidents["申報事故"]
-  medical_encounters["就醫紀錄"]
-  submission_items["理賠請求項目"]
-  medical_receipts["醫療收據"] {
+  incidents["incidents　申報事故"]
+  medical_encounters["medical_encounters　就醫紀錄"]
+  submission_items["submission_items　理賠請求項目"]
+  medical_receipts["medical_receipts　醫療收據"] {
     text receipt_ref PK "憑證鍵"
     uuid incident_id FK "事故鍵"
     text currency_code "收據幣別"
     bigint lock_version "更新鎖版次"
   }
-  receipt_lines["收據明細"] {
+  receipt_lines["receipt_lines　收據明細"] {
     text receipt_ref PK, FK "憑證鍵"
     integer line_no PK "原件行號"
     text reported_care_code "原件就醫分類"
@@ -1669,17 +1669,17 @@ erDiagram
     numeric self_paid "實付額"
     bigint lock_version "更新鎖版次"
   }
-  receipt_line_encounters["收據明細與就醫"] {
+  receipt_line_encounters["receipt_line_encounters　收據明細與就醫"] {
     text receipt_ref PK, FK "收據鍵"
     integer line_no PK, FK "原件行號"
     uuid encounter_id PK, FK "就醫鍵"
   }
-  item_receipt_lines["請求項目與收據明細"] {
+  item_receipt_lines["item_receipt_lines　請求項目與收據明細"] {
     uuid item_id PK, FK "理賠請求項目鍵"
     text receipt_ref PK, FK "憑證鍵"
     integer line_no PK, FK "原件行號"
   }
-  expense_splits["費用分攤"] {
+  expense_splits["expense_splits　費用分攤"] {
     text receipt_ref PK, FK "原收據鍵"
     integer line_no PK, FK "行號"
     uuid encounter_id PK, FK "就醫鍵"
@@ -1696,14 +1696,14 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|醫療收據|`medical_receipts`|[圖 16](#fig-16)|
-|收據明細|`receipt_lines`|[圖 16](#fig-16)|
-|收據明細與就醫|`receipt_line_encounters`|[圖 16](#fig-16)|
-|請求項目與收據明細|`item_receipt_lines`|[圖 16](#fig-16)|
-|費用分攤|`expense_splits`|[圖 16](#fig-16)|
-|申報事故|`incidents`|[圖 9](#fig-9)|
-|就醫紀錄|`medical_encounters`|[圖 15](#fig-15)|
-|理賠請求項目|`submission_items`|[圖 8](#fig-8)|
+|醫療收據|[`medical_receipts`](#tbl-medical_receipts)|[圖 16](#fig-16)|
+|收據明細|[`receipt_lines`](#tbl-receipt_lines)|[圖 16](#fig-16)|
+|收據明細與就醫|[`receipt_line_encounters`](#tbl-receipt_line_encounters)|[圖 16](#fig-16)|
+|請求項目與收據明細|[`item_receipt_lines`](#tbl-item_receipt_lines)|[圖 16](#fig-16)|
+|費用分攤|[`expense_splits`](#tbl-expense_splits)|[圖 16](#fig-16)|
+|申報事故|[`incidents`](#tbl-incidents)|[圖 9](#fig-9)|
+|就醫紀錄|[`medical_encounters`](#tbl-medical_encounters)|[圖 15](#fig-15)|
+|理賠請求項目|[`submission_items`](#tbl-submission_items)|[圖 8](#fig-8)|
 
 <a id="fig-18"></a>
 
@@ -1714,19 +1714,19 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  assessment_results["量測結果"]
-  assessments["臨床評估"]
-  claim_review_units["理賠審理單元"]
-  diagnosis_versions["診斷版本"]
-  evidence_records["來源憑據"]
-  procedures["手術及處置"]
-  assessment_cases["給付要件認定標的"] {
+  assessment_results["assessment_results　量測結果"]
+  assessments["assessments　臨床評估"]
+  claim_review_units["claim_review_units　理賠審理單元"]
+  diagnosis_versions["diagnosis_versions　診斷版本"]
+  evidence_records["evidence_records　來源憑據"]
+  procedures["procedures　手術及處置"]
+  assessment_cases["assessment_cases　給付要件認定標的"] {
     uuid assessment_case_id PK "跨次認定共用的標的鍵"
     uuid review_unit_id FK, UK "審理單元鍵"
     text criterion_ref UK "固定適用判準版本"
     text assessment_ref UK "區別同判準下不同病灶"
   }
-  benefit_eligibility_assessments["保險給付要件認定"] {
+  benefit_eligibility_assessments["benefit_eligibility_assessments　保險給付要件認定"] {
     uuid determination_id PK "區分同日甚至同時的判斷"
     uuid assessment_case_id FK "回查標的及判準"
     date effective_on "此次結果適用起日"
@@ -1734,25 +1734,25 @@ erDiagram
     timestamptz assessed_at "記錄何時作成判斷"
     text assessor_ref "追溯審查者或規則引擎"
   }
-  assessment_relations["認定前後關係"] {
+  assessment_relations["assessment_relations　認定前後關係"] {
     uuid previous_id PK, FK "原認定鍵，保留歷史依據"
     uuid replacement_id PK, FK "後次認定鍵"
     text relation_type "區分演變"
     text reason "說明判斷變更或比較理由"
   }
-  assessment_evidence["給付要件認定憑據"] {
+  assessment_evidence["assessment_evidence　給付要件認定憑據"] {
     uuid determination_id PK, FK "引用認定版本"
     uuid evidence_id PK, FK "來源憑據鍵"
   }
-  assessment_diagnoses["採信診斷"] {
+  assessment_diagnoses["assessment_diagnoses　採信診斷"] {
     uuid determination_id PK, FK "引用條款認定"
     uuid fact_version_id PK, FK "固定當時採信的診斷版本"
   }
-  assessment_procedures["採信手術"] {
+  assessment_procedures["assessment_procedures　採信手術"] {
     uuid determination_id PK, FK "引用認定版本"
     uuid procedure_id PK, FK "區分同次事故多次手術"
   }
-  assessment_observations["採信量測"] {
+  assessment_observations["assessment_observations　採信量測"] {
     uuid determination_id PK, FK "引用認定版本"
     uuid assessment_id PK, FK "原量測紀錄"
     text instrument_code PK, FK "量表"
@@ -1776,19 +1776,19 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|給付要件認定標的|`assessment_cases`|[圖 18](#fig-18)|
-|保險給付要件認定|`benefit_eligibility_assessments`|[圖 18](#fig-18)|
-|認定前後關係|`assessment_relations`|[圖 18](#fig-18)|
-|給付要件認定憑據|`assessment_evidence`|[圖 18](#fig-18)|
-|採信診斷|`assessment_diagnoses`|[圖 18](#fig-18)|
-|採信手術|`assessment_procedures`|[圖 18](#fig-18)|
-|採信量測|`assessment_observations`|[圖 18](#fig-18)|
-|量測結果|`assessment_results`|[圖 15](#fig-15)|
-|臨床評估|`assessments`|[圖 15](#fig-15)|
-|理賠審理單元|`claim_review_units`|[圖 10](#fig-10)|
-|診斷版本|`diagnosis_versions`|[圖 15](#fig-15)|
-|來源憑據|`evidence_records`|[圖 2](#fig-2)|
-|手術及處置|`procedures`|[圖 15](#fig-15)|
+|給付要件認定標的|[`assessment_cases`](#tbl-assessment_cases)|[圖 18](#fig-18)|
+|保險給付要件認定|[`benefit_eligibility_assessments`](#tbl-benefit_eligibility_assessments)|[圖 18](#fig-18)|
+|認定前後關係|[`assessment_relations`](#tbl-assessment_relations)|[圖 18](#fig-18)|
+|給付要件認定憑據|[`assessment_evidence`](#tbl-assessment_evidence)|[圖 18](#fig-18)|
+|採信診斷|[`assessment_diagnoses`](#tbl-assessment_diagnoses)|[圖 18](#fig-18)|
+|採信手術|[`assessment_procedures`](#tbl-assessment_procedures)|[圖 18](#fig-18)|
+|採信量測|[`assessment_observations`](#tbl-assessment_observations)|[圖 18](#fig-18)|
+|量測結果|[`assessment_results`](#tbl-assessment_results)|[圖 15](#fig-15)|
+|臨床評估|[`assessments`](#tbl-assessments)|[圖 15](#fig-15)|
+|理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
+|診斷版本|[`diagnosis_versions`](#tbl-diagnosis_versions)|[圖 15](#fig-15)|
+|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
+|手術及處置|[`procedures`](#tbl-procedures)|[圖 15](#fig-15)|
 
 <a id="fig-19"></a>
 
@@ -1799,16 +1799,16 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  benefit_eligibility_assessments["保險給付要件認定"]
-  calculation_rule_versions["理算規則版本"]
-  claim_review_units["理賠審理單元"]
-  evidence_records["來源憑據"]
-  group_enrollments["團險加退保"]
-  identity_reviews["身分查證結果"]
-  incident_revisions["事故版本"]
-  party_assignments["任職及成員歸屬"]
-  policy_coverages["承保項目"]
-  claim_calculations["理賠理算"] {
+  benefit_eligibility_assessments["benefit_eligibility_assessments　保險給付要件認定"]
+  calculation_rule_versions["calculation_rule_versions　理算規則版本"]
+  claim_review_units["claim_review_units　理賠審理單元"]
+  evidence_records["evidence_records　來源憑據"]
+  group_enrollments["group_enrollments　團險加退保"]
+  identity_reviews["identity_reviews　身分查證結果"]
+  incident_revisions["incident_revisions　事故版本"]
+  party_assignments["party_assignments　任職及成員歸屬"]
+  policy_coverages["policy_coverages　承保項目"]
+  claim_calculations["claim_calculations　理賠理算"] {
     uuid run_id PK "理算版本鍵"
     uuid review_unit_id FK "審理單元鍵"
     uuid rule_version_id FK "規則版本鍵"
@@ -1818,37 +1818,37 @@ erDiagram
     uuid snapshot_id FK "不可變採用事實包"
     text prepared_by "經辦人"
   }
-  run_basis_dates["理算基準日"] {
+  run_basis_dates["run_basis_dates　理算基準日"] {
     uuid run_id PK, FK "理算版本鍵"
     text purpose PK "用途"
     date basis_on PK "日期"
     uuid evidence_id FK "來源憑據鍵"
   }
-  run_terms["修改條款判斷"] {
+  run_terms["run_terms　修改條款判斷"] {
     uuid run_id PK, FK "理算版本鍵"
     uuid modifier_id PK, FK "條款鍵"
     text result_code "結論"
     text reason "取捨原因"
   }
-  run_group_basis["團險理算依據"] {
+  run_group_basis["run_group_basis　團險理算依據"] {
     uuid run_id PK, FK "理算版本鍵"
     uuid assignment_id FK "任職版本鍵"
     uuid enrollment_id FK "加保版本鍵"
   }
-  run_identities["理算採用身分查證"] {
+  run_identities["run_identities　理算採用身分查證"] {
     uuid run_id PK, FK "理算版本鍵"
     uuid identity_entry_id PK, FK "申報鍵"
     timestamptz reviewed_at PK, FK "裁定時間"
   }
-  run_incidents["理算採用事故"] {
+  run_incidents["run_incidents　理算採用事故"] {
     uuid run_id PK, FK "理算版本鍵"
     uuid revision_id PK, FK "事件認定鍵"
   }
-  run_evidence["理算憑據"] {
+  run_evidence["run_evidence　理算憑據"] {
     uuid run_id PK, FK "理算版本鍵"
     uuid evidence_id PK, FK "來源憑據鍵"
   }
-  run_assessments["理算採信認定"] {
+  run_assessments["run_assessments　理算採信認定"] {
     text basis_role "區分本次、前次、基準與比較"
     uuid run_id PK, FK "理算版本鍵"
     uuid determination_id PK, FK "固定理算實際採用的認定"
@@ -1875,23 +1875,23 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|理賠理算|`claim_calculations`|[圖 19](#fig-19)|
-|理算基準日|`run_basis_dates`|[圖 19](#fig-19)|
-|修改條款判斷|`run_terms`|[圖 19](#fig-19)|
-|團險理算依據|`run_group_basis`|[圖 19](#fig-19)|
-|理算採用身分查證|`run_identities`|[圖 19](#fig-19)|
-|理算採用事故|`run_incidents`|[圖 19](#fig-19)|
-|理算憑據|`run_evidence`|[圖 19](#fig-19)|
-|理算採信認定|`run_assessments`|[圖 19](#fig-19)|
-|保險給付要件認定|`benefit_eligibility_assessments`|[圖 18](#fig-18)|
-|理算規則版本|`calculation_rule_versions`|[圖 6](#fig-6)|
-|理賠審理單元|`claim_review_units`|[圖 10](#fig-10)|
-|來源憑據|`evidence_records`|[圖 2](#fig-2)|
-|團險加退保|`group_enrollments`|[圖 5](#fig-5)|
-|身分查證結果|`identity_reviews`|[圖 2](#fig-2)|
-|事故版本|`incident_revisions`|[圖 9](#fig-9)|
-|任職及成員歸屬|`party_assignments`|[圖 1](#fig-1)|
-|承保項目|`policy_coverages`|[圖 4](#fig-4)|
+|理賠理算|[`claim_calculations`](#tbl-claim_calculations)|[圖 19](#fig-19)|
+|理算基準日|[`run_basis_dates`](#tbl-run_basis_dates)|[圖 19](#fig-19)|
+|修改條款判斷|[`run_terms`](#tbl-run_terms)|[圖 19](#fig-19)|
+|團險理算依據|[`run_group_basis`](#tbl-run_group_basis)|[圖 19](#fig-19)|
+|理算採用身分查證|[`run_identities`](#tbl-run_identities)|[圖 19](#fig-19)|
+|理算採用事故|[`run_incidents`](#tbl-run_incidents)|[圖 19](#fig-19)|
+|理算憑據|[`run_evidence`](#tbl-run_evidence)|[圖 19](#fig-19)|
+|理算採信認定|[`run_assessments`](#tbl-run_assessments)|[圖 19](#fig-19)|
+|保險給付要件認定|[`benefit_eligibility_assessments`](#tbl-benefit_eligibility_assessments)|[圖 18](#fig-18)|
+|理算規則版本|[`calculation_rule_versions`](#tbl-calculation_rule_versions)|[圖 6](#fig-6)|
+|理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
+|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
+|團險加退保|[`group_enrollments`](#tbl-group_enrollments)|[圖 5](#fig-5)|
+|身分查證結果|[`identity_reviews`](#tbl-identity_reviews)|[圖 2](#fig-2)|
+|事故版本|[`incident_revisions`](#tbl-incident_revisions)|[圖 9](#fig-9)|
+|任職及成員歸屬|[`party_assignments`](#tbl-party_assignments)|[圖 1](#fig-1)|
+|承保項目|[`policy_coverages`](#tbl-policy_coverages)|[圖 4](#fig-4)|
 
 <a id="fig-20"></a>
 
@@ -1902,64 +1902,64 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  claim_calculations["理賠理算"]
-  decision_seals["理賠決定封存"]
-  evidence_records["來源憑據"]
-  expense_splits["費用分攤"]
-  limit_accounts["限額帳戶"]
-  limit_programs["限額制度"]
-  run_evidence["理算憑據"]
-  calculation_inputs["理算輸入"] {
+  claim_calculations["claim_calculations　理賠理算"]
+  decision_seals["decision_seals　理賠決定封存"]
+  evidence_records["evidence_records　來源憑據"]
+  expense_splits["expense_splits　費用分攤"]
+  limit_accounts["limit_accounts　限額帳戶"]
+  limit_programs["limit_programs　限額制度"]
+  run_evidence["run_evidence　理算憑據"]
+  calculation_inputs["calculation_inputs　理算輸入"] {
     uuid run_id PK, FK "理算版本鍵"
     text input_code PK "輸入項目"
     integer item_no PK "同項次序"
     numeric number_value "數值"
     text code_value "類別值"
   }
-  input_evidence["理算輸入憑據"] {
+  input_evidence["input_evidence　理算輸入憑據"] {
     uuid run_id PK, FK "理算版本鍵"
     text input_code PK, FK "輸入碼"
     integer item_no PK, FK "次序"
     uuid evidence_id PK, FK "來源憑據鍵"
   }
-  calculation_items["理算明細"] {
+  calculation_items["calculation_items　理算明細"] {
     uuid run_id PK, FK "理算版本鍵"
     integer line_no PK "步驟序號"
     text component_code "金額項目"
     numeric amount "理賠幣增減額"
   }
-  calculation_prior_awards["理算引用的其他項目核定"] {
+  calculation_prior_awards["calculation_prior_awards　理算引用的其他項目核定"] {
     uuid run_id PK, FK, UK "理算版本鍵"
     uuid source_decision_id PK, FK "固定其他項目已封存的核定版本"
     integer line_no FK, UK "有扣抵時追到負額理算行"
   }
-  calculation_adjustments["理算調整"] {
+  calculation_adjustments["calculation_adjustments　理算調整"] {
     uuid run_id PK, FK "理算版本鍵"
     integer adjustment_no PK "調整序號"
     numeric delta_amount "理賠幣差額"
     text reason "修正理由"
     text actor_ref "經辦人"
   }
-  run_expenses["理算認列費用"] {
+  run_expenses["run_expenses　理算認列費用"] {
     uuid run_id PK, FK "理算版本鍵"
     text receipt_ref PK, FK "收據鍵"
     integer line_no PK, FK "行號"
     uuid encounter_id PK, FK "就醫鍵"
     numeric recognized "認列原幣"
   }
-  benefit_eligibility_periods["持續給付資格期間"] {
+  benefit_eligibility_periods["benefit_eligibility_periods　持續給付資格期間"] {
     uuid run_id PK, FK "理算版本鍵"
     date valid_from PK "資格起日"
     date valid_until "資格迄日不含"
     text state_code "資格結果"
   }
-  run_limits["理算限額用量"] {
+  run_limits["run_limits　理算限額用量"] {
     uuid run_id PK, FK "理算版本鍵"
     text account_ref PK, FK "帳戶鍵"
     numeric target_usage "本版絕對占用量"
     text basis_ref "計算依據"
   }
-  limit_bases["限額分攤依據"] {
+  limit_bases["limit_bases　限額分攤依據"] {
     uuid run_id PK, FK "理算版本鍵"
     text program_ref PK, FK "適用限額計畫"
     date basis_on "決定帳戶期間"
@@ -1987,22 +1987,22 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|理算輸入|`calculation_inputs`|[圖 20](#fig-20)|
-|理算輸入憑據|`input_evidence`|[圖 20](#fig-20)|
-|理算明細|`calculation_items`|[圖 20](#fig-20)|
-|理算引用的其他項目核定|`calculation_prior_awards`|[圖 20](#fig-20)|
-|理算調整|`calculation_adjustments`|[圖 20](#fig-20)|
-|理算認列費用|`run_expenses`|[圖 20](#fig-20)|
-|持續給付資格期間|`benefit_eligibility_periods`|[圖 20](#fig-20)|
-|理算限額用量|`run_limits`|[圖 20](#fig-20)|
-|限額分攤依據|`limit_bases`|[圖 20](#fig-20)|
-|理賠理算|`claim_calculations`|[圖 19](#fig-19)|
-|理賠決定封存|`decision_seals`|[圖 22](#fig-22)|
-|來源憑據|`evidence_records`|[圖 2](#fig-2)|
-|費用分攤|`expense_splits`|[圖 16](#fig-16)|
-|限額帳戶|`limit_accounts`|[圖 7](#fig-7)|
-|限額制度|`limit_programs`|[圖 7](#fig-7)|
-|理算憑據|`run_evidence`|[圖 19](#fig-19)|
+|理算輸入|[`calculation_inputs`](#tbl-calculation_inputs)|[圖 20](#fig-20)|
+|理算輸入憑據|[`input_evidence`](#tbl-input_evidence)|[圖 20](#fig-20)|
+|理算明細|[`calculation_items`](#tbl-calculation_items)|[圖 20](#fig-20)|
+|理算引用的其他項目核定|[`calculation_prior_awards`](#tbl-calculation_prior_awards)|[圖 20](#fig-20)|
+|理算調整|[`calculation_adjustments`](#tbl-calculation_adjustments)|[圖 20](#fig-20)|
+|理算認列費用|[`run_expenses`](#tbl-run_expenses)|[圖 20](#fig-20)|
+|持續給付資格期間|[`benefit_eligibility_periods`](#tbl-benefit_eligibility_periods)|[圖 20](#fig-20)|
+|理算限額用量|[`run_limits`](#tbl-run_limits)|[圖 20](#fig-20)|
+|限額分攤依據|[`limit_bases`](#tbl-limit_bases)|[圖 20](#fig-20)|
+|理賠理算|[`claim_calculations`](#tbl-claim_calculations)|[圖 19](#fig-19)|
+|理賠決定封存|[`decision_seals`](#tbl-decision_seals)|[圖 22](#fig-22)|
+|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
+|費用分攤|[`expense_splits`](#tbl-expense_splits)|[圖 16](#fig-16)|
+|限額帳戶|[`limit_accounts`](#tbl-limit_accounts)|[圖 7](#fig-7)|
+|限額制度|[`limit_programs`](#tbl-limit_programs)|[圖 7](#fig-7)|
+|理算憑據|[`run_evidence`](#tbl-run_evidence)|[圖 19](#fig-19)|
 
 <a id="fig-21"></a>
 
@@ -2013,20 +2013,20 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  claim_calculations["理賠理算"]
-  claim_review_units["理賠審理單元"]
-  coverage_benefits["保險給付項目"]
-  evidence_records["來源憑據"]
-  policy_claims["理賠案件"]
-  procedures["手術及處置"]
-  review_candidates["候選手術"] {
+  claim_calculations["claim_calculations　理賠理算"]
+  claim_review_units["claim_review_units　理賠審理單元"]
+  coverage_benefits["coverage_benefits　保險給付項目"]
+  evidence_records["evidence_records　來源憑據"]
+  policy_claims["policy_claims　理賠案件"]
+  procedures["procedures　手術及處置"]
+  review_candidates["review_candidates　候選手術"] {
     uuid claim_id PK, FK "所屬案件"
     uuid coverage_id PK, FK "承保項目鍵"
     text benefit_ref PK, FK "給付項次"
     uuid procedure_id PK, FK "待審手術"
     uuid evidence_id FK "來源憑據鍵"
   }
-  candidate_results["候選手術處理結果"] {
+  candidate_results["candidate_results　候選手術處理結果"] {
     uuid claim_id PK, FK "候選手術所屬案件"
     uuid coverage_id PK, FK "承保項目鍵"
     text benefit_ref PK, FK "給付項次"
@@ -2036,7 +2036,7 @@ erDiagram
     timestamptz reviewed_at PK "區分重審並還原當時處理結果"
     text reviewer_ref "誰處理這次審查"
   }
-  run_reviews["理算覆核"] {
+  run_reviews["run_reviews　理算覆核"] {
     uuid run_id PK, FK "理算版本鍵"
     integer step_no PK "順序"
     text stage_code "關卡"
@@ -2045,12 +2045,12 @@ erDiagram
     text authority_ref "授權政策版本"
     text result_code "結果"
   }
-  rule_conclusions["規則建議結果"] {
+  rule_conclusions["rule_conclusions　規則建議結果"] {
     uuid run_id PK, FK "理算版本鍵"
     text outcome "保存原始建議結果"
     uuid evidence_id FK "來源憑據鍵"
   }
-  decision_exceptions["例外核准"] {
+  decision_exceptions["decision_exceptions　例外核准"] {
     uuid run_id PK, FK "理算版本鍵"
     text approved_code "經例外授權的最終決定"
     text authority_ref "回查核准人與權限"
@@ -2074,17 +2074,17 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|候選手術|`review_candidates`|[圖 21](#fig-21)|
-|候選手術處理結果|`candidate_results`|[圖 21](#fig-21)|
-|理算覆核|`run_reviews`|[圖 21](#fig-21)|
-|規則建議結果|`rule_conclusions`|[圖 21](#fig-21)|
-|例外核准|`decision_exceptions`|[圖 21](#fig-21)|
-|理賠理算|`claim_calculations`|[圖 19](#fig-19)|
-|理賠審理單元|`claim_review_units`|[圖 10](#fig-10)|
-|保險給付項目|`coverage_benefits`|[圖 4](#fig-4)|
-|來源憑據|`evidence_records`|[圖 2](#fig-2)|
-|理賠案件|`policy_claims`|[圖 8](#fig-8)|
-|手術及處置|`procedures`|[圖 15](#fig-15)|
+|候選手術|[`review_candidates`](#tbl-review_candidates)|[圖 21](#fig-21)|
+|候選手術處理結果|[`candidate_results`](#tbl-candidate_results)|[圖 21](#fig-21)|
+|理算覆核|[`run_reviews`](#tbl-run_reviews)|[圖 21](#fig-21)|
+|規則建議結果|[`rule_conclusions`](#tbl-rule_conclusions)|[圖 21](#fig-21)|
+|例外核准|[`decision_exceptions`](#tbl-decision_exceptions)|[圖 21](#fig-21)|
+|理賠理算|[`claim_calculations`](#tbl-claim_calculations)|[圖 19](#fig-19)|
+|理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
+|保險給付項目|[`coverage_benefits`](#tbl-coverage_benefits)|[圖 4](#fig-4)|
+|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
+|理賠案件|[`policy_claims`](#tbl-policy_claims)|[圖 8](#fig-8)|
+|手術及處置|[`procedures`](#tbl-procedures)|[圖 15](#fig-15)|
 
 <a id="fig-22"></a>
 
@@ -2095,13 +2095,13 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  benefit_checks["專項給付查證"]
-  claim_calculations["理賠理算"]
-  evidence_records["來源憑據"]
-  incident_causes["事故原因"]
-  limit_accounts["限額帳戶"]
-  parties["主體"]
-  claim_decisions["理賠決定"] {
+  benefit_checks["benefit_checks　專項給付查證"]
+  claim_calculations["claim_calculations　理賠理算"]
+  evidence_records["evidence_records　來源憑據"]
+  incident_causes["incident_causes　事故原因"]
+  limit_accounts["limit_accounts　限額帳戶"]
+  parties["parties　主體"]
+  claim_decisions["claim_decisions　理賠決定"] {
     uuid decision_id PK "理賠決定鍵"
     numeric cash_entitlement "裁定現金權利總額"
     uuid prior_decision_id FK "前次核定鍵"
@@ -2111,33 +2111,33 @@ erDiagram
     text reason "裁定理由"
     text reviewer_ref "核定人"
   }
-  decision_evidence["理賠決定憑據"] {
+  decision_evidence["decision_evidence　理賠決定憑據"] {
     uuid decision_id PK, FK "理賠決定鍵"
     uuid evidence_id PK, FK "來源憑據鍵"
     text weight_code "採信結果"
     text reason "取捨原因"
   }
-  decision_causes["核賠採用事故原因"] {
+  decision_causes["decision_causes　核賠採用事故原因"] {
     uuid decision_id PK, FK "理賠決定鍵"
     uuid incident_id PK, FK "事件鍵"
     text cause_code PK, FK "成因碼"
     text finding_code "判斷結果"
   }
-  decision_checks["核賠採用專項查證"] {
+  decision_checks["decision_checks　核賠採用專項查證"] {
     uuid decision_id PK, FK "理賠決定鍵"
     uuid check_id PK, FK "查證鍵"
     text basis_role "採用角色"
   }
-  decision_seals["理賠決定封存"] {
+  decision_seals["decision_seals　理賠決定封存"] {
     uuid decision_id PK, FK "理賠決定鍵"
     timestamptz sealed_at "封存時間"
   }
-  decision_notices["理賠決定通知"] {
+  decision_notices["decision_notices　理賠決定通知"] {
     uuid decision_id PK, FK "理賠決定鍵"
     uuid recipient_id PK, FK "對象"
     uuid evidence_id PK, FK "來源憑據鍵"
   }
-  limit_movements["限額異動"] {
+  limit_movements["limit_movements　限額異動"] {
     uuid decision_id PK, FK "理賠決定鍵"
     text account_ref PK, FK "額度鍵"
     numeric delta_amount "依制度單位的有號異動"
@@ -2160,19 +2160,19 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|理賠決定|`claim_decisions`|[圖 22](#fig-22)|
-|理賠決定憑據|`decision_evidence`|[圖 22](#fig-22)|
-|核賠採用事故原因|`decision_causes`|[圖 22](#fig-22)|
-|核賠採用專項查證|`decision_checks`|[圖 22](#fig-22)|
-|理賠決定封存|`decision_seals`|[圖 22](#fig-22)|
-|理賠決定通知|`decision_notices`|[圖 22](#fig-22)|
-|限額異動|`limit_movements`|[圖 22](#fig-22)|
-|專項給付查證|`benefit_checks`|[圖 14](#fig-14)|
-|理賠理算|`claim_calculations`|[圖 19](#fig-19)|
-|來源憑據|`evidence_records`|[圖 2](#fig-2)|
-|事故原因|`incident_causes`|[圖 9](#fig-9)|
-|限額帳戶|`limit_accounts`|[圖 7](#fig-7)|
-|主體|`parties`|[圖 1](#fig-1)|
+|理賠決定|[`claim_decisions`](#tbl-claim_decisions)|[圖 22](#fig-22)|
+|理賠決定憑據|[`decision_evidence`](#tbl-decision_evidence)|[圖 22](#fig-22)|
+|核賠採用事故原因|[`decision_causes`](#tbl-decision_causes)|[圖 22](#fig-22)|
+|核賠採用專項查證|[`decision_checks`](#tbl-decision_checks)|[圖 22](#fig-22)|
+|理賠決定封存|[`decision_seals`](#tbl-decision_seals)|[圖 22](#fig-22)|
+|理賠決定通知|[`decision_notices`](#tbl-decision_notices)|[圖 22](#fig-22)|
+|限額異動|[`limit_movements`](#tbl-limit_movements)|[圖 22](#fig-22)|
+|專項給付查證|[`benefit_checks`](#tbl-benefit_checks)|[圖 14](#fig-14)|
+|理賠理算|[`claim_calculations`](#tbl-claim_calculations)|[圖 19](#fig-19)|
+|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
+|事故原因|[`incident_causes`](#tbl-incident_causes)|[圖 9](#fig-9)|
+|限額帳戶|[`limit_accounts`](#tbl-limit_accounts)|[圖 7](#fig-7)|
+|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
 
 <a id="fig-23"></a>
 
@@ -2183,45 +2183,45 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  claim_decisions["理賠決定"]
-  claim_review_units["理賠審理單元"]
-  evidence_records["來源憑據"]
-  parties["主體"]
-  beneficiary_findings["給付權利人認定"] {
+  claim_decisions["claim_decisions　理賠決定"]
+  claim_review_units["claim_review_units　理賠審理單元"]
+  evidence_records["evidence_records　來源憑據"]
+  parties["parties　主體"]
+  beneficiary_findings["beneficiary_findings　給付權利人認定"] {
     uuid decision_id PK, FK "理賠決定鍵"
     uuid beneficiary_id PK, FK "候選權利人"
     text basis_code "取得權利依據"
     text result_code "權利結論"
     numeric right_amount "本版現金權利本金"
   }
-  beneficiary_finding_evidence["給付權利認定憑據"] {
+  beneficiary_finding_evidence["beneficiary_finding_evidence　給付權利認定憑據"] {
     uuid decision_id PK, FK "理賠決定鍵"
     uuid beneficiary_id PK, FK "候選權利人"
     uuid evidence_id PK, FK "來源憑據鍵"
   }
-  benefit_obligations["保險給付義務"] {
+  benefit_obligations["benefit_obligations　保險給付義務"] {
     uuid obligation_id PK "給付義務鍵"
     uuid review_unit_id FK, UK "審理單元鍵"
     text obligation_ref UK "審理單元內穩定的業務識別"
   }
-  period_rights["各版給付權利"] {
+  period_rights["period_rights　各版給付權利"] {
     uuid decision_id PK, FK "理賠決定鍵"
     uuid beneficiary_id PK, FK "核對各受益人的權利份額"
     uuid obligation_id PK, FK "給付義務鍵"
     numeric amount "本筆理賠幣金額，用於逐筆平衡"
   }
-  awarded_benefits["核定給付內容"] {
+  awarded_benefits["awarded_benefits　核定給付內容"] {
     uuid benefit_id PK "給付鍵"
     uuid decision_id FK, UK "理賠決定鍵"
     text benefit_kind UK "履行方式"
   }
-  premium_waivers["保費豁免"] {
+  premium_waivers["premium_waivers　保費豁免"] {
     uuid benefit_id PK, FK "給付鍵"
     text premium_ref PK "保費項目"
     date starts_on PK "首個免繳日"
     date ends_before "恢復繳費日"
   }
-  waiver_events["豁免狀態異動"] {
+  waiver_events["waiver_events　豁免狀態異動"] {
     uuid benefit_id PK, FK "義務鍵"
     text premium_ref PK, FK "費項"
     date starts_on PK, FK "原起日"
@@ -2229,7 +2229,7 @@ erDiagram
     text state_code "履行狀態"
     uuid evidence_id FK "來源憑據鍵"
   }
-  fund_redemptions["基金贖回"] {
+  fund_redemptions["fund_redemptions　基金贖回"] {
     text trade_ref PK "成交識別"
     uuid decision_id FK "理賠決定鍵"
     text fund_ref "標的鍵"
@@ -2255,18 +2255,18 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|給付權利人認定|`beneficiary_findings`|[圖 23](#fig-23)|
-|給付權利認定憑據|`beneficiary_finding_evidence`|[圖 23](#fig-23)|
-|保險給付義務|`benefit_obligations`|[圖 23](#fig-23)|
-|各版給付權利|`period_rights`|[圖 23](#fig-23)|
-|核定給付內容|`awarded_benefits`|[圖 23](#fig-23)|
-|保費豁免|`premium_waivers`|[圖 23](#fig-23)|
-|豁免狀態異動|`waiver_events`|[圖 23](#fig-23)|
-|基金贖回|`fund_redemptions`|[圖 23](#fig-23)|
-|理賠決定|`claim_decisions`|[圖 22](#fig-22)|
-|理賠審理單元|`claim_review_units`|[圖 10](#fig-10)|
-|來源憑據|`evidence_records`|[圖 2](#fig-2)|
-|主體|`parties`|[圖 1](#fig-1)|
+|給付權利人認定|[`beneficiary_findings`](#tbl-beneficiary_findings)|[圖 23](#fig-23)|
+|給付權利認定憑據|[`beneficiary_finding_evidence`](#tbl-beneficiary_finding_evidence)|[圖 23](#fig-23)|
+|保險給付義務|[`benefit_obligations`](#tbl-benefit_obligations)|[圖 23](#fig-23)|
+|各版給付權利|[`period_rights`](#tbl-period_rights)|[圖 23](#fig-23)|
+|核定給付內容|[`awarded_benefits`](#tbl-awarded_benefits)|[圖 23](#fig-23)|
+|保費豁免|[`premium_waivers`](#tbl-premium_waivers)|[圖 23](#fig-23)|
+|豁免狀態異動|[`waiver_events`](#tbl-waiver_events)|[圖 23](#fig-23)|
+|基金贖回|[`fund_redemptions`](#tbl-fund_redemptions)|[圖 23](#fig-23)|
+|理賠決定|[`claim_decisions`](#tbl-claim_decisions)|[圖 22](#fig-22)|
+|理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
+|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
+|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
 
 <a id="fig-24"></a>
 
@@ -2277,12 +2277,12 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  awarded_benefits["核定給付內容"]
-  benefit_checks["專項給付查證"]
-  benefit_obligations["保險給付義務"]
-  evidence_records["來源憑據"]
-  parties["主體"]
-  benefit_installments["保險給付期次"] {
+  awarded_benefits["awarded_benefits　核定給付內容"]
+  benefit_checks["benefit_checks　專項給付查證"]
+  benefit_obligations["benefit_obligations　保險給付義務"]
+  evidence_records["evidence_records　來源憑據"]
+  parties["parties　主體"]
+  benefit_installments["benefit_installments　保險給付期次"] {
     uuid installment_id PK "應付鍵"
     uuid benefit_id FK, UK "給付鍵"
     integer installment_no UK "期次"
@@ -2291,23 +2291,23 @@ erDiagram
     date entitlement_on "給付歸屬日"
     uuid obligation_id FK "給付義務鍵"
   }
-  installment_checks["期次專項查證"] {
+  installment_checks["installment_checks　期次專項查證"] {
     uuid installment_id PK, FK "期款鍵"
     uuid check_id PK, FK "查證鍵"
   }
-  installment_events["期次付款管制"] {
+  installment_events["installment_events　期次付款管制"] {
     uuid installment_id PK, FK "期款鍵"
     integer event_no PK "順序"
     text state_code "管制結果"
     uuid evidence_id FK "來源憑據鍵"
   }
-  benefit_allocations["給付權利人分配明細"] {
+  benefit_allocations["benefit_allocations　給付權利人分配明細"] {
     uuid allocation_id PK "權利人分配鍵"
     uuid installment_id FK, UK "應付鍵"
     uuid beneficiary_id FK, UK "權利人"
     numeric principal "分得本金"
   }
-  settlement_adjustments["給付結算調整"] {
+  settlement_adjustments["settlement_adjustments　給付結算調整"] {
     uuid allocation_id PK, FK "權利人分配鍵"
     text adjustment_ref PK "結算明細鍵"
     text adjustment_code "加減款類別"
@@ -2326,16 +2326,16 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|保險給付期次|`benefit_installments`|[圖 24](#fig-24)|
-|期次專項查證|`installment_checks`|[圖 24](#fig-24)|
-|期次付款管制|`installment_events`|[圖 24](#fig-24)|
-|給付權利人分配明細|`benefit_allocations`|[圖 24](#fig-24)|
-|給付結算調整|`settlement_adjustments`|[圖 24](#fig-24)|
-|核定給付內容|`awarded_benefits`|[圖 23](#fig-23)|
-|專項給付查證|`benefit_checks`|[圖 14](#fig-14)|
-|保險給付義務|`benefit_obligations`|[圖 23](#fig-23)|
-|來源憑據|`evidence_records`|[圖 2](#fig-2)|
-|主體|`parties`|[圖 1](#fig-1)|
+|保險給付期次|[`benefit_installments`](#tbl-benefit_installments)|[圖 24](#fig-24)|
+|期次專項查證|[`installment_checks`](#tbl-installment_checks)|[圖 24](#fig-24)|
+|期次付款管制|[`installment_events`](#tbl-installment_events)|[圖 24](#fig-24)|
+|給付權利人分配明細|[`benefit_allocations`](#tbl-benefit_allocations)|[圖 24](#fig-24)|
+|給付結算調整|[`settlement_adjustments`](#tbl-settlement_adjustments)|[圖 24](#fig-24)|
+|核定給付內容|[`awarded_benefits`](#tbl-awarded_benefits)|[圖 23](#fig-23)|
+|專項給付查證|[`benefit_checks`](#tbl-benefit_checks)|[圖 14](#fig-14)|
+|保險給付義務|[`benefit_obligations`](#tbl-benefit_obligations)|[圖 23](#fig-23)|
+|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
+|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
 
 <a id="fig-25"></a>
 
@@ -2346,11 +2346,11 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  benefit_allocations["給付權利人分配明細"]
-  claim_deadlines["理賠期限"]
-  evidence_records["來源憑據"]
-  settlement_authorizations["結算調整授權"]
-  late_interest_calculations["遲延利息理算"] {
+  benefit_allocations["benefit_allocations　給付權利人分配明細"]
+  claim_deadlines["claim_deadlines　理賠期限"]
+  evidence_records["evidence_records　來源憑據"]
+  settlement_authorizations["settlement_authorizations　結算調整授權"]
+  late_interest_calculations["late_interest_calculations　遲延利息理算"] {
     uuid calculation_id PK "追蹤獨立試算與核定"
     uuid deadline_id FK "固定計息採用的期限版本"
     uuid allocation_id FK, UK "權利人分配鍵"
@@ -2358,14 +2358,14 @@ erDiagram
     timestamptz calculated_at UK "固定試算知悉時點"
     uuid evidence_id FK "來源憑據鍵"
   }
-  interest_suspensions["停計期間"] {
+  interest_suspensions["interest_suspensions　停計期間"] {
     uuid calculation_id PK, FK "計息試算版本"
     date from_on PK "區間首日含當日"
     date until_on "區間終點不含當日"
     text reason_code "停計依據"
     uuid evidence_id FK "來源憑據鍵"
   }
-  interest_segments["計息區段"] {
+  interest_segments["interest_segments　計息區段"] {
     uuid calculation_id PK, FK "計息試算版本"
     date from_on PK "區間首日含當日"
     date until_on "區間終點不含當日"
@@ -2373,7 +2373,7 @@ erDiagram
     numeric annual_rate "年利率比例值如0.05"
     numeric amount "規則捨入後的本段利息"
   }
-  late_interest_decisions["遲延利息核定"] {
+  late_interest_decisions["late_interest_decisions　遲延利息核定"] {
     uuid calculation_id PK, FK "計息試算版本"
     timestamptz decided_at "核定先後順序"
     text reviewer_ref "核定人員"
@@ -2393,14 +2393,14 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|遲延利息理算|`late_interest_calculations`|[圖 25](#fig-25)|
-|停計期間|`interest_suspensions`|[圖 25](#fig-25)|
-|計息區段|`interest_segments`|[圖 25](#fig-25)|
-|遲延利息核定|`late_interest_decisions`|[圖 25](#fig-25)|
-|給付權利人分配明細|`benefit_allocations`|[圖 24](#fig-24)|
-|理賠期限|`claim_deadlines`|[圖 12](#fig-12)|
-|來源憑據|`evidence_records`|[圖 2](#fig-2)|
-|結算調整授權|`settlement_authorizations`|[圖 26](#fig-26)|
+|遲延利息理算|[`late_interest_calculations`](#tbl-late_interest_calculations)|[圖 25](#fig-25)|
+|停計期間|[`interest_suspensions`](#tbl-interest_suspensions)|[圖 25](#fig-25)|
+|計息區段|[`interest_segments`](#tbl-interest_segments)|[圖 25](#fig-25)|
+|遲延利息核定|[`late_interest_decisions`](#tbl-late_interest_decisions)|[圖 25](#fig-25)|
+|給付權利人分配明細|[`benefit_allocations`](#tbl-benefit_allocations)|[圖 24](#fig-24)|
+|理賠期限|[`claim_deadlines`](#tbl-claim_deadlines)|[圖 12](#fig-12)|
+|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
+|結算調整授權|[`settlement_authorizations`](#tbl-settlement_authorizations)|[圖 26](#fig-26)|
 
 <a id="fig-26"></a>
 
@@ -2411,10 +2411,10 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  benefit_allocations["給付權利人分配明細"]
-  evidence_records["來源憑據"]
-  parties["主體"]
-  settlement_authorizations["結算調整授權"] {
+  benefit_allocations["benefit_allocations　給付權利人分配明細"]
+  evidence_records["evidence_records　來源憑據"]
+  parties["parties　主體"]
+  settlement_authorizations["settlement_authorizations　結算調整授權"] {
     text authorization_ref PK "授權交易鍵"
     uuid allocation_id FK "權利人分配鍵"
     text adjustment_code "項目"
@@ -2424,26 +2424,26 @@ erDiagram
     date accrual_from "起息日"
     date accrual_until "止息首日"
   }
-  fx_confirmations["匯率確認"] {
+  fx_confirmations["fx_confirmations　匯率確認"] {
     uuid instruction_id PK, FK "指令鍵"
     numeric rate "匯率"
     integer rounding_scale "小數位"
     uuid evidence_id FK "來源憑據鍵"
   }
-  payment_instructions["付款指示"] {
+  payment_instructions["payment_instructions　付款指示"] {
     uuid instruction_id PK "指令鍵"
     text idempotency_key UK "冪等鍵"
     uuid payee_id FK "指定收款人"
     text currency_code "指令幣別"
     numeric requested_amount "指令金額"
   }
-  instruction_lines["付款指示明細"] {
+  instruction_lines["instruction_lines　付款指示明細"] {
     uuid instruction_id PK, FK "指令鍵"
     uuid allocation_id PK, FK "權利人分配鍵"
     numeric reserved_amount "理賠幣占用額"
     numeric interest_amount "預占中的利息部分"
   }
-  payment_events["付款狀態異動"] {
+  payment_events["payment_events　付款狀態異動"] {
     uuid instruction_id PK, FK "管理對象"
     integer event_no PK "事件序號"
     text state_code "轉入狀態"
@@ -2451,7 +2451,7 @@ erDiagram
     text actor_ref "執行者"
     text reason "原因"
   }
-  payouts["實際付款"] {
+  payouts["payouts　實際付款"] {
     text payment_ref PK "支付交易鍵"
     uuid instruction_id FK, UK "支付指令"
     uuid payee_id FK "實收人"
@@ -2459,18 +2459,18 @@ erDiagram
     text currency_code "實付幣別"
     numeric paid_amount "實付總額"
   }
-  payout_lines["實付明細"] {
+  payout_lines["payout_lines　實付明細"] {
     text payment_ref PK, FK "支付鍵"
     uuid allocation_id PK, FK "權利人分配鍵"
     numeric settled_amount "理賠幣沖銷額"
   }
-  payout_reversals["付款沖正"] {
+  payout_reversals["payout_reversals　付款沖正"] {
     text payment_ref PK, FK "原支付鍵"
     text reversal_ref UK "退匯交易鍵"
     date reversed_on "沖正入帳日"
     text reason "原因"
   }
-  interest_returns["溢付利息收回"] {
+  interest_returns["interest_returns　溢付利息收回"] {
     text receipt_ref PK "識別退回的利息交易，防重送"
     uuid allocation_id FK "權利人分配鍵"
     date received_on "收回入帳日"
@@ -2494,18 +2494,18 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|結算調整授權|`settlement_authorizations`|[圖 26](#fig-26)|
-|匯率確認|`fx_confirmations`|[圖 26](#fig-26)|
-|付款指示|`payment_instructions`|[圖 26](#fig-26)|
-|付款指示明細|`instruction_lines`|[圖 26](#fig-26)|
-|付款狀態異動|`payment_events`|[圖 26](#fig-26)|
-|實際付款|`payouts`|[圖 26](#fig-26)|
-|實付明細|`payout_lines`|[圖 26](#fig-26)|
-|付款沖正|`payout_reversals`|[圖 26](#fig-26)|
-|溢付利息收回|`interest_returns`|[圖 26](#fig-26)|
-|給付權利人分配明細|`benefit_allocations`|[圖 24](#fig-24)|
-|來源憑據|`evidence_records`|[圖 2](#fig-2)|
-|主體|`parties`|[圖 1](#fig-1)|
+|結算調整授權|[`settlement_authorizations`](#tbl-settlement_authorizations)|[圖 26](#fig-26)|
+|匯率確認|[`fx_confirmations`](#tbl-fx_confirmations)|[圖 26](#fig-26)|
+|付款指示|[`payment_instructions`](#tbl-payment_instructions)|[圖 26](#fig-26)|
+|付款指示明細|[`instruction_lines`](#tbl-instruction_lines)|[圖 26](#fig-26)|
+|付款狀態異動|[`payment_events`](#tbl-payment_events)|[圖 26](#fig-26)|
+|實際付款|[`payouts`](#tbl-payouts)|[圖 26](#fig-26)|
+|實付明細|[`payout_lines`](#tbl-payout_lines)|[圖 26](#fig-26)|
+|付款沖正|[`payout_reversals`](#tbl-payout_reversals)|[圖 26](#fig-26)|
+|溢付利息收回|[`interest_returns`](#tbl-interest_returns)|[圖 26](#fig-26)|
+|給付權利人分配明細|[`benefit_allocations`](#tbl-benefit_allocations)|[圖 24](#fig-24)|
+|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
+|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
 
 <a id="fig-27"></a>
 
@@ -2516,15 +2516,15 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  benefit_allocations["給付權利人分配明細"]
-  claim_decisions["理賠決定"]
-  claim_review_units["理賠審理單元"]
-  evidence_records["來源憑據"]
-  instruction_lines["付款指示明細"]
-  parties["主體"]
-  payout_lines["實付明細"]
-  settlement_adjustments["給付結算調整"]
-  claim_recoveries["理賠回收"] {
+  benefit_allocations["benefit_allocations　給付權利人分配明細"]
+  claim_decisions["claim_decisions　理賠決定"]
+  claim_review_units["claim_review_units　理賠審理單元"]
+  evidence_records["evidence_records　來源憑據"]
+  instruction_lines["instruction_lines　付款指示明細"]
+  parties["parties　主體"]
+  payout_lines["payout_lines　實付明細"]
+  settlement_adjustments["settlement_adjustments　給付結算調整"]
+  claim_recoveries["claim_recoveries　理賠回收"] {
     uuid recovery_id PK "理賠回收鍵"
     uuid review_unit_id FK "審理單元鍵"
     text recovery_kind "回收類別"
@@ -2532,40 +2532,40 @@ erDiagram
     text basis_ref "權源參照"
     numeric expected_amount "應收本金"
   }
-  decision_recoveries["改判追收"] {
+  decision_recoveries["decision_recoveries　改判追收"] {
     uuid recovery_id PK, FK "應收鍵"
     uuid decision_id FK "理賠決定鍵"
   }
-  recovery_sources["追收來源"] {
+  recovery_sources["recovery_sources　追收來源"] {
     uuid recovery_id PK, FK "應收鍵"
     text payment_ref PK, FK "支付鍵"
     uuid allocation_id PK, FK "權利人分配鍵"
     numeric amount "歸屬本金"
   }
-  decision_offsets["改判沖減"] {
+  decision_offsets["decision_offsets　改判沖減"] {
     uuid allocation_id PK, FK "權利人分配鍵"
     text adjustment_ref PK, FK "沖減明細鍵"
     uuid decision_id FK "理賠決定鍵"
   }
-  collection_authorities["代領授權"] {
+  collection_authorities["collection_authorities　代領授權"] {
     uuid instruction_id PK, FK "指令鍵"
     uuid allocation_id PK, FK "權利人分配鍵"
     uuid evidence_id PK, FK "來源憑據鍵"
   }
-  recovery_releases["追收沖銷"] {
+  recovery_releases["recovery_releases　追收沖銷"] {
     uuid decision_id PK, FK "理賠決定鍵"
     uuid recovery_id PK, FK "原追收"
     text payment_ref PK, FK "原付款"
     uuid allocation_id PK, FK "權利人分配鍵"
     numeric amount "本次減免債權金額"
   }
-  recovery_receipts["理賠回收款實收"] {
+  recovery_receipts["recovery_receipts　理賠回收款實收"] {
     text receipt_key PK "入帳明細鍵"
     uuid recovery_id FK "理賠回收鍵"
     date received_on "收回日"
     numeric amount "理賠幣實收額"
   }
-  recovery_applications["回收款分攤"] {
+  recovery_applications["recovery_applications　回收款分攤"] {
     text receipt_key PK, FK "定位實收款及其追收債權"
     text payment_ref PK, FK "指定原付款，與分配鍵共同定位"
     uuid allocation_id PK, FK "權利人分配鍵"
@@ -2592,22 +2592,22 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|理賠回收|`claim_recoveries`|[圖 27](#fig-27)|
-|改判追收|`decision_recoveries`|[圖 27](#fig-27)|
-|追收來源|`recovery_sources`|[圖 27](#fig-27)|
-|改判沖減|`decision_offsets`|[圖 27](#fig-27)|
-|代領授權|`collection_authorities`|[圖 27](#fig-27)|
-|追收沖銷|`recovery_releases`|[圖 27](#fig-27)|
-|理賠回收款實收|`recovery_receipts`|[圖 27](#fig-27)|
-|回收款分攤|`recovery_applications`|[圖 27](#fig-27)|
-|給付權利人分配明細|`benefit_allocations`|[圖 24](#fig-24)|
-|理賠決定|`claim_decisions`|[圖 22](#fig-22)|
-|理賠審理單元|`claim_review_units`|[圖 10](#fig-10)|
-|來源憑據|`evidence_records`|[圖 2](#fig-2)|
-|付款指示明細|`instruction_lines`|[圖 26](#fig-26)|
-|主體|`parties`|[圖 1](#fig-1)|
-|實付明細|`payout_lines`|[圖 26](#fig-26)|
-|給付結算調整|`settlement_adjustments`|[圖 24](#fig-24)|
+|理賠回收|[`claim_recoveries`](#tbl-claim_recoveries)|[圖 27](#fig-27)|
+|改判追收|[`decision_recoveries`](#tbl-decision_recoveries)|[圖 27](#fig-27)|
+|追收來源|[`recovery_sources`](#tbl-recovery_sources)|[圖 27](#fig-27)|
+|改判沖減|[`decision_offsets`](#tbl-decision_offsets)|[圖 27](#fig-27)|
+|代領授權|[`collection_authorities`](#tbl-collection_authorities)|[圖 27](#fig-27)|
+|追收沖銷|[`recovery_releases`](#tbl-recovery_releases)|[圖 27](#fig-27)|
+|理賠回收款實收|[`recovery_receipts`](#tbl-recovery_receipts)|[圖 27](#fig-27)|
+|回收款分攤|[`recovery_applications`](#tbl-recovery_applications)|[圖 27](#fig-27)|
+|給付權利人分配明細|[`benefit_allocations`](#tbl-benefit_allocations)|[圖 24](#fig-24)|
+|理賠決定|[`claim_decisions`](#tbl-claim_decisions)|[圖 22](#fig-22)|
+|理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
+|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
+|付款指示明細|[`instruction_lines`](#tbl-instruction_lines)|[圖 26](#fig-26)|
+|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
+|實付明細|[`payout_lines`](#tbl-payout_lines)|[圖 26](#fig-26)|
+|給付結算調整|[`settlement_adjustments`](#tbl-settlement_adjustments)|[圖 24](#fig-24)|
 
 <a id="fig-28"></a>
 
@@ -2618,24 +2618,24 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  claim_decisions["理賠決定"]
-  claim_review_units["理賠審理單元"]
-  evidence_records["來源憑據"]
-  review_cases["審查事項"] {
+  claim_decisions["claim_decisions　理賠決定"]
+  claim_review_units["claim_review_units　理賠審理單元"]
+  evidence_records["evidence_records　來源憑據"]
+  review_cases["review_cases　審查事項"] {
     uuid review_id PK "作業鍵"
     uuid review_unit_id FK "審理單元鍵"
     text review_kind "作業種類"
     timestamptz opened_at "開始時間"
   }
-  review_evidence["審查憑據"] {
+  review_evidence["review_evidence　審查憑據"] {
     uuid review_id PK, FK "作業鍵"
     uuid evidence_id PK, FK "來源憑據鍵"
   }
-  review_decisions["審查所涉原決定"] {
+  review_decisions["review_decisions　審查所涉原決定"] {
     uuid review_id PK, FK "審查鍵"
     uuid decision_id FK "理賠決定鍵"
   }
-  review_outcomes["審查結論"] {
+  review_outcomes["review_outcomes　審查結論"] {
     uuid review_id PK, FK "作業鍵"
     timestamptz closed_at "終結時間"
     text result_code "結果"
@@ -2652,18 +2652,203 @@ erDiagram
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|審查事項|`review_cases`|[圖 28](#fig-28)|
-|審查憑據|`review_evidence`|[圖 28](#fig-28)|
-|審查所涉原決定|`review_decisions`|[圖 28](#fig-28)|
-|審查結論|`review_outcomes`|[圖 28](#fig-28)|
-|理賠決定|`claim_decisions`|[圖 22](#fig-22)|
-|理賠審理單元|`claim_review_units`|[圖 10](#fig-10)|
-|來源憑據|`evidence_records`|[圖 2](#fig-2)|
+|審查事項|[`review_cases`](#tbl-review_cases)|[圖 28](#fig-28)|
+|審查憑據|[`review_evidence`](#tbl-review_evidence)|[圖 28](#fig-28)|
+|審查所涉原決定|[`review_decisions`](#tbl-review_decisions)|[圖 28](#fig-28)|
+|審查結論|[`review_outcomes`](#tbl-review_outcomes)|[圖 28](#fig-28)|
+|理賠決定|[`claim_decisions`](#tbl-claim_decisions)|[圖 22](#fig-22)|
+|理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
+|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
 
 <a id="dictionary"></a>
 <a id="fields"></a>
 
 ## 3. 欄位字典
+
+<a id="table-index"></a>
+
+### 英文與繁體中文表名對照
+
+依業務流程排列。點選英文表名可查閱欄位定義。
+
+|英文表名|繁體中文名稱|關係圖|正規化|
+|---|---|---|---|
+|[`parties`](#tbl-parties)|主體|[圖 1](#fig-1)|[3NF](#nf-1)|
+|[`persons`](#tbl-persons)|自然人|[圖 1](#fig-1)|[3NF](#nf-1)|
+|[`party_identifiers`](#tbl-party_identifiers)|主體識別資料|[圖 1](#fig-1)|[3NF](#nf-1)|
+|[`organizations`](#tbl-organizations)|組織|[圖 1](#fig-1)|[3NF](#nf-1)|
+|[`organization_units`](#tbl-organization_units)|組織單位|[圖 1](#fig-1)|[3NF](#nf-1)|
+|[`unit_names`](#tbl-unit_names)|單位名稱|[圖 1](#fig-1)|[3NF](#nf-1)|
+|[`organization_unit_relations`](#tbl-organization_unit_relations)|單位關聯|[圖 1](#fig-1)|[3NF](#nf-1)|
+|[`party_roles`](#tbl-party_roles)|組織角色|[圖 1](#fig-1)|[3NF](#nf-1)|
+|[`party_assignments`](#tbl-party_assignments)|任職及成員歸屬|[圖 1](#fig-1)|[3NF](#nf-1)|
+|[`evidence_sources`](#tbl-evidence_sources)|憑據來源|[圖 2](#fig-2)|[3NF](#nf-2)|
+|[`evidence_types`](#tbl-evidence_types)|憑據類別|[圖 2](#fig-2)|[3NF](#nf-2)|
+|[`evidence_records`](#tbl-evidence_records)|來源憑據|[圖 2](#fig-2)|[3NF](#nf-2)|
+|[`identity_evidence`](#tbl-identity_evidence)|待查證身分記載|[圖 2](#fig-2)|[3NF](#nf-2)|
+|[`identity_reviews`](#tbl-identity_reviews)|身分查證結果|[圖 2](#fig-2)|[3NF](#nf-2)|
+|[`identity_review_evidence`](#tbl-identity_review_evidence)|身分查證憑據|[圖 2](#fig-2)|[3NF](#nf-2)|
+|[`policy_versions`](#tbl-policy_versions)|保險契約版本|[圖 3](#fig-3)|[3NF](#nf-3)|
+|[`policy_roles`](#tbl-policy_roles)|保險契約關係人|[圖 3](#fig-3)|[3NF](#nf-3)|
+|[`policy_coverages`](#tbl-policy_coverages)|承保項目|[圖 4](#fig-4)|[3NF](#nf-4)|
+|[`coverage_subjects`](#tbl-coverage_subjects)|承保對象|[圖 4](#fig-4)|[3NF](#nf-4)|
+|[`coverage_relations`](#tbl-coverage_relations)|承保項目關聯|[圖 4](#fig-4)|[3NF](#nf-4)|
+|[`coverage_effectivity`](#tbl-coverage_effectivity)|承保效力異動|[圖 4](#fig-4)|[3NF](#nf-4)|
+|[`benefit_types`](#tbl-benefit_types)|給付種類|[圖 4](#fig-4)|[3NF](#nf-4)|
+|[`coverage_benefits`](#tbl-coverage_benefits)|保險給付項目|[圖 4](#fig-4)|[3NF](#nf-4)|
+|[`benefit_term_applications`](#tbl-benefit_term_applications)|給付條款適用|[圖 4](#fig-4)|[3NF](#nf-4)|
+|[`benefit_subjects`](#tbl-benefit_subjects)|給付適用對象|[圖 4](#fig-4)|[3NF](#nf-4)|
+|[`group_coverage_units`](#tbl-group_coverage_units)|團險承保單位|[圖 5](#fig-5)|[3NF](#nf-5)|
+|[`group_enrollments`](#tbl-group_enrollments)|團險加退保|[圖 5](#fig-5)|[3NF](#nf-5)|
+|[`enrollment_evidence`](#tbl-enrollment_evidence)|加退保憑據|[圖 5](#fig-5)|[3NF](#nf-5)|
+|[`group_exclusions`](#tbl-group_exclusions)|團險資格排除|[圖 5](#fig-5)|[3NF](#nf-5)|
+|[`plan_benefits`](#tbl-plan_benefits)|團險方案給付|[圖 5](#fig-5)|[3NF](#nf-5)|
+|[`calculation_rule_versions`](#tbl-calculation_rule_versions)|理算規則版本|[圖 6](#fig-6)|[3NF](#nf-6)|
+|[`benefit_rules`](#tbl-benefit_rules)|保險給付規則|[圖 6](#fig-6)|[3NF](#nf-6)|
+|[`rule_modifiers`](#tbl-rule_modifiers)|規則包修改條款|[圖 6](#fig-6)|[3NF](#nf-6)|
+|[`benefit_criteria`](#tbl-benefit_criteria)|給付要件|[圖 6](#fig-6)|[3NF](#nf-6)|
+|[`criterion_outcomes`](#tbl-criterion_outcomes)|判準允許結果|[圖 6](#fig-6)|[3NF](#nf-6)|
+|[`benefit_coordination_rules`](#tbl-benefit_coordination_rules)|給付項目協調規則|[圖 6](#fig-6)|[3NF](#nf-6)|
+|[`benefit_dependencies`](#tbl-benefit_dependencies)|給付項目間的扣抵與互斥|[圖 6](#fig-6)|[3NF](#nf-6)|
+|[`benefit_deadline_rules`](#tbl-benefit_deadline_rules)|給付期限規則|[圖 6](#fig-6)|[3NF](#nf-6)|
+|[`required_reviews`](#tbl-required_reviews)|必要覆核|[圖 6](#fig-6)|[3NF](#nf-6)|
+|[`expense_caps`](#tbl-expense_caps)|純實支給付項目|[圖 6](#fig-6)|[3NF](#nf-6)|
+|[`limit_programs`](#tbl-limit_programs)|限額制度|[圖 7](#fig-7)|[3NF](#nf-7)|
+|[`limit_scopes`](#tbl-limit_scopes)|限額歸屬範圍|[圖 7](#fig-7)|[3NF](#nf-7)|
+|[`limit_accounts`](#tbl-limit_accounts)|限額帳戶|[圖 7](#fig-7)|[3NF](#nf-7)|
+|[`coverage_limits`](#tbl-coverage_limits)|給付適用限額|[圖 7](#fig-7)|[3NF](#nf-7)|
+|[`claim_submissions`](#tbl-claim_submissions)|理賠申請|[圖 8](#fig-8)|[3NF](#nf-8)|
+|[`submission_items`](#tbl-submission_items)|理賠請求項目|[圖 8](#fig-8)|[3NF](#nf-8)|
+|[`item_parties`](#tbl-item_parties)|請求項目關係人|[圖 8](#fig-8)|[3NF](#nf-8)|
+|[`item_evidence`](#tbl-item_evidence)|請求項目憑據|[圖 8](#fig-8)|[3NF](#nf-8)|
+|[`policy_claims`](#tbl-policy_claims)|理賠案件|[圖 8](#fig-8)|[3NF](#nf-8)|
+|[`claim_item_assignments`](#tbl-claim_item_assignments)|請求項目分案|[圖 8](#fig-8)|[3NF](#nf-8)|
+|[`claim_links`](#tbl-claim_links)|案件關聯|[圖 8](#fig-8)|[3NF](#nf-8)|
+|[`claim_identities`](#tbl-claim_identities)|案件採用身分查證|[圖 8](#fig-8)|[3NF](#nf-8)|
+|[`claim_targets`](#tbl-claim_targets)|案件比對對象|[圖 8](#fig-8)|[3NF](#nf-8)|
+|[`claim_events`](#tbl-claim_events)|案件狀態異動|[圖 8](#fig-8)|[3NF](#nf-8)|
+|[`incidents`](#tbl-incidents)|申報事故|[圖 9](#fig-9)|[3NF](#nf-9)|
+|[`incident_categories`](#tbl-incident_categories)|事故類別|[圖 9](#fig-9)|[3NF](#nf-9)|
+|[`incident_causes`](#tbl-incident_causes)|事故原因|[圖 9](#fig-9)|[3NF](#nf-9)|
+|[`item_incidents`](#tbl-item_incidents)|請求項目與事故|[圖 9](#fig-9)|[3NF](#nf-9)|
+|[`incident_links`](#tbl-incident_links)|事故關聯|[圖 9](#fig-9)|[3NF](#nf-9)|
+|[`incident_revisions`](#tbl-incident_revisions)|事故版本|[圖 9](#fig-9)|[3NF](#nf-9)|
+|[`revision_causes`](#tbl-revision_causes)|事故版本原因|[圖 9](#fig-9)|[3NF](#nf-9)|
+|[`revision_evidence`](#tbl-revision_evidence)|事故版本憑據|[圖 9](#fig-9)|[3NF](#nf-9)|
+|[`benefit_occurrences`](#tbl-benefit_occurrences)|給付審理事由|[圖 10](#fig-10)|[3NF](#nf-10)|
+|[`claim_review_units`](#tbl-claim_review_units)|理賠審理單元|[圖 10](#fig-10)|[3NF](#nf-10)|
+|[`item_review_units`](#tbl-item_review_units)|請求與審理單元|[圖 10](#fig-10)|[3NF](#nf-10)|
+|[`review_unit_claimants`](#tbl-review_unit_claimants)|理賠請求人|[圖 10](#fig-10)|[3NF](#nf-10)|
+|[`review_unit_incidents`](#tbl-review_unit_incidents)|審理單元與事故|[圖 10](#fig-10)|[3NF](#nf-10)|
+|[`benefit_due_events`](#tbl-benefit_due_events)|到期給付基準|[圖 10](#fig-10)|[3NF](#nf-10)|
+|[`claim_unit_assignments`](#tbl-claim_unit_assignments)|案件承辦單位|[圖 10](#fig-10)|[3NF](#nf-10)|
+|[`review_unit_events`](#tbl-review_unit_events)|審理單元狀態異動|[圖 10](#fig-10)|[3NF](#nf-10)|
+|[`review_unit_scopes`](#tbl-review_unit_scopes)|審理單元限額歸屬|[圖 10](#fig-10)|[3NF](#nf-10)|
+|[`coverage_assessments`](#tbl-coverage_assessments)|承保比對結果|[圖 11](#fig-11)|[3NF](#nf-11)|
+|[`document_requirements`](#tbl-document_requirements)|理賠應備文件|[圖 12](#fig-12)|[3NF](#nf-12)|
+|[`requirement_assessments`](#tbl-requirement_assessments)|文件需求審查|[圖 12](#fig-12)|[3NF](#nf-12)|
+|[`requirement_evidence`](#tbl-requirement_evidence)|文件審查憑據|[圖 12](#fig-12)|[3NF](#nf-12)|
+|[`completeness_assessments`](#tbl-completeness_assessments)|文件齊備認定|[圖 12](#fig-12)|[3NF](#nf-12)|
+|[`claim_deadlines`](#tbl-claim_deadlines)|理賠期限|[圖 12](#fig-12)|[3NF](#nf-12)|
+|[`deadline_evidence`](#tbl-deadline_evidence)|期限認定憑據|[圖 12](#fig-12)|[3NF](#nf-12)|
+|[`reserve_categories`](#tbl-reserve_categories)|準備金類別|[圖 13](#fig-13)|[3NF](#nf-13)|
+|[`claim_reserve_lines`](#tbl-claim_reserve_lines)|個案賠款準備金明細|[圖 13](#fig-13)|[3NF](#nf-13)|
+|[`reserve_movements`](#tbl-reserve_movements)|準備金異動|[圖 13](#fig-13)|[3NF](#nf-13)|
+|[`reserve_reversals`](#tbl-reserve_reversals)|準備金沖正|[圖 13](#fig-13)|[3NF](#nf-13)|
+|[`benefit_checks`](#tbl-benefit_checks)|專項給付查證|[圖 14](#fig-14)|[3NF](#nf-14)|
+|[`check_incidents`](#tbl-check_incidents)|查證涉及事故|[圖 14](#fig-14)|[3NF](#nf-14)|
+|[`check_evidence`](#tbl-check_evidence)|專項查證憑據|[圖 14](#fig-14)|[3NF](#nf-14)|
+|[`medical_encounters`](#tbl-medical_encounters)|就醫紀錄|[圖 15](#fig-15)|[3NF](#nf-15)|
+|[`ward_segments`](#tbl-ward_segments)|病房區段|[圖 15](#fig-15)|[3NF](#nf-15)|
+|[`item_stays`](#tbl-item_stays)|請求項目與住院|[圖 15](#fig-15)|[3NF](#nf-15)|
+|[`diagnoses`](#tbl-diagnoses)|診斷|[圖 15](#fig-15)|[3NF](#nf-15)|
+|[`diagnosis_evidence`](#tbl-diagnosis_evidence)|診斷憑據|[圖 15](#fig-15)|[3NF](#nf-15)|
+|[`diagnosis_versions`](#tbl-diagnosis_versions)|診斷版本|[圖 15](#fig-15)|[3NF](#nf-15)|
+|[`diagnosis_sources`](#tbl-diagnosis_sources)|診斷版本來源|[圖 15](#fig-15)|[3NF](#nf-15)|
+|[`procedures`](#tbl-procedures)|手術及處置|[圖 15](#fig-15)|[3NF](#nf-15)|
+|[`assessments`](#tbl-assessments)|臨床評估|[圖 15](#fig-15)|[3NF](#nf-15)|
+|[`assessment_metrics`](#tbl-assessment_metrics)|量表指標|[圖 15](#fig-15)|[3NF](#nf-15)|
+|[`assessment_results`](#tbl-assessment_results)|量測結果|[圖 15](#fig-15)|[3NF](#nf-15)|
+|[`medical_receipts`](#tbl-medical_receipts)|醫療收據|[圖 16](#fig-16)|[3NF](#nf-16)|
+|[`receipt_lines`](#tbl-receipt_lines)|收據明細|[圖 16](#fig-16)|[3NF](#nf-16)|
+|[`receipt_line_encounters`](#tbl-receipt_line_encounters)|收據明細與就醫|[圖 16](#fig-16)|[3NF](#nf-16)|
+|[`item_receipt_lines`](#tbl-item_receipt_lines)|請求項目與收據明細|[圖 16](#fig-16)|[3NF](#nf-16)|
+|[`expense_splits`](#tbl-expense_splits)|費用分攤|[圖 16](#fig-16)|[3NF](#nf-16)|
+|[`assessment_cases`](#tbl-assessment_cases)|給付要件認定標的|[圖 18](#fig-18)|[3NF](#nf-18)|
+|[`benefit_eligibility_assessments`](#tbl-benefit_eligibility_assessments)|保險給付要件認定|[圖 18](#fig-18)|[3NF](#nf-18)|
+|[`assessment_relations`](#tbl-assessment_relations)|認定前後關係|[圖 18](#fig-18)|[3NF](#nf-18)|
+|[`assessment_evidence`](#tbl-assessment_evidence)|給付要件認定憑據|[圖 18](#fig-18)|[3NF](#nf-18)|
+|[`assessment_diagnoses`](#tbl-assessment_diagnoses)|採信診斷|[圖 18](#fig-18)|[3NF](#nf-18)|
+|[`assessment_procedures`](#tbl-assessment_procedures)|採信手術|[圖 18](#fig-18)|[3NF](#nf-18)|
+|[`assessment_observations`](#tbl-assessment_observations)|採信量測|[圖 18](#fig-18)|[3NF](#nf-18)|
+|[`claim_calculations`](#tbl-claim_calculations)|理賠理算|[圖 19](#fig-19)|[3NF](#nf-19)|
+|[`run_basis_dates`](#tbl-run_basis_dates)|理算基準日|[圖 19](#fig-19)|[3NF](#nf-19)|
+|[`run_terms`](#tbl-run_terms)|修改條款判斷|[圖 19](#fig-19)|[3NF](#nf-19)|
+|[`run_group_basis`](#tbl-run_group_basis)|團險理算依據|[圖 19](#fig-19)|[3NF](#nf-19)|
+|[`run_identities`](#tbl-run_identities)|理算採用身分查證|[圖 19](#fig-19)|[3NF](#nf-19)|
+|[`run_incidents`](#tbl-run_incidents)|理算採用事故|[圖 19](#fig-19)|[3NF](#nf-19)|
+|[`run_evidence`](#tbl-run_evidence)|理算憑據|[圖 19](#fig-19)|[3NF](#nf-19)|
+|[`run_assessments`](#tbl-run_assessments)|理算採信認定|[圖 19](#fig-19)|[3NF](#nf-19)|
+|[`calculation_inputs`](#tbl-calculation_inputs)|理算輸入|[圖 20](#fig-20)|[3NF](#nf-20)|
+|[`input_evidence`](#tbl-input_evidence)|理算輸入憑據|[圖 20](#fig-20)|[3NF](#nf-20)|
+|[`calculation_items`](#tbl-calculation_items)|理算明細|[圖 20](#fig-20)|[3NF](#nf-20)|
+|[`calculation_prior_awards`](#tbl-calculation_prior_awards)|理算引用的其他項目核定|[圖 20](#fig-20)|[3NF](#nf-20)|
+|[`calculation_adjustments`](#tbl-calculation_adjustments)|理算調整|[圖 20](#fig-20)|[3NF](#nf-20)|
+|[`run_expenses`](#tbl-run_expenses)|理算認列費用|[圖 20](#fig-20)|[3NF](#nf-20)|
+|[`benefit_eligibility_periods`](#tbl-benefit_eligibility_periods)|持續給付資格期間|[圖 20](#fig-20)|[3NF](#nf-20)|
+|[`run_limits`](#tbl-run_limits)|理算限額用量|[圖 20](#fig-20)|[3NF](#nf-20)|
+|[`limit_bases`](#tbl-limit_bases)|限額分攤依據|[圖 20](#fig-20)|[3NF](#nf-20)|
+|[`review_candidates`](#tbl-review_candidates)|候選手術|[圖 21](#fig-21)|[3NF](#nf-21)|
+|[`candidate_results`](#tbl-candidate_results)|候選手術處理結果|[圖 21](#fig-21)|[3NF](#nf-21)|
+|[`run_reviews`](#tbl-run_reviews)|理算覆核|[圖 21](#fig-21)|[3NF](#nf-21)|
+|[`rule_conclusions`](#tbl-rule_conclusions)|規則建議結果|[圖 21](#fig-21)|[3NF](#nf-21)|
+|[`decision_exceptions`](#tbl-decision_exceptions)|例外核准|[圖 21](#fig-21)|[3NF](#nf-21)|
+|[`claim_decisions`](#tbl-claim_decisions)|理賠決定|[圖 22](#fig-22)|[3NF](#nf-22)|
+|[`decision_evidence`](#tbl-decision_evidence)|理賠決定憑據|[圖 22](#fig-22)|[3NF](#nf-22)|
+|[`decision_causes`](#tbl-decision_causes)|核賠採用事故原因|[圖 22](#fig-22)|[3NF](#nf-22)|
+|[`decision_checks`](#tbl-decision_checks)|核賠採用專項查證|[圖 22](#fig-22)|[3NF](#nf-22)|
+|[`decision_seals`](#tbl-decision_seals)|理賠決定封存|[圖 22](#fig-22)|[3NF](#nf-22)|
+|[`decision_notices`](#tbl-decision_notices)|理賠決定通知|[圖 22](#fig-22)|[3NF](#nf-22)|
+|[`limit_movements`](#tbl-limit_movements)|限額異動|[圖 22](#fig-22)|[3NF](#nf-22)|
+|[`beneficiary_findings`](#tbl-beneficiary_findings)|給付權利人認定|[圖 23](#fig-23)|[3NF](#nf-23)|
+|[`beneficiary_finding_evidence`](#tbl-beneficiary_finding_evidence)|給付權利認定憑據|[圖 23](#fig-23)|[3NF](#nf-23)|
+|[`benefit_obligations`](#tbl-benefit_obligations)|保險給付義務|[圖 23](#fig-23)|[3NF](#nf-23)|
+|[`period_rights`](#tbl-period_rights)|各版給付權利|[圖 23](#fig-23)|[3NF](#nf-23)|
+|[`awarded_benefits`](#tbl-awarded_benefits)|核定給付內容|[圖 23](#fig-23)|[3NF](#nf-23)|
+|[`premium_waivers`](#tbl-premium_waivers)|保費豁免|[圖 23](#fig-23)|[3NF](#nf-23)|
+|[`waiver_events`](#tbl-waiver_events)|豁免狀態異動|[圖 23](#fig-23)|[3NF](#nf-23)|
+|[`fund_redemptions`](#tbl-fund_redemptions)|基金贖回|[圖 23](#fig-23)|[3NF](#nf-23)|
+|[`benefit_installments`](#tbl-benefit_installments)|保險給付期次|[圖 24](#fig-24)|[3NF](#nf-24)|
+|[`installment_checks`](#tbl-installment_checks)|期次專項查證|[圖 24](#fig-24)|[3NF](#nf-24)|
+|[`installment_events`](#tbl-installment_events)|期次付款管制|[圖 24](#fig-24)|[3NF](#nf-24)|
+|[`benefit_allocations`](#tbl-benefit_allocations)|給付權利人分配明細|[圖 24](#fig-24)|[3NF](#nf-24)|
+|[`settlement_adjustments`](#tbl-settlement_adjustments)|給付結算調整|[圖 24](#fig-24)|[3NF](#nf-24)|
+|[`late_interest_calculations`](#tbl-late_interest_calculations)|遲延利息理算|[圖 25](#fig-25)|[3NF](#nf-25)|
+|[`interest_suspensions`](#tbl-interest_suspensions)|停計期間|[圖 25](#fig-25)|[3NF](#nf-25)|
+|[`interest_segments`](#tbl-interest_segments)|計息區段|[圖 25](#fig-25)|[3NF](#nf-25)|
+|[`late_interest_decisions`](#tbl-late_interest_decisions)|遲延利息核定|[圖 25](#fig-25)|[3NF](#nf-25)|
+|[`settlement_authorizations`](#tbl-settlement_authorizations)|結算調整授權|[圖 26](#fig-26)|[3NF](#nf-26)|
+|[`fx_confirmations`](#tbl-fx_confirmations)|匯率確認|[圖 26](#fig-26)|[3NF](#nf-26)|
+|[`payment_instructions`](#tbl-payment_instructions)|付款指示|[圖 26](#fig-26)|[3NF](#nf-26)|
+|[`instruction_lines`](#tbl-instruction_lines)|付款指示明細|[圖 26](#fig-26)|[3NF](#nf-26)|
+|[`payment_events`](#tbl-payment_events)|付款狀態異動|[圖 26](#fig-26)|[3NF](#nf-26)|
+|[`payouts`](#tbl-payouts)|實際付款|[圖 26](#fig-26)|[3NF](#nf-26)|
+|[`payout_lines`](#tbl-payout_lines)|實付明細|[圖 26](#fig-26)|[3NF](#nf-26)|
+|[`payout_reversals`](#tbl-payout_reversals)|付款沖正|[圖 26](#fig-26)|[3NF](#nf-26)|
+|[`interest_returns`](#tbl-interest_returns)|溢付利息收回|[圖 26](#fig-26)|[3NF](#nf-26)|
+|[`claim_recoveries`](#tbl-claim_recoveries)|理賠回收|[圖 27](#fig-27)|[3NF](#nf-27)|
+|[`decision_recoveries`](#tbl-decision_recoveries)|改判追收|[圖 27](#fig-27)|[3NF](#nf-27)|
+|[`recovery_sources`](#tbl-recovery_sources)|追收來源|[圖 27](#fig-27)|[3NF](#nf-27)|
+|[`decision_offsets`](#tbl-decision_offsets)|改判沖減|[圖 27](#fig-27)|[3NF](#nf-27)|
+|[`collection_authorities`](#tbl-collection_authorities)|代領授權|[圖 27](#fig-27)|[3NF](#nf-27)|
+|[`recovery_releases`](#tbl-recovery_releases)|追收沖銷|[圖 27](#fig-27)|[3NF](#nf-27)|
+|[`recovery_receipts`](#tbl-recovery_receipts)|理賠回收款實收|[圖 27](#fig-27)|[3NF](#nf-27)|
+|[`recovery_applications`](#tbl-recovery_applications)|回收款分攤|[圖 27](#fig-27)|[3NF](#nf-27)|
+|[`review_cases`](#tbl-review_cases)|審查事項|[圖 28](#fig-28)|[3NF](#nf-28)|
+|[`review_evidence`](#tbl-review_evidence)|審查憑據|[圖 28](#fig-28)|[3NF](#nf-28)|
+|[`review_decisions`](#tbl-review_decisions)|審查所涉原決定|[圖 28](#fig-28)|[3NF](#nf-28)|
+|[`review_outcomes`](#tbl-review_outcomes)|審查結論|[圖 28](#fig-28)|[3NF](#nf-28)|
+
 
 必填代表 NOT NULL。配對表的父列更新鎖由服務維護。未另列更新方式的歷程表均僅新增。完整外鍵及限制見第 6 節。
 
@@ -2671,7 +2856,11 @@ erDiagram
 
 ### 1　主體與組織
 
-#### `parties`　一位自然人或一個組織
+<a id="tbl-parties"></a>
+
+#### `parties`　主體
+
+一位自然人或一個組織
 
 可更新，須比對更新鎖版次。PK `(party_id)`
 
@@ -2682,7 +2871,11 @@ erDiagram
 | `display_name` | `text` | 是 | 登錄名稱 | 供人工辨認同號候選與核對收款人 |
 | `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一位自然人或一個組織，避免以舊資料覆蓋新值 |
 
-#### `persons`　一位自然人的身分查證資料
+<a id="tbl-persons"></a>
+
+#### `persons`　自然人
+
+一位自然人的身分查證資料
 
 可更新，須比對更新鎖版次。PK `(party_id)`
 
@@ -2695,7 +2888,11 @@ erDiagram
 
 - `(party_id)` → `parties(party_id)`
 
-#### `party_identifiers`　一個主體在一個核發範圍持有的一個有效識別
+<a id="tbl-party_identifiers"></a>
+
+#### `party_identifiers`　主體識別資料
+
+一個主體在一個核發範圍持有的一個有效識別
 
 配對增刪，父列更新鎖取自 `parties`。PK `(party_id, identifier_scheme, identifier_value)`
 
@@ -2707,7 +2904,11 @@ erDiagram
 
 - `(party_id)` → `parties(party_id)`
 
-#### `organizations`　一個以組織身分參與保險業務的主體
+<a id="tbl-organizations"></a>
+
+#### `organizations`　組織
+
+一個以組織身分參與保險業務的主體
 
 僅新增，保留原紀錄。PK `(party_id)`
 
@@ -2717,7 +2918,11 @@ erDiagram
 
 - `(party_id)` → `parties(party_id)`
 
-#### `organization_units`　一個組織內具穩定識別的單位
+<a id="tbl-organization_units"></a>
+
+#### `organization_units`　組織單位
+
+一個組織內具穩定識別的單位
 
 僅新增，保留原紀錄。PK `(unit_id)`　UK `(organization_id, unit_code)`
 
@@ -2729,7 +2934,11 @@ erDiagram
 
 - `(organization_id)` → `organizations(party_id)`
 
-#### `unit_names`　一個單位自某日起使用的名稱版本
+<a id="tbl-unit_names"></a>
+
+#### `unit_names`　單位名稱
+
+一個單位自某日起使用的名稱版本
 
 僅新增，保留原紀錄。PK `(unit_id, valid_from, recorded_at)`
 
@@ -2742,7 +2951,11 @@ erDiagram
 
 - `(unit_id)` → `organization_units(unit_id)`
 
-#### `organization_unit_relations`　一個單位自某日起的直接上級版本
+<a id="tbl-organization_unit_relations"></a>
+
+#### `organization_unit_relations`　單位關聯
+
+一個單位自某日起的直接上級版本
 
 僅新增，保留原紀錄。PK `(child_unit_id, valid_from, recorded_at)`
 
@@ -2756,7 +2969,11 @@ erDiagram
 - `(child_unit_id)` → `organization_units(unit_id)`
 - `(parent_unit_id)` → `organization_units(unit_id)`
 
-#### `party_roles`　一個主體在特定組織情境下的一段業務角色版本
+<a id="tbl-party_roles"></a>
+
+#### `party_roles`　組織角色
+
+一個主體在特定組織情境下的一段業務角色版本
 
 僅新增，保留原紀錄。PK `(party_id, organization_id, role_code, valid_from, recorded_at)`
 
@@ -2772,7 +2989,11 @@ erDiagram
 - `(party_id)` → `parties(party_id)`
 - `(organization_id)` → `organizations(party_id)`
 
-#### `party_assignments`　一位自然人在一個單位的一段任職或成員歸屬版本
+<a id="tbl-party_assignments"></a>
+
+#### `party_assignments`　任職及成員歸屬
+
+一位自然人在一個單位的一段任職或成員歸屬版本
 
 僅新增，保留原紀錄。PK `(assignment_id)`　UK `(party_id, unit_id, assignment_code, valid_from, recorded_at)`
 
@@ -2793,7 +3014,11 @@ erDiagram
 
 ### 2　憑據與身分查證
 
-#### `evidence_sources`　一個可回查原件的來源系統或通報管道
+<a id="tbl-evidence_sources"></a>
+
+#### `evidence_sources`　憑據來源
+
+一個可回查原件的來源系統或通報管道
 
 可更新，須比對更新鎖版次。PK `(source_code)`
 
@@ -2803,7 +3028,11 @@ erDiagram
 | `source_name` | `text` | 是 | 來源名稱 | 讓覆核者辨識原件由哪個管道取得 |
 | `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一個可回查原件的來源系統或通報管道，避免以舊資料覆蓋新值 |
 
-#### `evidence_types`　一種憑據內容類型
+<a id="tbl-evidence_types"></a>
+
+#### `evidence_types`　憑據類別
+
+一種憑據內容類型
 
 可更新，須比對更新鎖版次。PK `(type_code)`
 
@@ -2813,7 +3042,11 @@ erDiagram
 | `type_name` | `text` | 是 | 類型名稱 | 供身分查證與理賠顯示憑據意義 |
 | `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一種憑據內容類型，避免以舊資料覆蓋新值 |
 
-#### `evidence_records`　一份來源文件或訊息的一個不可變版本
+<a id="tbl-evidence_records"></a>
+
+#### `evidence_records`　來源憑據
+
+一份來源文件或訊息的一個不可變版本
 
 僅新增，保留原紀錄。PK `(evidence_id)`　UK `(source_code, source_ref, version_ref)`
 
@@ -2831,7 +3064,11 @@ erDiagram
 - `(type_code)` → `evidence_types(type_code)`
 - `(issuer_party_id)` → `parties(party_id)`
 
-#### `identity_evidence`　一份待歸戶的來源身分記載
+<a id="tbl-identity_evidence"></a>
+
+#### `identity_evidence`　待查證身分記載
+
+一份待歸戶的來源身分記載
 
 僅新增，保留原紀錄。PK `(identity_entry_id)`　UK `(evidence_id, entry_no)`
 
@@ -2848,7 +3085,11 @@ erDiagram
 
 - `(evidence_id)` → `evidence_records(evidence_id)`
 
-#### `identity_reviews`　對一筆來源所作的一次人工決定
+<a id="tbl-identity_reviews"></a>
+
+#### `identity_reviews`　身分查證結果
+
+對一筆來源所作的一次人工決定
 
 僅新增，保留原紀錄。PK `(identity_entry_id, reviewed_at)`
 
@@ -2863,7 +3104,11 @@ erDiagram
 - `(identity_entry_id)` → `identity_evidence(identity_entry_id)`
 - `(party_id)` → `parties(party_id)`
 
-#### `identity_review_evidence`　一筆身分查證引用的一份憑據
+<a id="tbl-identity_review_evidence"></a>
+
+#### `identity_review_evidence`　身分查證憑據
+
+一筆身分查證引用的一份憑據
 
 僅新增，保留原紀錄。PK `(identity_entry_id, reviewed_at, evidence_id)`
 
@@ -2880,7 +3125,11 @@ erDiagram
 
 ### 3　契約與承保對象
 
-#### `policy_versions`　保險契約版本，定位本次適用的契約內容
+<a id="tbl-policy_versions"></a>
+
+#### `policy_versions`　保險契約版本
+
+保險契約版本，定位本次適用的契約內容
 
 僅新增，保留原紀錄。PK `(policy_version_ref)`　UK `(policy_ref, version_code)`
 
@@ -2890,7 +3139,11 @@ erDiagram
 | `policy_ref` UK | `text` | 是 | 保單識別 | 跨版次查詢同一契約的歷次給付 |
 | `version_code` UK | `text` | 是 | 版次 | 辨識同張保單的異動先後及來源版號 |
 
-#### `policy_roles`　保險契約關係人，一個契約版本中的一項角色
+<a id="tbl-policy_roles"></a>
+
+#### `policy_roles`　保險契約關係人
+
+保險契約關係人，一個契約版本中的一項角色
 
 僅新增，保留原紀錄。PK `(policy_version_ref, party_id, role_code)`
 
@@ -2907,7 +3160,11 @@ erDiagram
 
 ### 4　險種、附約與給付項目
 
-#### `policy_coverages`　承保項目，保險契約版本內的一筆明細
+<a id="tbl-policy_coverages"></a>
+
+#### `policy_coverages`　承保項目
+
+承保項目，保險契約版本內的一筆明細
 
 僅新增，保留原紀錄。PK `(coverage_id)`　UK `(policy_version_ref, coverage_ref)`
 
@@ -2922,7 +3179,11 @@ erDiagram
 
 - `(policy_version_ref)` → `policy_versions(policy_version_ref)`
 
-#### `coverage_subjects`　某一保障承保的一名具名或已確認資格的被保險人
+<a id="tbl-coverage_subjects"></a>
+
+#### `coverage_subjects`　承保對象
+
+某一保障承保的一名具名或已確認資格的被保險人
 
 僅新增，保留原紀錄。PK `(coverage_id, party_id)`
 
@@ -2934,7 +3195,11 @@ erDiagram
 - `(coverage_id)` → `policy_coverages(coverage_id)`
 - `(party_id)` → `persons(party_id)`
 
-#### `coverage_relations`　一條契約依附或修改關係
+<a id="tbl-coverage_relations"></a>
+
+#### `coverage_relations`　承保項目關聯
+
+一條契約依附或修改關係
 
 僅新增，保留原紀錄。PK `(coverage_id, related_coverage_id, relation_code)`
 
@@ -2947,7 +3212,11 @@ erDiagram
 - `(coverage_id)` → `policy_coverages(coverage_id)`
 - `(related_coverage_id)` → `policy_coverages(coverage_id)`
 
-#### `coverage_effectivity`　一個承保項目效力變動點的登錄版本
+<a id="tbl-coverage_effectivity"></a>
+
+#### `coverage_effectivity`　承保效力異動
+
+一個承保項目效力變動點的登錄版本
 
 僅新增，保留原紀錄。PK `(coverage_id, effective_on, recorded_at)`
 
@@ -2960,7 +3229,11 @@ erDiagram
 
 - `(coverage_id)` → `policy_coverages(coverage_id)`
 
-#### `benefit_types`　跨商品共用的一種給付
+<a id="tbl-benefit_types"></a>
+
+#### `benefit_types`　給付種類
+
+跨商品共用的一種給付
 
 僅新增，保留原紀錄。PK `(benefit_code)`
 
@@ -2969,7 +3242,11 @@ erDiagram
 | `benefit_code` PK | `text` | 是 | 給付種類碼 | 讓不同商品相同類型可彙整 |
 | `benefit_name` | `text` | 是 | 顯示名稱 | 讓審查員辨讀給付種類 |
 
-#### `coverage_benefits`　保險給付項目，該承保項目實際包含的一個給付項次
+<a id="tbl-coverage_benefits"></a>
+
+#### `coverage_benefits`　保險給付項目
+
+保險給付項目，該承保項目實際包含的一個給付項次
 
 僅新增，保留原紀錄。PK `(coverage_id, benefit_ref)`
 
@@ -2984,7 +3261,11 @@ erDiagram
 - `(coverage_id)` → `policy_coverages(coverage_id)`
 - `(benefit_code)` → `benefit_types(benefit_code)`
 
-#### `benefit_term_applications`　修改既有給付的條款
+<a id="tbl-benefit_term_applications"></a>
+
+#### `benefit_term_applications`　給付條款適用
+
+修改既有給付的條款
 
 僅新增，保留原紀錄。PK `(coverage_id, benefit_ref, modifier_id)`
 
@@ -2997,7 +3278,11 @@ erDiagram
 - `(modifier_id)` → `policy_coverages(coverage_id)`
 - `(coverage_id, benefit_ref)` → `coverage_benefits(coverage_id, benefit_ref)`
 
-#### `benefit_subjects`　可適用某一契約給付的承保對象
+<a id="tbl-benefit_subjects"></a>
+
+#### `benefit_subjects`　給付適用對象
+
+可適用某一契約給付的承保對象
 
 僅新增，保留原紀錄。PK `(coverage_id, benefit_ref, party_id)`
 
@@ -3014,7 +3299,11 @@ erDiagram
 
 ### 5　團險與方案
 
-#### `group_coverage_units`　一項保障適用的一個團體單位
+<a id="tbl-group_coverage_units"></a>
+
+#### `group_coverage_units`　團險承保單位
+
+一項保障適用的一個團體單位
 
 僅新增，保留原紀錄。PK `(coverage_id, unit_id)`
 
@@ -3027,7 +3316,11 @@ erDiagram
 - `(coverage_id)` → `policy_coverages(coverage_id)`
 - `(unit_id)` → `organization_units(unit_id)`
 
-#### `group_enrollments`　一名被保險人在一項團體保障下的一段加保版本
+<a id="tbl-group_enrollments"></a>
+
+#### `group_enrollments`　團險加退保
+
+一名被保險人在一項團體保障下的一段加保版本
 
 僅新增，保留原紀錄。PK `(enrollment_id)`　UK `(coverage_id, insured_id, member_id, valid_from, recorded_at)`
 
@@ -3045,7 +3338,11 @@ erDiagram
 - `(insured_id)` → `persons(party_id)`
 - `(member_id)` → `persons(party_id)`
 
-#### `enrollment_evidence`　一筆加保版本所採用的一份來源文件
+<a id="tbl-enrollment_evidence"></a>
+
+#### `enrollment_evidence`　加退保憑據
+
+一筆加保版本所採用的一份來源文件
 
 僅新增，保留原紀錄。PK `(enrollment_id, evidence_id)`
 
@@ -3057,7 +3354,11 @@ erDiagram
 - `(enrollment_id)` → `group_enrollments(enrollment_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
 
-#### `group_exclusions`　團險未具資格的查證結果
+<a id="tbl-group_exclusions"></a>
+
+#### `group_exclusions`　團險資格排除
+
+團險未具資格的查證結果
 
 僅新增，保留原紀錄。PK `(run_id)`
 
@@ -3068,7 +3369,11 @@ erDiagram
 
 - `(run_id)` → `claim_calculations(run_id)`
 
-#### `plan_benefits`　團險方案內實際開放的給付
+<a id="tbl-plan_benefits"></a>
+
+#### `plan_benefits`　團險方案給付
+
+團險方案內實際開放的給付
 
 僅新增，保留原紀錄。PK `(plan_ref, coverage_id, benefit_ref)`
 
@@ -3084,7 +3389,11 @@ erDiagram
 
 ### 6　給付規則與判準
 
-#### `calculation_rule_versions`　一項給付規則的不可變版本
+<a id="tbl-calculation_rule_versions"></a>
+
+#### `calculation_rule_versions`　理算規則版本
+
+一項給付規則的不可變版本
 
 僅新增，保留原紀錄。PK `(rule_version_id)`　UK `(rule_code, version_code)`
 
@@ -3098,7 +3407,11 @@ erDiagram
 | `recorded_at` | `timestamptz` | 是 | 登錄時點 | 重演時排除事後發布的版本 |
 | `artifact_ref` | `text` | 是 | 規則原件參照 | 回查不可變公式、取整及限額條件 |
 
-#### `benefit_rules`　保險給付規則，一個給付項目可用的一版規則包
+<a id="tbl-benefit_rules"></a>
+
+#### `benefit_rules`　保險給付規則
+
+保險給付規則，一個給付項目可用的一版規則包
 
 僅新增，保留原紀錄。PK `(coverage_id, benefit_ref, rule_version_id)`
 
@@ -3111,7 +3424,11 @@ erDiagram
 - `(rule_version_id)` → `calculation_rule_versions(rule_version_id)`
 - `(coverage_id, benefit_ref)` → `coverage_benefits(coverage_id, benefit_ref)`
 
-#### `rule_modifiers`　一個規則包實際包含的一項修改
+<a id="tbl-rule_modifiers"></a>
+
+#### `rule_modifiers`　規則包修改條款
+
+一個規則包實際包含的一項修改
 
 僅新增，保留原紀錄。PK `(rule_version_id, modifier_id)`
 
@@ -3123,7 +3440,11 @@ erDiagram
 - `(rule_version_id)` → `calculation_rule_versions(rule_version_id)`
 - `(modifier_id)` → `policy_coverages(coverage_id)`
 
-#### `benefit_criteria`　給付要件，一項給付必須審查的一個條款判準
+<a id="tbl-benefit_criteria"></a>
+
+#### `benefit_criteria`　給付要件
+
+給付要件，一項給付必須審查的一個條款判準
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -3131,12 +3452,18 @@ erDiagram
 | `benefit_ref` | text | 是 | 保障內給付項次 |
 | `criterion_ref` | text | 是 | 不可變的條款判準版本 |
 
-#### `criterion_outcomes`　此判準允許的一個結果
+<a id="tbl-criterion_outcomes"></a>
+
+#### `criterion_outcomes`　判準允許結果
+
+此判準允許的一個結果
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
 | `criterion_ref` | text | 是 | 不可變的條款判準版本 |
 | `result_code` | text | 是 | 分類或符合性代碼 |
+
+<a id="tbl-benefit_coordination_rules"></a>
 
 #### `benefit_coordination_rules`　給付項目協調規則
 
@@ -3148,6 +3475,8 @@ erDiagram
 | `benefit_ref` | text | 是 | 目標給付項次 |
 | `rule_version_id` | uuid | 是 | 對應條款的理算規則版本 |
 | `mode_code` | text | 是 | 指定差額、擇高、互斥或給付終止 |
+
+<a id="tbl-benefit_dependencies"></a>
 
 #### `benefit_dependencies`　給付項目間的扣抵與互斥
 
@@ -3161,7 +3490,11 @@ erDiagram
 | `source_coverage_id` | uuid | 是 | 須查核的來源承保項目 |
 | `source_benefit_ref` | text | 是 | 須查核的來源給付項次 |
 
-#### `benefit_deadline_rules`　給付項目可採的時限及利息規則
+<a id="tbl-benefit_deadline_rules"></a>
+
+#### `benefit_deadline_rules`　給付期限規則
+
+給付項目可採的時限及利息規則
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -3169,7 +3502,11 @@ erDiagram
 | `benefit_ref` | text | 是 | 保障內給付項次 |
 | `rule_ref` | text | 是 | 含法域、適用日曆、利率表與捨入方式的不可變版本 |
 
-#### `required_reviews`　規則包要求的一個審查關卡
+<a id="tbl-required_reviews"></a>
+
+#### `required_reviews`　必要覆核
+
+規則包要求的一個審查關卡
 
 僅新增，保留原紀錄。PK `(rule_version_id, stage_code)`
 
@@ -3180,7 +3517,11 @@ erDiagram
 
 - `(rule_version_id)` → `calculation_rule_versions(rule_version_id)`
 
-#### `expense_caps`　限同幣別純實支的項目
+<a id="tbl-expense_caps"></a>
+
+#### `expense_caps`　純實支給付項目
+
+限同幣別純實支的項目
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -3191,7 +3532,11 @@ erDiagram
 
 ### 7　限額設定
 
-#### `limit_programs`　一種契約額度規則
+<a id="tbl-limit_programs"></a>
+
+#### `limit_programs`　限額制度
+
+一種契約額度規則
 
 僅新增，保留原紀錄。PK `(program_ref)`
 
@@ -3203,7 +3548,11 @@ erDiagram
 | `currency_code` | `text` | 否 | 幣別 | 金額額度限定相同理賠幣 |
 | `mode_code` | `text` | 是 | 核對方式 | NET |
 
-#### `limit_scopes`　一個實際共享額度的對象集合
+<a id="tbl-limit_scopes"></a>
+
+#### `limit_scopes`　限額歸屬範圍
+
+一個實際共享額度的對象集合
 
 僅新增，保留原紀錄。PK `(scope_ref)`
 
@@ -3219,7 +3568,11 @@ erDiagram
 - `(incident_id)` → `incidents(incident_id)`
 - `(subject_id)` → `persons(party_id)`
 
-#### `limit_accounts`　同一制度、共享對象與期間的實際額度
+<a id="tbl-limit_accounts"></a>
+
+#### `limit_accounts`　限額帳戶
+
+同一制度、共享對象與期間的實際額度
 
 僅新增，保留原紀錄。PK `(account_ref)`　UK `(program_ref, scope_ref, valid_from)`
 
@@ -3235,7 +3588,11 @@ erDiagram
 - `(program_ref)` → `limit_programs(program_ref)`
 - `(scope_ref)` → `limit_scopes(scope_ref)`
 
-#### `coverage_limits`　契約給付適用的額度制度
+<a id="tbl-coverage_limits"></a>
+
+#### `coverage_limits`　給付適用限額
+
+契約給付適用的額度制度
 
 僅新增，保留原紀錄。PK `(coverage_id, benefit_ref, program_ref)`
 
@@ -3252,7 +3609,11 @@ erDiagram
 
 ### 8　受理與分案
 
-#### `claim_submissions`　理賠申請，一次收件可包含多項請求
+<a id="tbl-claim_submissions"></a>
+
+#### `claim_submissions`　理賠申請
+
+理賠申請，一次收件可包含多項請求
 
 可更新，須比對更新鎖版次。PK `(submission_id)`
 
@@ -3262,7 +3623,11 @@ erDiagram
 | `received_at` | `timestamptz` | 是 | 收件時間 | 確定處理期限起點 |
 | `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一份收到的申請，避免以舊資料覆蓋新值 |
 
-#### `submission_items`　理賠請求項目，記錄申請人主張的單項請求
+<a id="tbl-submission_items"></a>
+
+#### `submission_items`　理賠請求項目
+
+理賠請求項目，記錄申請人主張的單項請求
 
 可更新，須比對更新鎖版次。PK `(item_id)`
 
@@ -3275,7 +3640,11 @@ erDiagram
 
 - `(submission_id)` → `claim_submissions(submission_id)`
 
-#### `item_parties`　某項申請的一名關係人及其角色
+<a id="tbl-item_parties"></a>
+
+#### `item_parties`　請求項目關係人
+
+某項申請的一名關係人及其角色
 
 配對增刪，父列更新鎖取自 `submission_items`。PK `(item_id, party_id, role_code)`
 
@@ -3288,7 +3657,11 @@ erDiagram
 - `(item_id)` → `submission_items(item_id)`
 - `(party_id)` → `parties(party_id)`
 
-#### `item_evidence`　一筆理賠請求項目引用的一份憑據
+<a id="tbl-item_evidence"></a>
+
+#### `item_evidence`　請求項目憑據
+
+一筆理賠請求項目引用的一份憑據
 
 配對增刪，父列更新鎖取自 `submission_items`。PK `(item_id, evidence_id)`
 
@@ -3300,7 +3673,11 @@ erDiagram
 - `(item_id)` → `submission_items(item_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
 
-#### `policy_claims`　理賠案件，按保險契約版本受理
+<a id="tbl-policy_claims"></a>
+
+#### `policy_claims`　理賠案件
+
+理賠案件，按保險契約版本受理
 
 可更新，須比對更新鎖版次。PK `(claim_id)`
 
@@ -3313,7 +3690,11 @@ erDiagram
 
 - `(policy_version_ref)` → `policy_versions(policy_version_ref)`
 
-#### `claim_item_assignments`　一案對一次理賠請求項目的分派
+<a id="tbl-claim_item_assignments"></a>
+
+#### `claim_item_assignments`　請求項目分案
+
+一案對一次理賠請求項目的分派
 
 僅新增，保留原紀錄。PK `(claim_id, item_id)`
 
@@ -3326,7 +3707,11 @@ erDiagram
 - `(claim_id)` → `policy_claims(claim_id)`
 - `(item_id)` → `submission_items(item_id)`
 
-#### `claim_links`　兩個案件間的業務關係
+<a id="tbl-claim_links"></a>
+
+#### `claim_links`　案件關聯
+
+兩個案件間的業務關係
 
 僅新增，保留原紀錄。PK `(claim_id, related_id)`
 
@@ -3339,7 +3724,11 @@ erDiagram
 - `(claim_id)` → `policy_claims(claim_id)`
 - `(related_id)` → `policy_claims(claim_id)`
 
-#### `claim_identities`　一案採用的一次身分查證裁定
+<a id="tbl-claim_identities"></a>
+
+#### `claim_identities`　案件採用身分查證
+
+一案採用的一次身分查證裁定
 
 僅新增，保留原紀錄。PK `(claim_id, identity_entry_id, reviewed_at)`
 
@@ -3352,7 +3741,11 @@ erDiagram
 - `(claim_id)` → `policy_claims(claim_id)`
 - `(identity_entry_id, reviewed_at)` → `identity_reviews(identity_entry_id, reviewed_at)`
 
-#### `claim_targets`　一案納入保障比對的一個對象
+<a id="tbl-claim_targets"></a>
+
+#### `claim_targets`　案件比對對象
+
+一案納入保障比對的一個對象
 
 僅新增，保留原紀錄。PK `(claim_id, party_id)`
 
@@ -3364,7 +3757,11 @@ erDiagram
 - `(claim_id)` → `policy_claims(claim_id)`
 - `(party_id)` → `persons(party_id)`
 
-#### `claim_events`　案件的一次狀態轉移
+<a id="tbl-claim_events"></a>
+
+#### `claim_events`　案件狀態異動
+
+案件的一次狀態轉移
 
 僅新增，保留原紀錄。PK `(claim_id, event_no)`
 
@@ -3383,7 +3780,11 @@ erDiagram
 
 ### 9　事故與成因
 
-#### `incidents`　申報事故，一位被保險人的一次事件
+<a id="tbl-incidents"></a>
+
+#### `incidents`　申報事故
+
+申報事故，一位被保險人的一次事件
 
 可更新，須比對更新鎖版次。PK `(incident_id)`
 
@@ -3396,7 +3797,11 @@ erDiagram
 
 - `(party_id)` → `persons(party_id)`
 
-#### `incident_categories`　一次事故具有的一項性質
+<a id="tbl-incident_categories"></a>
+
+#### `incident_categories`　事故類別
+
+一次事故具有的一項性質
 
 配對增刪，父列更新鎖取自 `incidents`。PK `(incident_id, category_code)`
 
@@ -3407,7 +3812,11 @@ erDiagram
 
 - `(incident_id)` → `incidents(incident_id)`
 
-#### `incident_causes`　一次事故的一項成因
+<a id="tbl-incident_causes"></a>
+
+#### `incident_causes`　事故原因
+
+一次事故的一項成因
 
 配對增刪，父列更新鎖取自 `incidents`。PK `(incident_id, cause_code)`
 
@@ -3418,7 +3827,11 @@ erDiagram
 
 - `(incident_id)` → `incidents(incident_id)`
 
-#### `item_incidents`　理賠請求項目涵蓋的一次事故
+<a id="tbl-item_incidents"></a>
+
+#### `item_incidents`　請求項目與事故
+
+理賠請求項目涵蓋的一次事故
 
 配對增刪，父列更新鎖取自 `submission_items`。PK `(item_id, incident_id)`
 
@@ -3430,7 +3843,11 @@ erDiagram
 - `(item_id)` → `submission_items(item_id)`
 - `(incident_id)` → `incidents(incident_id)`
 
-#### `incident_links`　一個先行事件與後續事件的事實關係
+<a id="tbl-incident_links"></a>
+
+#### `incident_links`　事故關聯
+
+一個先行事件與後續事件的事實關係
 
 配對增刪，父列更新鎖取自 `incidents`。PK `(prior_id, subsequent_id)`
 
@@ -3442,7 +3859,11 @@ erDiagram
 - `(prior_id)` → `incidents(incident_id)`
 - `(subsequent_id)` → `incidents(incident_id)`
 
-#### `incident_revisions`　一次事件發生日及原因的一次認定或更正
+<a id="tbl-incident_revisions"></a>
+
+#### `incident_revisions`　事故版本
+
+一次事件發生日及原因的一次認定或更正
 
 僅新增，保留原紀錄。PK `(revision_id)`　UK `(incident_id, recorded_at)`
 
@@ -3455,7 +3876,11 @@ erDiagram
 
 - `(incident_id)` → `incidents(incident_id)`
 
-#### `revision_causes`　事故版本採認的一個原因
+<a id="tbl-revision_causes"></a>
+
+#### `revision_causes`　事故版本原因
+
+事故版本採認的一個原因
 
 僅新增，保留原紀錄。PK `(revision_id, cause_code)`
 
@@ -3466,7 +3891,11 @@ erDiagram
 
 - `(revision_id)` → `incident_revisions(revision_id)`
 
-#### `revision_evidence`　事故版本採用的一份憑據
+<a id="tbl-revision_evidence"></a>
+
+#### `revision_evidence`　事故版本憑據
+
+事故版本採用的一份憑據
 
 僅新增，保留原紀錄。PK `(revision_id, evidence_id)`
 
@@ -3482,7 +3911,11 @@ erDiagram
 
 ### 10　審理單元與派案
 
-#### `benefit_occurrences`　給付審理事由，依條款須獨立審查的一次發生
+<a id="tbl-benefit_occurrences"></a>
+
+#### `benefit_occurrences`　給付審理事由
+
+給付審理事由，依條款須獨立審查的一次發生
 
 僅新增，保留原紀錄。PK `(claim_id, coverage_id, benefit_ref, party_id, occurrence_ref)`
 
@@ -3499,7 +3932,11 @@ erDiagram
 - `(basis_id)` → `evidence_records(evidence_id)`
 - `(coverage_id, benefit_ref, party_id)` → `benefit_subjects(coverage_id, benefit_ref, party_id)`
 
-#### `claim_review_units`　理賠審理單元，可獨立核賠的申報事由與給付項目組合
+<a id="tbl-claim_review_units"></a>
+
+#### `claim_review_units`　理賠審理單元
+
+理賠審理單元，可獨立核賠的申報事由與給付項目組合
 
 可更新，須比對更新鎖版次。PK `(review_unit_id)`　UK `(claim_id, coverage_id, benefit_ref, party_id, occurrence_ref)`
 
@@ -3516,7 +3953,11 @@ erDiagram
 - `(claim_id)` → `policy_claims(claim_id)`
 - `(claim_id, coverage_id, benefit_ref, party_id, occurrence_ref)` → `benefit_occurrences(claim_id, coverage_id, benefit_ref, party_id, occurrence_ref)`
 
-#### `item_review_units`　理賠請求項目與實際建立的審理單元的一個配對
+<a id="tbl-item_review_units"></a>
+
+#### `item_review_units`　請求與審理單元
+
+理賠請求項目與實際建立的審理單元的一個配對
 
 配對增刪，父列更新鎖取自 `submission_items`。PK `(item_id, review_unit_id)`
 
@@ -3528,7 +3969,11 @@ erDiagram
 - `(item_id)` → `submission_items(item_id)`
 - `(review_unit_id)` → `claim_review_units(review_unit_id)`
 
-#### `review_unit_claimants`　理賠請求人，主張該審理單元請求權的當事人
+<a id="tbl-review_unit_claimants"></a>
+
+#### `review_unit_claimants`　理賠請求人
+
+理賠請求人，主張該審理單元請求權的當事人
 
 配對增刪，父列更新鎖取自 `claim_review_units`。PK `(review_unit_id)`
 
@@ -3540,7 +3985,11 @@ erDiagram
 - `(review_unit_id)` → `claim_review_units(review_unit_id)`
 - `(party_id)` → `parties(party_id)`
 
-#### `review_unit_incidents`　一項審理單元實際審查的一次事件
+<a id="tbl-review_unit_incidents"></a>
+
+#### `review_unit_incidents`　審理單元與事故
+
+一項審理單元實際審查的一次事件
 
 配對增刪，父列更新鎖取自 `claim_review_units`。PK `(review_unit_id, incident_id)`
 
@@ -3552,7 +4001,11 @@ erDiagram
 - `(review_unit_id)` → `claim_review_units(review_unit_id)`
 - `(incident_id)` → `incidents(incident_id)`
 
-#### `benefit_due_events`　一個審理單元依約到期的給付基準
+<a id="tbl-benefit_due_events"></a>
+
+#### `benefit_due_events`　到期給付基準
+
+一個審理單元依約到期的給付基準
 
 可更新，須比對更新鎖版次。PK `(review_unit_id)`
 
@@ -3564,7 +4017,11 @@ erDiagram
 
 - `(review_unit_id)` → `claim_review_units(review_unit_id)`
 
-#### `claim_unit_assignments`　一案某項職責自指定時刻起的承辦單位記載
+<a id="tbl-claim_unit_assignments"></a>
+
+#### `claim_unit_assignments`　案件承辦單位
+
+一案某項職責自指定時刻起的承辦單位記載
 
 僅新增，保留原紀錄。PK `(claim_id, duty_code, effective_at, recorded_at)`
 
@@ -3579,7 +4036,11 @@ erDiagram
 - `(claim_id)` → `policy_claims(claim_id)`
 - `(unit_id)` → `organization_units(unit_id)`
 
-#### `review_unit_events`　審理單元的一次狀態轉移
+<a id="tbl-review_unit_events"></a>
+
+#### `review_unit_events`　審理單元狀態異動
+
+審理單元的一次狀態轉移
 
 僅新增，保留原紀錄。PK `(review_unit_id, event_no)`
 
@@ -3595,7 +4056,11 @@ erDiagram
 
 - `(review_unit_id)` → `claim_review_units(review_unit_id)`
 
-#### `review_unit_scopes`　一個審理單元在某額度制度下的歸屬
+<a id="tbl-review_unit_scopes"></a>
+
+#### `review_unit_scopes`　審理單元限額歸屬
+
+一個審理單元在某額度制度下的歸屬
 
 僅新增，保留原紀錄。PK `(review_unit_id, program_ref)`
 
@@ -3615,7 +4080,11 @@ erDiagram
 
 ### 11　承保效力與資格
 
-#### `coverage_assessments`　理賠請求項目在一案中的一次篩選結果
+<a id="tbl-coverage_assessments"></a>
+
+#### `coverage_assessments`　承保比對結果
+
+理賠請求項目在一案中的一次篩選結果
 
 僅新增，保留原紀錄。PK `(claim_id, item_id, assessed_at)`
 
@@ -3635,7 +4104,11 @@ erDiagram
 
 ### 12　補件與給付期限
 
-#### `document_requirements`　理賠應備文件，審理單元的一項文件要求
+<a id="tbl-document_requirements"></a>
+
+#### `document_requirements`　理賠應備文件
+
+理賠應備文件，審理單元的一項文件要求
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -3644,7 +4117,11 @@ erDiagram
 | `requirement_ref` | text | 是 | 在審理單元內識別需求與補件輪次 |
 | `requested_at` | timestamptz | 是 | 確定本次補件何時提出 |
 
-#### `requirement_assessments`　單項文件需求的一次判斷
+<a id="tbl-requirement_assessments"></a>
+
+#### `requirement_assessments`　文件需求審查
+
+單項文件需求的一次判斷
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -3654,14 +4131,22 @@ erDiagram
 | `result_code` | text | 是 | 欠缺、滿足、替代或免附 |
 | `reviewer_ref` | text | 是 | 誰處理這次審查 |
 
-#### `requirement_evidence`　滿足、替代或免附的憑據
+<a id="tbl-requirement_evidence"></a>
+
+#### `requirement_evidence`　文件審查憑據
+
+滿足、替代或免附的憑據
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
 | `finding_id` | uuid | 是 | 串接該次文件判斷的依據 |
 | `evidence_id` | uuid | 是 | 連回不可變原件或判斷紀錄 |
 
-#### `completeness_assessments`　理賠文件齊備認定，一個審理單元的一次判斷
+<a id="tbl-completeness_assessments"></a>
+
+#### `completeness_assessments`　文件齊備認定
+
+理賠文件齊備認定，一個審理單元的一次判斷
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -3671,7 +4156,11 @@ erDiagram
 | `complete_on` | date, | 否 | 視為齊備之日，空值表示尚未齊備 |
 | `assessor_ref` | text | 是 | 認定人或規則服務 |
 
-#### `claim_deadlines`　理賠期限，按文件齊備認定版本區分審查或給付期限
+<a id="tbl-claim_deadlines"></a>
+
+#### `claim_deadlines`　理賠期限
+
+理賠期限，按文件齊備認定版本區分審查或給付期限
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -3684,7 +4173,11 @@ erDiagram
 | `assessed_at` | timestamptz | 是 | 按時間取得當時有效認定 |
 | `assessor_ref` | text | 是 | 認定人或規則服務 |
 
-#### `deadline_evidence`　期限認定採信的一份文件或時點證明
+<a id="tbl-deadline_evidence"></a>
+
+#### `deadline_evidence`　期限認定憑據
+
+期限認定採信的一份文件或時點證明
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -3695,7 +4188,11 @@ erDiagram
 
 ### 13　準備金
 
-#### `reserve_categories`　一種準備金用途
+<a id="tbl-reserve_categories"></a>
+
+#### `reserve_categories`　準備金類別
+
+一種準備金用途
 
 僅新增，保留原紀錄。PK `(category_code)`
 
@@ -3704,7 +4201,11 @@ erDiagram
 | `category_code` PK | `text` | 是 | 準備金分類 | 區分修復、醫療、查勘及訴訟等 |
 | `cost_type` | `text` | 是 | 成本性質 | 分列賠款與處理費 |
 
-#### `claim_reserve_lines`　個案賠款準備金明細，一個審理單元的一種估列類別
+<a id="tbl-claim_reserve_lines"></a>
+
+#### `claim_reserve_lines`　個案賠款準備金明細
+
+個案賠款準備金明細，一個審理單元的一種估列類別
 
 僅新增，保留原紀錄。PK `(reserve_line_id)`　UK `(review_unit_id, category_code)`
 
@@ -3717,7 +4218,11 @@ erDiagram
 - `(review_unit_id)` → `claim_review_units(review_unit_id)`
 - `(category_code)` → `reserve_categories(category_code)`
 
-#### `reserve_movements`　個案賠款準備金異動，記錄單次提存或釋放
+<a id="tbl-reserve_movements"></a>
+
+#### `reserve_movements`　準備金異動
+
+個案賠款準備金異動，記錄單次提存或釋放
 
 僅新增，保留原紀錄。PK `(posting_ref)`
 
@@ -3730,7 +4235,11 @@ erDiagram
 
 - `(reserve_line_id)` → `claim_reserve_lines(reserve_line_id)`
 
-#### `reserve_reversals`　原準備金異動與對沖過帳的一對一關聯
+<a id="tbl-reserve_reversals"></a>
+
+#### `reserve_reversals`　準備金沖正
+
+原準備金異動與對沖過帳的一對一關聯
 
 僅新增，保留原紀錄。PK `(original_ref)`　UK `(reversing_ref)`
 
@@ -3746,7 +4255,11 @@ erDiagram
 
 ### 14　專項查證
 
-#### `benefit_checks`　一人於一個基準日按一項判準所作的一次查證
+<a id="tbl-benefit_checks"></a>
+
+#### `benefit_checks`　專項給付查證
+
+一人於一個基準日按一項判準所作的一次查證
 
 僅新增，保留原紀錄。PK `(check_id)`
 
@@ -3761,7 +4274,11 @@ erDiagram
 
 - `(party_id)` → `persons(party_id)`
 
-#### `check_incidents`　查證所依據的一次人身事件
+<a id="tbl-check_incidents"></a>
+
+#### `check_incidents`　查證涉及事故
+
+查證所依據的一次人身事件
 
 僅新增，保留原紀錄。PK `(check_id, incident_id)`
 
@@ -3773,7 +4290,11 @@ erDiagram
 - `(check_id)` → `benefit_checks(check_id)`
 - `(incident_id)` → `incidents(incident_id)`
 
-#### `check_evidence`　一次查證實際使用的一份原件
+<a id="tbl-check_evidence"></a>
+
+#### `check_evidence`　專項查證憑據
+
+一次查證實際使用的一份原件
 
 僅新增，保留原紀錄。PK `(check_id, evidence_id)`
 
@@ -3789,7 +4310,11 @@ erDiagram
 
 ### 15　診療及臨床事實
 
-#### `medical_encounters`　一次實際就醫
+<a id="tbl-medical_encounters"></a>
+
+#### `medical_encounters`　就醫紀錄
+
+一次實際就醫
 
 可更新，須比對更新鎖版次。PK `(encounter_id)`
 
@@ -3805,7 +4330,11 @@ erDiagram
 
 - `(incident_id)` → `incidents(incident_id)`
 
-#### `ward_segments`　一次住院內有精確時間證據的一段病房使用
+<a id="tbl-ward_segments"></a>
+
+#### `ward_segments`　病房區段
+
+一次住院內有精確時間證據的一段病房使用
 
 可更新，須比對更新鎖版次。PK `(encounter_id, started_at)`
 
@@ -3819,7 +4348,11 @@ erDiagram
 
 - `(encounter_id)` → `medical_encounters(encounter_id)`
 
-#### `item_stays`　申請明確指定的一次住院
+<a id="tbl-item_stays"></a>
+
+#### `item_stays`　請求項目與住院
+
+申請明確指定的一次住院
 
 配對增刪，父列更新鎖取自 `submission_items`。PK `(item_id, encounter_id)`
 
@@ -3831,7 +4364,11 @@ erDiagram
 - `(item_id)` → `submission_items(item_id)`
 - `(encounter_id)` → `medical_encounters(encounter_id)`
 
-#### `diagnoses`　一名事故關係人的一項確診
+<a id="tbl-diagnoses"></a>
+
+#### `diagnoses`　診斷
+
+一名事故關係人的一項確診
 
 僅新增，保留原紀錄。PK `(incident_id, diagnosis_code, confirmed_on)`
 
@@ -3843,7 +4380,11 @@ erDiagram
 
 - `(incident_id)` → `incidents(incident_id)`
 
-#### `diagnosis_evidence`　一筆確診紀錄引用的一份憑據
+<a id="tbl-diagnosis_evidence"></a>
+
+#### `diagnosis_evidence`　診斷憑據
+
+一筆確診紀錄引用的一份憑據
 
 僅新增，保留原紀錄。PK `(incident_id, diagnosis_code, confirmed_on, evidence_id)`
 
@@ -3857,7 +4398,11 @@ erDiagram
 - `(evidence_id)` → `evidence_records(evidence_id)`
 - `(incident_id, diagnosis_code, confirmed_on)` → `diagnoses(incident_id, diagnosis_code, confirmed_on)`
 
-#### `diagnosis_versions`　同一來源診斷的聲明、更正或撤銷版本
+<a id="tbl-diagnosis_versions"></a>
+
+#### `diagnosis_versions`　診斷版本
+
+同一來源診斷的聲明、更正或撤銷版本
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -3869,14 +4414,22 @@ erDiagram
 | `recorded_at` | timestamptz | 是 | 限制可採用的知悉時點 |
 | `state_code` | text | 是 | 區分有效聲明與撤回 |
 
-#### `diagnosis_sources`　支持某版診斷的一份原件
+<a id="tbl-diagnosis_sources"></a>
+
+#### `diagnosis_sources`　診斷版本來源
+
+支持某版診斷的一份原件
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
 | `fact_version_id` | uuid | 是 | 固定當時採信的診斷版本 |
 | `evidence_id` | uuid | 是 | 連回不可變原件或判斷紀錄 |
 
-#### `procedures`　一次實際處置或手術
+<a id="tbl-procedures"></a>
+
+#### `procedures`　手術及處置
+
+一次實際處置或手術
 
 可更新，須比對更新鎖版次。PK `(procedure_id)`
 
@@ -3890,7 +4443,11 @@ erDiagram
 
 - `(incident_id)` → `incidents(incident_id)`
 
-#### `assessments`　一次臨床評估
+<a id="tbl-assessments"></a>
+
+#### `assessments`　臨床評估
+
+一次臨床評估
 
 可更新，須比對更新鎖版次。PK `(assessment_id)`
 
@@ -3903,7 +4460,11 @@ erDiagram
 
 - `(incident_id)` → `incidents(incident_id)`
 
-#### `assessment_metrics`　某版量表的一項指標
+<a id="tbl-assessment_metrics"></a>
+
+#### `assessment_metrics`　量表指標
+
+某版量表的一項指標
 
 僅新增，保留原紀錄。PK `(instrument_code, version_code, metric_code)`
 
@@ -3913,7 +4474,11 @@ erDiagram
 | `version_code` PK | `text` | 是 | 版次 | 避免不同計分規則混用 |
 | `metric_code` PK | `text` | 是 | 指標碼 | 區分各分項與報告總分 |
 
-#### `assessment_results`　一次評估的一項量測結果
+<a id="tbl-assessment_results"></a>
+
+#### `assessment_results`　量測結果
+
+一次評估的一項量測結果
 
 可更新，須比對更新鎖版次。PK `(assessment_id, instrument_code, version_code, metric_code)`
 
@@ -3933,7 +4498,11 @@ erDiagram
 
 ### 16　收據與費用歸屬
 
-#### `medical_receipts`　一張醫療費用憑證
+<a id="tbl-medical_receipts"></a>
+
+#### `medical_receipts`　醫療收據
+
+一張醫療費用憑證
 
 可更新，須比對更新鎖版次。PK `(receipt_ref)`
 
@@ -3946,7 +4515,11 @@ erDiagram
 
 - `(incident_id)` → `incidents(incident_id)`
 
-#### `receipt_lines`　一張收據的一行費用
+<a id="tbl-receipt_lines"></a>
+
+#### `receipt_lines`　收據明細
+
+一張收據的一行費用
 
 可更新，須比對更新鎖版次。PK `(receipt_ref, line_no)`
 
@@ -3961,7 +4534,11 @@ erDiagram
 
 - `(receipt_ref)` → `medical_receipts(receipt_ref)`
 
-#### `receipt_line_encounters`　一行原件費用對應一次就醫
+<a id="tbl-receipt_line_encounters"></a>
+
+#### `receipt_line_encounters`　收據明細與就醫
+
+一行原件費用對應一次就醫
 
 配對增刪，父列更新鎖取自 `receipt_lines`。PK `(receipt_ref, line_no, encounter_id)`
 
@@ -3974,7 +4551,11 @@ erDiagram
 - `(encounter_id)` → `medical_encounters(encounter_id)`
 - `(receipt_ref, line_no)` → `receipt_lines(receipt_ref, line_no)`
 
-#### `item_receipt_lines`　一項申請採用的一行醫療費用
+<a id="tbl-item_receipt_lines"></a>
+
+#### `item_receipt_lines`　請求項目與收據明細
+
+一項申請採用的一行醫療費用
 
 配對增刪，父列更新鎖取自 `submission_items`。PK `(item_id, receipt_ref, line_no)`
 
@@ -3987,7 +4568,11 @@ erDiagram
 - `(item_id)` → `submission_items(item_id)`
 - `(receipt_ref, line_no)` → `receipt_lines(receipt_ref, line_no)`
 
-#### `expense_splits`　一筆原件費用歸屬某次就醫的分項
+<a id="tbl-expense_splits"></a>
+
+#### `expense_splits`　費用分攤
+
+一筆原件費用歸屬某次就醫的分項
 
 僅新增，保留原紀錄。PK `(receipt_ref, line_no, encounter_id)`
 
@@ -4004,6 +4589,8 @@ erDiagram
 
 ### 18　給付要件認定
 
+<a id="tbl-assessment_cases"></a>
+
 #### `assessment_cases`　給付要件認定標的
 
 僅新增。PK `(assessment_case_id)`
@@ -4014,6 +4601,8 @@ erDiagram
 | `review_unit_id` | uuid | 是 | 限定同一給付及事由 |
 | `criterion_ref` | text | 是 | 固定適用判準版本 |
 | `assessment_ref` | text | 是 | 區別同判準下不同病灶、部位或評估對象 |
+
+<a id="tbl-benefit_eligibility_assessments"></a>
 
 #### `benefit_eligibility_assessments`　保險給付要件認定
 
@@ -4028,6 +4617,8 @@ erDiagram
 | `assessed_at` | timestamptz | 是 | 記錄何時作成判斷，控制理算可知範圍 |
 | `assessor_ref` | text | 是 | 追溯審查者或規則引擎 |
 
+<a id="tbl-assessment_relations"></a>
+
 #### `assessment_relations`　認定前後關係
 
 僅新增。PK `(previous_id,replacement_id)`
@@ -4039,28 +4630,44 @@ erDiagram
 | `relation_type` | text | 是 | 區分演變、更正、維持、撤銷、重評及比較 |
 | `reason` | text | 是 | 說明判斷變更或比較理由 |
 
-#### `assessment_evidence`　認定引用的一份來源
+<a id="tbl-assessment_evidence"></a>
+
+#### `assessment_evidence`　給付要件認定憑據
+
+認定引用的一份來源
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
 | `determination_id` | uuid | 是 | 引用認定版本 |
 | `evidence_id` | uuid | 是 | 憑據版本，保留原件來源 |
 
-#### `assessment_diagnoses`　給付要件認定採信的一個診斷版本
+<a id="tbl-assessment_diagnoses"></a>
+
+#### `assessment_diagnoses`　採信診斷
+
+給付要件認定採信的一個診斷版本
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
 | `determination_id` | uuid | 是 | 引用條款認定 |
 | `fact_version_id` | uuid | 是 | 固定當時採信的診斷版本 |
 
-#### `assessment_procedures`　認定採用的一次手術
+<a id="tbl-assessment_procedures"></a>
+
+#### `assessment_procedures`　採信手術
+
+認定採用的一次手術
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
 | `determination_id` | uuid | 是 | 引用認定版本 |
 | `procedure_id` | uuid | 是 | 區分同次事故多次手術 |
 
-#### `assessment_observations`　給付要件認定引用的一筆量測
+<a id="tbl-assessment_observations"></a>
+
+#### `assessment_observations`　採信量測
+
+給付要件認定引用的一筆量測
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -4074,7 +4681,11 @@ erDiagram
 
 ### 19　理算基準與採信
 
-#### `claim_calculations`　理賠理算，一個審理單元的一次試算或正式理算
+<a id="tbl-claim_calculations"></a>
+
+#### `claim_calculations`　理賠理算
+
+理賠理算，一個審理單元的一次試算或正式理算
 
 僅新增，保留原紀錄。PK `(run_id)`
 
@@ -4093,7 +4704,11 @@ erDiagram
 - `(rule_version_id)` → `calculation_rule_versions(rule_version_id)`
 - `(snapshot_id)` → `evidence_records(evidence_id)`
 
-#### `run_basis_dates`　本次理算採用的一個具名判斷日
+<a id="tbl-run_basis_dates"></a>
+
+#### `run_basis_dates`　理算基準日
+
+本次理算採用的一個具名判斷日
 
 僅新增，保留原紀錄。PK `(run_id, purpose, basis_on)`
 
@@ -4107,7 +4722,11 @@ erDiagram
 - `(run_id)` → `claim_calculations(run_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
 
-#### `run_terms`　理算對一個修改條款的判斷
+<a id="tbl-run_terms"></a>
+
+#### `run_terms`　修改條款判斷
+
+理算對一個修改條款的判斷
 
 僅新增，保留原紀錄。PK `(run_id, modifier_id)`
 
@@ -4121,7 +4740,11 @@ erDiagram
 - `(run_id)` → `claim_calculations(run_id)`
 - `(modifier_id)` → `policy_coverages(coverage_id)`
 
-#### `run_group_basis`　一次團險理算採用的成員及單位依據
+<a id="tbl-run_group_basis"></a>
+
+#### `run_group_basis`　團險理算依據
+
+一次團險理算採用的成員及單位依據
 
 僅新增，保留原紀錄。PK `(run_id)`
 
@@ -4135,7 +4758,11 @@ erDiagram
 - `(assignment_id)` → `party_assignments(assignment_id)`
 - `(enrollment_id)` → `group_enrollments(enrollment_id)`
 
-#### `run_identities`　理算採用的身分查證裁定
+<a id="tbl-run_identities"></a>
+
+#### `run_identities`　理算採用身分查證
+
+理算採用的身分查證裁定
 
 僅新增，保留原紀錄。PK `(run_id, identity_entry_id, reviewed_at)`
 
@@ -4148,7 +4775,11 @@ erDiagram
 - `(run_id)` → `claim_calculations(run_id)`
 - `(identity_entry_id, reviewed_at)` → `identity_reviews(identity_entry_id, reviewed_at)`
 
-#### `run_incidents`　一次理算引用的事件認定
+<a id="tbl-run_incidents"></a>
+
+#### `run_incidents`　理算採用事故
+
+一次理算引用的事件認定
 
 僅新增，保留原紀錄。PK `(run_id, revision_id)`
 
@@ -4160,7 +4791,11 @@ erDiagram
 - `(run_id)` → `claim_calculations(run_id)`
 - `(revision_id)` → `incident_revisions(revision_id)`
 
-#### `run_evidence`　一次理算使用的一份輸入原件
+<a id="tbl-run_evidence"></a>
+
+#### `run_evidence`　理算憑據
+
+一次理算使用的一份輸入原件
 
 僅新增，保留原紀錄。PK `(run_id, evidence_id)`
 
@@ -4171,6 +4806,8 @@ erDiagram
 
 - `(run_id)` → `claim_calculations(run_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
+
+<a id="tbl-run_assessments"></a>
 
 #### `run_assessments`　理算採信認定
 
@@ -4186,7 +4823,11 @@ erDiagram
 
 ### 20　理算與前項給付
 
-#### `calculation_inputs`　一次理算的一個具名輸入值
+<a id="tbl-calculation_inputs"></a>
+
+#### `calculation_inputs`　理算輸入
+
+一次理算的一個具名輸入值
 
 僅新增，保留原紀錄。PK `(run_id, input_code, item_no)`
 
@@ -4200,7 +4841,11 @@ erDiagram
 
 - `(run_id)` → `claim_calculations(run_id)`
 
-#### `input_evidence`　逐項理算輸入的來源
+<a id="tbl-input_evidence"></a>
+
+#### `input_evidence`　理算輸入憑據
+
+逐項理算輸入的來源
 
 僅新增，保留原紀錄。PK `(run_id, input_code, item_no, evidence_id)`
 
@@ -4214,7 +4859,11 @@ erDiagram
 - `(run_id, input_code, item_no)` → `calculation_inputs(run_id, input_code, item_no)`
 - `(run_id, evidence_id)` → `run_evidence(run_id, evidence_id)`
 
-#### `calculation_items`　理算明細，一筆有正負號的給付或扣減
+<a id="tbl-calculation_items"></a>
+
+#### `calculation_items`　理算明細
+
+理算明細，一筆有正負號的給付或扣減
 
 僅新增，保留原紀錄。PK `(run_id, line_no)`
 
@@ -4227,6 +4876,8 @@ erDiagram
 
 - `(run_id)` → `claim_calculations(run_id)`
 
+<a id="tbl-calculation_prior_awards"></a>
+
 #### `calculation_prior_awards`　理算引用的其他項目核定
 
 僅新增。PK `(run_id,source_decision_id)`
@@ -4237,7 +4888,11 @@ erDiagram
 | `source_decision_id` | uuid | 是 | 固定其他項目已封存的核定版本 |
 | `line_no` | integer | 否 | 有扣抵時追到負額理算行，純比較時留空 |
 
-#### `calculation_adjustments`　一次理算的一筆人工修正
+<a id="tbl-calculation_adjustments"></a>
+
+#### `calculation_adjustments`　理算調整
+
+一次理算的一筆人工修正
 
 僅新增，保留原紀錄。PK `(run_id, adjustment_no)`
 
@@ -4251,7 +4906,11 @@ erDiagram
 
 - `(run_id)` → `claim_calculations(run_id)`
 
-#### `run_expenses`　某次理算採用的費用
+<a id="tbl-run_expenses"></a>
+
+#### `run_expenses`　理算認列費用
+
+某次理算採用的費用
 
 僅新增，保留原紀錄。PK `(run_id, receipt_ref, line_no, encounter_id)`
 
@@ -4266,7 +4925,11 @@ erDiagram
 - `(run_id)` → `claim_calculations(run_id)`
 - `(receipt_ref, line_no, encounter_id)` → `expense_splits(receipt_ref, line_no, encounter_id)`
 
-#### `benefit_eligibility_periods`　一次理算所採用的一段持續給付資格
+<a id="tbl-benefit_eligibility_periods"></a>
+
+#### `benefit_eligibility_periods`　持續給付資格期間
+
+一次理算所採用的一段持續給付資格
 
 僅新增，保留原紀錄。PK `(run_id, valid_from)`
 
@@ -4279,7 +4942,11 @@ erDiagram
 
 - `(run_id)` → `claim_calculations(run_id)`
 
-#### `run_limits`　一次理算決定的額度應占用量
+<a id="tbl-run_limits"></a>
+
+#### `run_limits`　理算限額用量
+
+一次理算決定的額度應占用量
 
 僅新增，保留原紀錄。PK `(run_id, account_ref)`
 
@@ -4293,7 +4960,11 @@ erDiagram
 - `(run_id)` → `claim_calculations(run_id)`
 - `(account_ref)` → `limit_accounts(account_ref)`
 
-#### `limit_bases`　每項限額計畫適用的一筆來源分攤
+<a id="tbl-limit_bases"></a>
+
+#### `limit_bases`　限額分攤依據
+
+每項限額計畫適用的一筆來源分攤
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -4308,7 +4979,11 @@ erDiagram
 
 ### 21　覆核與例外
 
-#### `review_candidates`　依事實清冊獨立列出的一項候選手術
+<a id="tbl-review_candidates"></a>
+
+#### `review_candidates`　候選手術
+
+依事實清冊獨立列出的一項候選手術
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -4318,7 +4993,11 @@ erDiagram
 | `procedure_id` | uuid | 是 | 待審手術 |
 | `evidence_id` | uuid | 是 | 憑據版本，保留原件來源 |
 
-#### `candidate_results`　候選手術的一次排除或歸入紀錄
+<a id="tbl-candidate_results"></a>
+
+#### `candidate_results`　候選手術處理結果
+
+候選手術的一次排除或歸入紀錄
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -4331,7 +5010,11 @@ erDiagram
 | `reviewed_at` | timestamptz | 是 | 區分重審並還原當時處理結果 |
 | `reviewer_ref` | text | 是 | 誰處理這次審查 |
 
-#### `run_reviews`　一次理算的審查及授權歷程
+<a id="tbl-run_reviews"></a>
+
+#### `run_reviews`　理算覆核
+
+一次理算的審查及授權歷程
 
 僅新增，保留原紀錄。PK `(run_id, step_no)`
 
@@ -4347,7 +5030,11 @@ erDiagram
 
 - `(run_id)` → `claim_calculations(run_id)`
 
-#### `rule_conclusions`　每次理算的規則引擎建議
+<a id="tbl-rule_conclusions"></a>
+
+#### `rule_conclusions`　規則建議結果
+
+每次理算的規則引擎建議
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -4355,7 +5042,11 @@ erDiagram
 | `outcome` | text | 是 | 保存原始建議結果 |
 | `evidence_id` | uuid | 是 | 連回不可變原件或判斷紀錄 |
 
-#### `decision_exceptions`　一筆偏離規則建議的核准
+<a id="tbl-decision_exceptions"></a>
+
+#### `decision_exceptions`　例外核准
+
+一筆偏離規則建議的核准
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -4369,7 +5060,11 @@ erDiagram
 
 ### 22　核賠與通知
 
-#### `claim_decisions`　理賠決定，一個審理單元的一版核賠結果
+<a id="tbl-claim_decisions"></a>
+
+#### `claim_decisions`　理賠決定
+
+理賠決定，一個審理單元的一版核賠結果
 
 僅新增，保留原紀錄。PK `(decision_id)`　UK `(run_id)`
 
@@ -4387,7 +5082,11 @@ erDiagram
 - `(run_id)` → `claim_calculations(run_id)`
 - `(prior_decision_id)` → `claim_decisions(decision_id)`
 
-#### `decision_evidence`　一筆核定引用的一份憑據
+<a id="tbl-decision_evidence"></a>
+
+#### `decision_evidence`　理賠決定憑據
+
+一筆核定引用的一份憑據
 
 僅新增，保留原紀錄。PK `(decision_id, evidence_id)`
 
@@ -4401,7 +5100,11 @@ erDiagram
 - `(decision_id)` → `claim_decisions(decision_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
 
-#### `decision_causes`　一次核定對一個原因的契約判斷
+<a id="tbl-decision_causes"></a>
+
+#### `decision_causes`　核賠採用事故原因
+
+一次核定對一個原因的契約判斷
 
 僅新增，保留原紀錄。PK `(decision_id, incident_id, cause_code)`
 
@@ -4415,7 +5118,11 @@ erDiagram
 - `(decision_id)` → `claim_decisions(decision_id)`
 - `(incident_id, cause_code)` → `incident_causes(incident_id, cause_code)`
 
-#### `decision_checks`　核定採納的一項查證結果
+<a id="tbl-decision_checks"></a>
+
+#### `decision_checks`　核賠採用專項查證
+
+核定採納的一項查證結果
 
 僅新增，保留原紀錄。PK `(decision_id, check_id)`
 
@@ -4428,7 +5135,11 @@ erDiagram
 - `(decision_id)` → `claim_decisions(decision_id)`
 - `(check_id)` → `benefit_checks(check_id)`
 
-#### `decision_seals`　理賠決定封存，固定該版決定與採信資料
+<a id="tbl-decision_seals"></a>
+
+#### `decision_seals`　理賠決定封存
+
+理賠決定封存，固定該版決定與採信資料
 
 僅新增，保留原紀錄。PK `(decision_id)`
 
@@ -4439,7 +5150,11 @@ erDiagram
 
 - `(decision_id)` → `claim_decisions(decision_id)`
 
-#### `decision_notices`　理賠決定通知，保留對一名對象的通知證明
+<a id="tbl-decision_notices"></a>
+
+#### `decision_notices`　理賠決定通知
+
+理賠決定通知，保留對一名對象的通知證明
 
 僅新增，保留原紀錄。PK `(decision_id, recipient_id, evidence_id)`
 
@@ -4453,7 +5168,11 @@ erDiagram
 - `(recipient_id)` → `parties(party_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
 
-#### `limit_movements`　一次核定對某額度的淨異動
+<a id="tbl-limit_movements"></a>
+
+#### `limit_movements`　限額異動
+
+一次核定對某額度的淨異動
 
 僅新增，保留原紀錄。PK `(decision_id, account_ref)`
 
@@ -4470,7 +5189,11 @@ erDiagram
 
 ### 23　給付權利與義務
 
-#### `beneficiary_findings`　一次核定對一位候選權利人的認定
+<a id="tbl-beneficiary_findings"></a>
+
+#### `beneficiary_findings`　給付權利人認定
+
+一次核定對一位候選權利人的認定
 
 僅新增，保留原紀錄。PK `(decision_id, beneficiary_id)`
 
@@ -4485,7 +5208,11 @@ erDiagram
 - `(decision_id)` → `claim_decisions(decision_id)`
 - `(beneficiary_id)` → `parties(party_id)`
 
-#### `beneficiary_finding_evidence`　一筆權利認定引用的一份憑據
+<a id="tbl-beneficiary_finding_evidence"></a>
+
+#### `beneficiary_finding_evidence`　給付權利認定憑據
+
+一筆權利認定引用的一份憑據
 
 僅新增，保留原紀錄。PK `(decision_id, beneficiary_id, evidence_id)`
 
@@ -4498,7 +5225,11 @@ erDiagram
 - `(evidence_id)` → `evidence_records(evidence_id)`
 - `(decision_id, beneficiary_id)` → `beneficiary_findings(decision_id, beneficiary_id)`
 
-#### `benefit_obligations`　保險給付義務，同一審理單元跨版沿用的義務識別
+<a id="tbl-benefit_obligations"></a>
+
+#### `benefit_obligations`　保險給付義務
+
+保險給付義務，同一審理單元跨版沿用的義務識別
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -4506,7 +5237,11 @@ erDiagram
 | `review_unit_id` | uuid | 是 | 審理單元鍵 |
 | `obligation_ref` | text | 是 | 審理單元內穩定的業務識別，同日可有多筆 |
 
-#### `period_rights`　本版每位受益人每項義務的完整本金
+<a id="tbl-period_rights"></a>
+
+#### `period_rights`　各版給付權利
+
+本版每位受益人每項義務的完整本金
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -4515,7 +5250,11 @@ erDiagram
 | `obligation_id` | uuid | 是 | 給付義務鍵 |
 | `amount` | numeric(22,4) | 是 | 本筆理賠幣金額，用於逐筆平衡 |
 
-#### `awarded_benefits`　核定給付內容，一次理賠決定的一種履行方式
+<a id="tbl-awarded_benefits"></a>
+
+#### `awarded_benefits`　核定給付內容
+
+核定給付內容，一次理賠決定的一種履行方式
 
 僅新增，保留原紀錄。PK `(benefit_id)`　UK `(decision_id, benefit_kind)`
 
@@ -4527,7 +5266,11 @@ erDiagram
 
 - `(decision_id)` → `claim_decisions(decision_id)`
 
-#### `premium_waivers`　一次核定免繳的一段保費
+<a id="tbl-premium_waivers"></a>
+
+#### `premium_waivers`　保費豁免
+
+一次核定免繳的一段保費
 
 僅新增，保留原紀錄。PK `(benefit_id, premium_ref, starts_on)`
 
@@ -4540,7 +5283,11 @@ erDiagram
 
 - `(benefit_id)` → `awarded_benefits(benefit_id)`
 
-#### `waiver_events`　一段保費豁免的履行異動
+<a id="tbl-waiver_events"></a>
+
+#### `waiver_events`　豁免狀態異動
+
+一段保費豁免的履行異動
 
 僅新增，保留原紀錄。PK `(benefit_id, premium_ref, starts_on, effective_on)`
 
@@ -4556,7 +5303,11 @@ erDiagram
 - `(evidence_id)` → `evidence_records(evidence_id)`
 - `(benefit_id, premium_ref, starts_on)` → `premium_waivers(benefit_id, premium_ref, starts_on)`
 
-#### `fund_redemptions`　一次核定所採用的一筆投資標的贖回成交
+<a id="tbl-fund_redemptions"></a>
+
+#### `fund_redemptions`　基金贖回
+
+一次核定所採用的一筆投資標的贖回成交
 
 僅新增，保留原紀錄。PK `(trade_ref)`
 
@@ -4575,7 +5326,11 @@ erDiagram
 
 ### 24　分期與分配
 
-#### `benefit_installments`　保險給付期次，含一次金的單一期次
+<a id="tbl-benefit_installments"></a>
+
+#### `benefit_installments`　保險給付期次
+
+保險給付期次，含一次金的單一期次
 
 僅新增，保留原紀錄。PK `(installment_id)`　UK `(benefit_id, installment_no)`
 
@@ -4591,7 +5346,11 @@ erDiagram
 
 - `(benefit_id)` → `awarded_benefits(benefit_id)`
 
-#### `installment_checks`　一期續付採用的一項查核
+<a id="tbl-installment_checks"></a>
+
+#### `installment_checks`　期次專項查證
+
+一期續付採用的一項查核
 
 僅新增，保留原紀錄。PK `(installment_id, check_id)`
 
@@ -4603,7 +5362,11 @@ erDiagram
 - `(installment_id)` → `benefit_installments(installment_id)`
 - `(check_id)` → `benefit_checks(check_id)`
 
-#### `installment_events`　一期給付的付款管制歷程
+<a id="tbl-installment_events"></a>
+
+#### `installment_events`　期次付款管制
+
+一期給付的付款管制歷程
 
 僅新增，保留原紀錄。PK `(installment_id, event_no)`
 
@@ -4617,7 +5380,11 @@ erDiagram
 - `(installment_id)` → `benefit_installments(installment_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
 
-#### `benefit_allocations`　給付權利人分配明細，一期給付中一位權利人的應得本金
+<a id="tbl-benefit_allocations"></a>
+
+#### `benefit_allocations`　給付權利人分配明細
+
+給付權利人分配明細，一期給付中一位權利人的應得本金
 
 僅新增，保留原紀錄。PK `(allocation_id)`　UK `(installment_id, beneficiary_id)`
 
@@ -4631,7 +5398,11 @@ erDiagram
 - `(installment_id)` → `benefit_installments(installment_id)`
 - `(beneficiary_id)` → `parties(party_id)`
 
-#### `settlement_adjustments`　給付結算調整，一筆本金修正、利息、扣繳或抵銷
+<a id="tbl-settlement_adjustments"></a>
+
+#### `settlement_adjustments`　給付結算調整
+
+給付結算調整，一筆本金修正、利息、扣繳或抵銷
 
 僅新增，保留原紀錄。PK `(allocation_id, adjustment_ref)`
 
@@ -4648,7 +5419,11 @@ erDiagram
 
 ### 25　遲延利息
 
-#### `late_interest_calculations`　遲延利息理算，一筆分配截至指定日的累計試算
+<a id="tbl-late_interest_calculations"></a>
+
+#### `late_interest_calculations`　遲延利息理算
+
+遲延利息理算，一筆分配截至指定日的累計試算
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -4659,7 +5434,11 @@ erDiagram
 | `calculated_at` | timestamptz | 是 | 固定試算知悉時點 |
 | `evidence_id` | uuid | 是 | 連回不可變原件或判斷紀錄 |
 
-#### `interest_suspensions`　本次試算的一段停計期間
+<a id="tbl-interest_suspensions"></a>
+
+#### `interest_suspensions`　停計期間
+
+本次試算的一段停計期間
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -4669,7 +5448,11 @@ erDiagram
 | `reason_code` | text | 是 | 停計依據 |
 | `evidence_id` | uuid | 是 | 憑據版本，保留原件來源 |
 
-#### `interest_segments`　一段本金及年利率均固定的計息明細
+<a id="tbl-interest_segments"></a>
+
+#### `interest_segments`　計息區段
+
+一段本金及年利率均固定的計息明細
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -4680,7 +5463,11 @@ erDiagram
 | `annual_rate` | numeric(18,12) | 是 | 年利率比例值如0.05 |
 | `amount` | numeric(22,4) | 是 | 規則捨入後的本段利息 |
 
-#### `late_interest_decisions`　遲延利息核定，採用一次試算的獨立決定
+<a id="tbl-late_interest_decisions"></a>
+
+#### `late_interest_decisions`　遲延利息核定
+
+遲延利息核定，採用一次試算的獨立決定
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -4695,7 +5482,11 @@ erDiagram
 
 ### 26　付款與退匯
 
-#### `settlement_authorizations`　一次分配的已授權非本金加減款
+<a id="tbl-settlement_authorizations"></a>
+
+#### `settlement_authorizations`　結算調整授權
+
+一次分配的已授權非本金加減款
 
 僅新增，保留原紀錄。PK `(authorization_ref)`
 
@@ -4713,7 +5504,11 @@ erDiagram
 - `(allocation_id)` → `benefit_allocations(allocation_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
 
-#### `fx_confirmations`　一筆跨幣指令採用的換匯結果
+<a id="tbl-fx_confirmations"></a>
+
+#### `fx_confirmations`　匯率確認
+
+一筆跨幣指令採用的換匯結果
 
 僅新增，保留原紀錄。PK `(instruction_id)`
 
@@ -4727,7 +5522,11 @@ erDiagram
 - `(instruction_id)` → `payment_instructions(instruction_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
 
-#### `payment_instructions`　付款指示，送交支付端的一筆指令
+<a id="tbl-payment_instructions"></a>
+
+#### `payment_instructions`　付款指示
+
+付款指示，送交支付端的一筆指令
 
 僅新增，保留原紀錄。PK `(instruction_id)`　UK `(idempotency_key)`
 
@@ -4741,7 +5540,11 @@ erDiagram
 
 - `(payee_id)` → `parties(party_id)`
 
-#### `instruction_lines`　一筆指令預定沖銷的一筆分配
+<a id="tbl-instruction_lines"></a>
+
+#### `instruction_lines`　付款指示明細
+
+一筆指令預定沖銷的一筆分配
 
 僅新增，保留原紀錄。PK `(instruction_id, allocation_id)`
 
@@ -4755,7 +5558,11 @@ erDiagram
 - `(instruction_id)` → `payment_instructions(instruction_id)`
 - `(allocation_id)` → `benefit_allocations(allocation_id)`
 
-#### `payment_events`　支付指令的一次狀態轉移
+<a id="tbl-payment_events"></a>
+
+#### `payment_events`　付款狀態異動
+
+支付指令的一次狀態轉移
 
 僅新增，保留原紀錄。PK `(instruction_id, event_no)`
 
@@ -4770,7 +5577,11 @@ erDiagram
 
 - `(instruction_id)` → `payment_instructions(instruction_id)`
 
-#### `payouts`　一筆實際完成的撥款
+<a id="tbl-payouts"></a>
+
+#### `payouts`　實際付款
+
+一筆實際完成的撥款
 
 僅新增，保留原紀錄。PK `(payment_ref)`　UK `(instruction_id)`
 
@@ -4786,7 +5597,11 @@ erDiagram
 - `(instruction_id)` → `payment_instructions(instruction_id)`
 - `(payee_id)` → `parties(party_id)`
 
-#### `payout_lines`　一筆支付沖銷一筆受益分配的部分
+<a id="tbl-payout_lines"></a>
+
+#### `payout_lines`　實付明細
+
+一筆支付沖銷一筆受益分配的部分
 
 僅新增，保留原紀錄。PK `(payment_ref, allocation_id)`
 
@@ -4799,7 +5614,11 @@ erDiagram
 - `(payment_ref)` → `payouts(payment_ref)`
 - `(allocation_id)` → `benefit_allocations(allocation_id)`
 
-#### `payout_reversals`　一筆成功支付的全額退匯或沖正
+<a id="tbl-payout_reversals"></a>
+
+#### `payout_reversals`　付款沖正
+
+一筆成功支付的全額退匯或沖正
 
 僅新增，保留原紀錄。PK `(payment_ref)`　UK `(reversal_ref)`
 
@@ -4812,7 +5631,11 @@ erDiagram
 
 - `(payment_ref)` → `payouts(payment_ref)`
 
-#### `interest_returns`　實際收回的一筆溢付利息
+<a id="tbl-interest_returns"></a>
+
+#### `interest_returns`　溢付利息收回
+
+實際收回的一筆溢付利息
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -4825,7 +5648,11 @@ erDiagram
 
 ### 27　追收與抵銷
 
-#### `claim_recoveries`　理賠回收，一個審理單元下的一筆應收權利
+<a id="tbl-claim_recoveries"></a>
+
+#### `claim_recoveries`　理賠回收
+
+理賠回收，一個審理單元下的一筆應收權利
 
 僅新增，保留原紀錄。PK `(recovery_id)`
 
@@ -4841,7 +5668,11 @@ erDiagram
 - `(review_unit_id)` → `claim_review_units(review_unit_id)`
 - `(counterparty_id)` → `parties(party_id)`
 
-#### `decision_recoveries`　一筆溢付應收的改判依據
+<a id="tbl-decision_recoveries"></a>
+
+#### `decision_recoveries`　改判追收
+
+一筆溢付應收的改判依據
 
 僅新增，保留原紀錄。PK `(recovery_id)`
 
@@ -4853,7 +5684,11 @@ erDiagram
 - `(recovery_id)` → `claim_recoveries(recovery_id)`
 - `(decision_id)` → `claim_decisions(decision_id)`
 
-#### `recovery_sources`　溢付追收所依據的原實付部分
+<a id="tbl-recovery_sources"></a>
+
+#### `recovery_sources`　追收來源
+
+溢付追收所依據的原實付部分
 
 僅新增，保留原紀錄。PK `(recovery_id, payment_ref, allocation_id)`
 
@@ -4867,7 +5702,11 @@ erDiagram
 - `(recovery_id)` → `claim_recoveries(recovery_id)`
 - `(payment_ref, allocation_id)` → `payout_lines(payment_ref, allocation_id)`
 
-#### `decision_offsets`　降額改判取消的未付本金
+<a id="tbl-decision_offsets"></a>
+
+#### `decision_offsets`　改判沖減
+
+降額改判取消的未付本金
 
 僅新增，保留原紀錄。PK `(allocation_id, adjustment_ref)`
 
@@ -4880,7 +5719,11 @@ erDiagram
 - `(decision_id)` → `claim_decisions(decision_id)`
 - `(allocation_id, adjustment_ref)` → `settlement_adjustments(allocation_id, adjustment_ref)`
 
-#### `collection_authorities`　一筆預占的代領授權
+<a id="tbl-collection_authorities"></a>
+
+#### `collection_authorities`　代領授權
+
+一筆預占的代領授權
 
 僅新增，保留原紀錄。PK `(instruction_id, allocation_id, evidence_id)`
 
@@ -4893,7 +5736,11 @@ erDiagram
 - `(evidence_id)` → `evidence_records(evidence_id)`
 - `(instruction_id, allocation_id)` → `instruction_lines(instruction_id, allocation_id)`
 
-#### `recovery_releases`　改判撤銷尚未收回的一筆來源本金
+<a id="tbl-recovery_releases"></a>
+
+#### `recovery_releases`　追收沖銷
+
+改判撤銷尚未收回的一筆來源本金
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -4903,7 +5750,11 @@ erDiagram
 | `allocation_id` | uuid | 是 | 權利人分配鍵 |
 | `amount` | numeric(22,4) | 是 | 本次減免債權金額 |
 
-#### `recovery_receipts`　理賠回收款實收，一次入帳的金額
+<a id="tbl-recovery_receipts"></a>
+
+#### `recovery_receipts`　理賠回收款實收
+
+理賠回收款實收，一次入帳的金額
 
 僅新增，保留原紀錄。PK `(receipt_key)`
 
@@ -4916,7 +5767,11 @@ erDiagram
 
 - `(recovery_id)` → `claim_recoveries(recovery_id)`
 
-#### `recovery_applications`　回收款分攤，一筆實收款沖抵的一筆原付款來源
+<a id="tbl-recovery_applications"></a>
+
+#### `recovery_applications`　回收款分攤
+
+回收款分攤，一筆實收款沖抵的一筆原付款來源
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -4929,7 +5784,11 @@ erDiagram
 
 ### 28　會計與結案後複查
 
-#### `review_cases`　一項審理單元的一次調查、補件、申覆或爭議
+<a id="tbl-review_cases"></a>
+
+#### `review_cases`　審查事項
+
+一項審理單元的一次調查、補件、申覆或爭議
 
 僅新增，保留原紀錄。PK `(review_id)`
 
@@ -4942,7 +5801,11 @@ erDiagram
 
 - `(review_unit_id)` → `claim_review_units(review_unit_id)`
 
-#### `review_evidence`　作業終結採用的一份證據
+<a id="tbl-review_evidence"></a>
+
+#### `review_evidence`　審查憑據
+
+作業終結採用的一份證據
 
 僅新增，保留原紀錄。PK `(review_id, evidence_id)`
 
@@ -4954,7 +5817,11 @@ erDiagram
 - `(review_id)` → `review_cases(review_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
 
-#### `review_decisions`　一次審查針對的原理賠決定
+<a id="tbl-review_decisions"></a>
+
+#### `review_decisions`　審查所涉原決定
+
+一次審查針對的原理賠決定
 
 僅新增，保留原紀錄。PK `(review_id)`
 
@@ -4966,7 +5833,11 @@ erDiagram
 - `(review_id)` → `review_cases(review_id)`
 - `(decision_id)` → `claim_decisions(decision_id)`
 
-#### `review_outcomes`　一次作業的終結結果
+<a id="tbl-review_outcomes"></a>
+
+#### `review_outcomes`　審查結論
+
+一次作業的終結結果
 
 僅新增，保留原紀錄。PK `(review_id)`
 
@@ -5001,365 +5872,365 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 ### 1　主體與組織
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `parties` | (party_id) | party_kind, display_name, lock_version | BR-01 條件成立時符合 |
-| `persons` | (party_id) | birth_date, gender_code, lock_version | BR-01 條件成立時符合 |
-| `party_identifiers` | (party_id, identifier_scheme, identifier_value) | 全為主屬性 | BR-01 條件成立時符合 |
-| `organizations` | (party_id) | 全為主屬性 | BR-15 條件成立時符合 |
-| `organization_units` | (unit_id)、(organization_id, unit_code) | 全為主屬性 | BR-15 條件成立時符合 |
-| `unit_names` | (unit_id, valid_from, recorded_at) | unit_name | BR-15 條件成立時符合 |
-| `organization_unit_relations` | (child_unit_id, valid_from, recorded_at) | parent_unit_id | BR-15 條件成立時符合 |
-| `party_roles` | (party_id, organization_id, role_code, valid_from, recorded_at) | valid_until | BR-15 條件成立時符合 |
-| `party_assignments` | (assignment_id)、(party_id, unit_id, assignment_code, valid_from, recorded_at) | valid_until | BR-15 條件成立時符合 |
+| [`parties`](#tbl-parties)　主體 | (party_id) | party_kind, display_name, lock_version | BR-01 條件成立時符合 |
+| [`persons`](#tbl-persons)　自然人 | (party_id) | birth_date, gender_code, lock_version | BR-01 條件成立時符合 |
+| [`party_identifiers`](#tbl-party_identifiers)　主體識別資料 | (party_id, identifier_scheme, identifier_value) | 全為主屬性 | BR-01 條件成立時符合 |
+| [`organizations`](#tbl-organizations)　組織 | (party_id) | 全為主屬性 | BR-15 條件成立時符合 |
+| [`organization_units`](#tbl-organization_units)　組織單位 | (unit_id)、(organization_id, unit_code) | 全為主屬性 | BR-15 條件成立時符合 |
+| [`unit_names`](#tbl-unit_names)　單位名稱 | (unit_id, valid_from, recorded_at) | unit_name | BR-15 條件成立時符合 |
+| [`organization_unit_relations`](#tbl-organization_unit_relations)　單位關聯 | (child_unit_id, valid_from, recorded_at) | parent_unit_id | BR-15 條件成立時符合 |
+| [`party_roles`](#tbl-party_roles)　組織角色 | (party_id, organization_id, role_code, valid_from, recorded_at) | valid_until | BR-15 條件成立時符合 |
+| [`party_assignments`](#tbl-party_assignments)　任職及成員歸屬 | (assignment_id)、(party_id, unit_id, assignment_code, valid_from, recorded_at) | valid_until | BR-15 條件成立時符合 |
 
 <a id="nf-2"></a>
 
 ### 2　憑據與身分查證
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `evidence_sources` | (source_code) | source_name, lock_version | BR-08 條件成立時符合 |
-| `evidence_types` | (type_code) | type_name, lock_version | BR-08 條件成立時符合 |
-| `evidence_records` | (evidence_id)、(source_code, source_ref, version_ref) | type_code, issuer_party_id, received_at | BR-08 條件成立時符合 |
-| `identity_evidence` | (identity_entry_id)、(evidence_id, entry_no) | party_kind, identifier_scheme, identifier_value, birth_date, gender_code | BR-01 條件成立時符合 |
-| `identity_reviews` | (identity_entry_id, reviewed_at) | party_id, reviewer_ref, reason | BR-01 條件成立時符合 |
-| `identity_review_evidence` | (identity_entry_id, reviewed_at, evidence_id) | 全為主屬性 | BR-18 條件成立時符合 |
+| [`evidence_sources`](#tbl-evidence_sources)　憑據來源 | (source_code) | source_name, lock_version | BR-08 條件成立時符合 |
+| [`evidence_types`](#tbl-evidence_types)　憑據類別 | (type_code) | type_name, lock_version | BR-08 條件成立時符合 |
+| [`evidence_records`](#tbl-evidence_records)　來源憑據 | (evidence_id)、(source_code, source_ref, version_ref) | type_code, issuer_party_id, received_at | BR-08 條件成立時符合 |
+| [`identity_evidence`](#tbl-identity_evidence)　待查證身分記載 | (identity_entry_id)、(evidence_id, entry_no) | party_kind, identifier_scheme, identifier_value, birth_date, gender_code | BR-01 條件成立時符合 |
+| [`identity_reviews`](#tbl-identity_reviews)　身分查證結果 | (identity_entry_id, reviewed_at) | party_id, reviewer_ref, reason | BR-01 條件成立時符合 |
+| [`identity_review_evidence`](#tbl-identity_review_evidence)　身分查證憑據 | (identity_entry_id, reviewed_at, evidence_id) | 全為主屬性 | BR-18 條件成立時符合 |
 
 <a id="nf-3"></a>
 
 ### 3　契約與承保對象
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `policy_versions` | (policy_version_ref)、(policy_ref, version_code) | 全為主屬性 | BR-05 條件成立時符合 |
-| `policy_roles` | (policy_version_ref, party_id, role_code) | 全為主屬性 | BR-05 條件成立時符合 |
+| [`policy_versions`](#tbl-policy_versions)　保險契約版本 | (policy_version_ref)、(policy_ref, version_code) | 全為主屬性 | BR-05 條件成立時符合 |
+| [`policy_roles`](#tbl-policy_roles)　保險契約關係人 | (policy_version_ref, party_id, role_code) | 全為主屬性 | BR-05 條件成立時符合 |
 
 <a id="nf-4"></a>
 
 ### 4　險種、附約與給付項目
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `policy_coverages` | (coverage_id)、(policy_version_ref, coverage_ref) | coverage_scope, component_kind, product_version_ref | BR-05 條件成立時符合 |
-| `coverage_subjects` | (coverage_id, party_id) | 全為主屬性 | BR-05 條件成立時符合 |
-| `coverage_relations` | (coverage_id, related_coverage_id, relation_code) | 全為主屬性 | BR-17 條件成立時符合 |
-| `coverage_effectivity` | (coverage_id, effective_on, recorded_at) | status_code | BR-17 條件成立時符合 |
-| `benefit_types` | (benefit_code) | benefit_name | BR-17 條件成立時符合 |
-| `coverage_benefits` | (coverage_id, benefit_ref) | benefit_code, terms_ref, expense_pool | BR-17 條件成立時符合 |
-| `benefit_term_applications` | (coverage_id, benefit_ref, modifier_id) | 全為主屬性 | BR-17 條件成立時符合 |
-| `benefit_subjects` | (coverage_id, benefit_ref, party_id) | 全為主屬性 | BR-17 條件成立時符合 |
+| [`policy_coverages`](#tbl-policy_coverages)　承保項目 | (coverage_id)、(policy_version_ref, coverage_ref) | coverage_scope, component_kind, product_version_ref | BR-05 條件成立時符合 |
+| [`coverage_subjects`](#tbl-coverage_subjects)　承保對象 | (coverage_id, party_id) | 全為主屬性 | BR-05 條件成立時符合 |
+| [`coverage_relations`](#tbl-coverage_relations)　承保項目關聯 | (coverage_id, related_coverage_id, relation_code) | 全為主屬性 | BR-17 條件成立時符合 |
+| [`coverage_effectivity`](#tbl-coverage_effectivity)　承保效力異動 | (coverage_id, effective_on, recorded_at) | status_code | BR-17 條件成立時符合 |
+| [`benefit_types`](#tbl-benefit_types)　給付種類 | (benefit_code) | benefit_name | BR-17 條件成立時符合 |
+| [`coverage_benefits`](#tbl-coverage_benefits)　保險給付項目 | (coverage_id, benefit_ref) | benefit_code, terms_ref, expense_pool | BR-17 條件成立時符合 |
+| [`benefit_term_applications`](#tbl-benefit_term_applications)　給付條款適用 | (coverage_id, benefit_ref, modifier_id) | 全為主屬性 | BR-17 條件成立時符合 |
+| [`benefit_subjects`](#tbl-benefit_subjects)　給付適用對象 | (coverage_id, benefit_ref, party_id) | 全為主屬性 | BR-17 條件成立時符合 |
 
 <a id="nf-5"></a>
 
 ### 5　團險與方案
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `group_coverage_units` | (coverage_id, unit_id) | plan_ref | BR-16 條件成立時符合 |
-| `group_enrollments` | (enrollment_id)、(coverage_id, insured_id, member_id, valid_from, recorded_at) | valid_until | BR-16 條件成立時符合 |
-| `enrollment_evidence` | (enrollment_id, evidence_id) | 全為主屬性 | BR-16 條件成立時符合 |
-| `group_exclusions` | (run_id) | reason | BR-18 條件成立時符合 |
-| `plan_benefits` | (plan_ref, coverage_id, benefit_ref) | 全為主屬性 | BR-20 條件成立時符合 |
+| [`group_coverage_units`](#tbl-group_coverage_units)　團險承保單位 | (coverage_id, unit_id) | plan_ref | BR-16 條件成立時符合 |
+| [`group_enrollments`](#tbl-group_enrollments)　團險加退保 | (enrollment_id)、(coverage_id, insured_id, member_id, valid_from, recorded_at) | valid_until | BR-16 條件成立時符合 |
+| [`enrollment_evidence`](#tbl-enrollment_evidence)　加退保憑據 | (enrollment_id, evidence_id) | 全為主屬性 | BR-16 條件成立時符合 |
+| [`group_exclusions`](#tbl-group_exclusions)　團險資格排除 | (run_id) | reason | BR-18 條件成立時符合 |
+| [`plan_benefits`](#tbl-plan_benefits)　團險方案給付 | (plan_ref, coverage_id, benefit_ref) | 全為主屬性 | BR-20 條件成立時符合 |
 
 <a id="nf-6"></a>
 
 ### 6　給付規則與判準
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `calculation_rule_versions` | (rule_version_id)、(rule_code, version_code) | valid_from, valid_until, recorded_at, artifact_ref | BR-11 條件成立時符合 |
-| `benefit_rules` | (coverage_id, benefit_ref, rule_version_id) | 全為主屬性 | BR-17 條件成立時符合 |
-| `rule_modifiers` | (rule_version_id, modifier_id) | 全為主屬性 | BR-20 條件成立時符合 |
-|benefit_criteria|(coverage_id,benefit_ref,criterion_ref)|全為主屬性|通過¹|
-|criterion_outcomes|(criterion_ref,result_code)|全為主屬性|通過¹|
-| `benefit_coordination_rules` | (coverage_id,benefit_ref,rule_version_id) | mode_code | BR-30 條件成立時符合 |
-| `benefit_dependencies` | (coverage_id,benefit_ref,rule_version_id,source_coverage_id,source_benefit_ref) | 全為主屬性 | BR-30 條件成立時符合 |
-|benefit_deadline_rules|(coverage_id,benefit_ref,rule_ref)|全為主屬性|通過¹|
-| `required_reviews` | (rule_version_id, stage_code) | 全為主屬性 | BR-20 條件成立時符合 |
-|expense_caps|(coverage_id,benefit_ref)|全為主屬性|通過¹|
+| [`calculation_rule_versions`](#tbl-calculation_rule_versions)　理算規則版本 | (rule_version_id)、(rule_code, version_code) | valid_from, valid_until, recorded_at, artifact_ref | BR-11 條件成立時符合 |
+| [`benefit_rules`](#tbl-benefit_rules)　保險給付規則 | (coverage_id, benefit_ref, rule_version_id) | 全為主屬性 | BR-17 條件成立時符合 |
+| [`rule_modifiers`](#tbl-rule_modifiers)　規則包修改條款 | (rule_version_id, modifier_id) | 全為主屬性 | BR-20 條件成立時符合 |
+| [`benefit_criteria`](#tbl-benefit_criteria)　給付要件 |(coverage_id,benefit_ref,criterion_ref)|全為主屬性|通過¹|
+| [`criterion_outcomes`](#tbl-criterion_outcomes)　判準允許結果 |(criterion_ref,result_code)|全為主屬性|通過¹|
+| [`benefit_coordination_rules`](#tbl-benefit_coordination_rules)　給付項目協調規則 | (coverage_id,benefit_ref,rule_version_id) | mode_code | BR-30 條件成立時符合 |
+| [`benefit_dependencies`](#tbl-benefit_dependencies)　給付項目間的扣抵與互斥 | (coverage_id,benefit_ref,rule_version_id,source_coverage_id,source_benefit_ref) | 全為主屬性 | BR-30 條件成立時符合 |
+| [`benefit_deadline_rules`](#tbl-benefit_deadline_rules)　給付期限規則 |(coverage_id,benefit_ref,rule_ref)|全為主屬性|通過¹|
+| [`required_reviews`](#tbl-required_reviews)　必要覆核 | (rule_version_id, stage_code) | 全為主屬性 | BR-20 條件成立時符合 |
+| [`expense_caps`](#tbl-expense_caps)　純實支給付項目 |(coverage_id,benefit_ref)|全為主屬性|通過¹|
 
 <a id="nf-7"></a>
 
 ### 7　限額設定
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `limit_programs` | (program_ref) | scope_kind, unit_code, currency_code, mode_code | BR-22 條件成立時符合 |
-| `limit_scopes` | (scope_ref) | scope_kind, party_id, incident_id, subject_id | BR-22 條件成立時符合 |
-| `limit_accounts` | (account_ref)、(program_ref, scope_ref, valid_from) | valid_until, ceiling | BR-22 條件成立時符合 |
-| `coverage_limits` | (coverage_id, benefit_ref, program_ref) | 全為主屬性 | BR-22 條件成立時符合 |
+| [`limit_programs`](#tbl-limit_programs)　限額制度 | (program_ref) | scope_kind, unit_code, currency_code, mode_code | BR-22 條件成立時符合 |
+| [`limit_scopes`](#tbl-limit_scopes)　限額歸屬範圍 | (scope_ref) | scope_kind, party_id, incident_id, subject_id | BR-22 條件成立時符合 |
+| [`limit_accounts`](#tbl-limit_accounts)　限額帳戶 | (account_ref)、(program_ref, scope_ref, valid_from) | valid_until, ceiling | BR-22 條件成立時符合 |
+| [`coverage_limits`](#tbl-coverage_limits)　給付適用限額 | (coverage_id, benefit_ref, program_ref) | 全為主屬性 | BR-22 條件成立時符合 |
 
 <a id="nf-8"></a>
 
 ### 8　受理與分案
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `claim_submissions` | (submission_id) | received_at, lock_version | BR-02 條件成立時符合 |
-| `submission_items` | (item_id) | submission_id, request_code, lock_version | BR-02 條件成立時符合 |
-| `item_parties` | (item_id, party_id, role_code) | 全為主屬性 | BR-02 條件成立時符合 |
-| `item_evidence` | (item_id, evidence_id) | 全為主屬性 | BR-08 條件成立時符合 |
-| `policy_claims` | (claim_id) | policy_version_ref, currency_code, lock_version | BR-05 條件成立時符合 |
-| `claim_item_assignments` | (claim_id, item_id) | assigned_at | BR-20 條件成立時符合 |
-| `claim_links` | (claim_id, related_id) | link_code | BR-20 條件成立時符合 |
-| `claim_identities` | (claim_id, identity_entry_id, reviewed_at) | 全為主屬性 | BR-18 條件成立時符合 |
-| `claim_targets` | (claim_id, party_id) | 全為主屬性 | BR-18 條件成立時符合 |
-| `claim_events` | (claim_id, event_no) | state_code, occurred_at, actor_ref, reason | BR-12 條件成立時符合 |
+| [`claim_submissions`](#tbl-claim_submissions)　理賠申請 | (submission_id) | received_at, lock_version | BR-02 條件成立時符合 |
+| [`submission_items`](#tbl-submission_items)　理賠請求項目 | (item_id) | submission_id, request_code, lock_version | BR-02 條件成立時符合 |
+| [`item_parties`](#tbl-item_parties)　請求項目關係人 | (item_id, party_id, role_code) | 全為主屬性 | BR-02 條件成立時符合 |
+| [`item_evidence`](#tbl-item_evidence)　請求項目憑據 | (item_id, evidence_id) | 全為主屬性 | BR-08 條件成立時符合 |
+| [`policy_claims`](#tbl-policy_claims)　理賠案件 | (claim_id) | policy_version_ref, currency_code, lock_version | BR-05 條件成立時符合 |
+| [`claim_item_assignments`](#tbl-claim_item_assignments)　請求項目分案 | (claim_id, item_id) | assigned_at | BR-20 條件成立時符合 |
+| [`claim_links`](#tbl-claim_links)　案件關聯 | (claim_id, related_id) | link_code | BR-20 條件成立時符合 |
+| [`claim_identities`](#tbl-claim_identities)　案件採用身分查證 | (claim_id, identity_entry_id, reviewed_at) | 全為主屬性 | BR-18 條件成立時符合 |
+| [`claim_targets`](#tbl-claim_targets)　案件比對對象 | (claim_id, party_id) | 全為主屬性 | BR-18 條件成立時符合 |
+| [`claim_events`](#tbl-claim_events)　案件狀態異動 | (claim_id, event_no) | state_code, occurred_at, actor_ref, reason | BR-12 條件成立時符合 |
 
 <a id="nf-9"></a>
 
 ### 9　事故與成因
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `incidents` | (incident_id) | party_id, reported_on_date, lock_version | BR-02 條件成立時符合 |
-| `incident_categories` | (incident_id, category_code) | 全為主屬性 | BR-02 條件成立時符合 |
-| `incident_causes` | (incident_id, cause_code) | 全為主屬性 | BR-02 條件成立時符合 |
-| `item_incidents` | (item_id, incident_id) | 全為主屬性 | BR-02 條件成立時符合 |
-| `incident_links` | (prior_id, subsequent_id) | 全為主屬性 | BR-03 條件成立時符合 |
-| `incident_revisions` | (revision_id)、(incident_id, recorded_at) | effective_on | BR-11 條件成立時符合 |
-| `revision_causes` | (revision_id, cause_code) | 全為主屬性 | BR-18 條件成立時符合 |
-| `revision_evidence` | (revision_id, evidence_id) | 全為主屬性 | BR-18 條件成立時符合 |
+| [`incidents`](#tbl-incidents)　申報事故 | (incident_id) | party_id, reported_on_date, lock_version | BR-02 條件成立時符合 |
+| [`incident_categories`](#tbl-incident_categories)　事故類別 | (incident_id, category_code) | 全為主屬性 | BR-02 條件成立時符合 |
+| [`incident_causes`](#tbl-incident_causes)　事故原因 | (incident_id, cause_code) | 全為主屬性 | BR-02 條件成立時符合 |
+| [`item_incidents`](#tbl-item_incidents)　請求項目與事故 | (item_id, incident_id) | 全為主屬性 | BR-02 條件成立時符合 |
+| [`incident_links`](#tbl-incident_links)　事故關聯 | (prior_id, subsequent_id) | 全為主屬性 | BR-03 條件成立時符合 |
+| [`incident_revisions`](#tbl-incident_revisions)　事故版本 | (revision_id)、(incident_id, recorded_at) | effective_on | BR-11 條件成立時符合 |
+| [`revision_causes`](#tbl-revision_causes)　事故版本原因 | (revision_id, cause_code) | 全為主屬性 | BR-18 條件成立時符合 |
+| [`revision_evidence`](#tbl-revision_evidence)　事故版本憑據 | (revision_id, evidence_id) | 全為主屬性 | BR-18 條件成立時符合 |
 
 <a id="nf-10"></a>
 
 ### 10　審理單元與派案
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `benefit_occurrences` | (claim_id, coverage_id, benefit_ref, party_id, occurrence_ref) | basis_id | BR-20 條件成立時符合 |
-| `claim_review_units` | (review_unit_id)、(claim_id, coverage_id, benefit_ref, party_id, occurrence_ref) | lock_version | BR-05 條件成立時符合 |
-| `item_review_units` | (item_id, review_unit_id) | 全為主屬性 | BR-05 條件成立時符合 |
-| `review_unit_claimants` | (review_unit_id) | party_id | BR-11 條件成立時符合 |
-| `review_unit_incidents` | (review_unit_id, incident_id) | 全為主屬性 | BR-11 條件成立時符合 |
-| `benefit_due_events` | (review_unit_id) | due_on, lock_version | BR-05 條件成立時符合 |
-| `claim_unit_assignments` | (claim_id, duty_code, effective_at, recorded_at) | unit_id | BR-16 條件成立時符合 |
-| `review_unit_events` | (review_unit_id, event_no) | state_code, occurred_at, actor_ref, reason, reopen_kind | BR-12 條件成立時符合 |
-| `review_unit_scopes` | (review_unit_id, program_ref) | scope_ref, evidence_id | BR-22 條件成立時符合 |
+| [`benefit_occurrences`](#tbl-benefit_occurrences)　給付審理事由 | (claim_id, coverage_id, benefit_ref, party_id, occurrence_ref) | basis_id | BR-20 條件成立時符合 |
+| [`claim_review_units`](#tbl-claim_review_units)　理賠審理單元 | (review_unit_id)、(claim_id, coverage_id, benefit_ref, party_id, occurrence_ref) | lock_version | BR-05 條件成立時符合 |
+| [`item_review_units`](#tbl-item_review_units)　請求與審理單元 | (item_id, review_unit_id) | 全為主屬性 | BR-05 條件成立時符合 |
+| [`review_unit_claimants`](#tbl-review_unit_claimants)　理賠請求人 | (review_unit_id) | party_id | BR-11 條件成立時符合 |
+| [`review_unit_incidents`](#tbl-review_unit_incidents)　審理單元與事故 | (review_unit_id, incident_id) | 全為主屬性 | BR-11 條件成立時符合 |
+| [`benefit_due_events`](#tbl-benefit_due_events)　到期給付基準 | (review_unit_id) | due_on, lock_version | BR-05 條件成立時符合 |
+| [`claim_unit_assignments`](#tbl-claim_unit_assignments)　案件承辦單位 | (claim_id, duty_code, effective_at, recorded_at) | unit_id | BR-16 條件成立時符合 |
+| [`review_unit_events`](#tbl-review_unit_events)　審理單元狀態異動 | (review_unit_id, event_no) | state_code, occurred_at, actor_ref, reason, reopen_kind | BR-12 條件成立時符合 |
+| [`review_unit_scopes`](#tbl-review_unit_scopes)　審理單元限額歸屬 | (review_unit_id, program_ref) | scope_ref, evidence_id | BR-22 條件成立時符合 |
 
 <a id="nf-11"></a>
 
 ### 11　承保效力與資格
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `coverage_assessments` | (claim_id, item_id, assessed_at) | result_code, reviewer_ref, reason | BR-18 條件成立時符合 |
+| [`coverage_assessments`](#tbl-coverage_assessments)　承保比對結果 | (claim_id, item_id, assessed_at) | result_code, reviewer_ref, reason | BR-18 條件成立時符合 |
 
 <a id="nf-12"></a>
 
 ### 12　補件與給付期限
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|document_requirements|(requirement_id) 或 (review_unit_id,requirement_ref)|requested_at|通過¹|
-|requirement_assessments|(finding_id) 或 (requirement_id,assessed_at)|result_code, reviewer_ref|通過¹|
-|requirement_evidence|(finding_id,evidence_id)|全為主屬性|通過¹|
-|completeness_assessments|(completeness_id) 或 (review_unit_id,assessed_at)|complete_on, assessor_ref|通過¹|
-|claim_deadlines|(deadline_id) 或 (completeness_id,purpose,assessed_at)|rule_ref, due_on, starts_on, assessor_ref|通過¹|
-|deadline_evidence|(deadline_id,evidence_id)|全為主屬性|通過¹|
+| [`document_requirements`](#tbl-document_requirements)　理賠應備文件 |(requirement_id) 或 (review_unit_id,requirement_ref)|requested_at|通過¹|
+| [`requirement_assessments`](#tbl-requirement_assessments)　文件需求審查 |(finding_id) 或 (requirement_id,assessed_at)|result_code, reviewer_ref|通過¹|
+| [`requirement_evidence`](#tbl-requirement_evidence)　文件審查憑據 |(finding_id,evidence_id)|全為主屬性|通過¹|
+| [`completeness_assessments`](#tbl-completeness_assessments)　文件齊備認定 |(completeness_id) 或 (review_unit_id,assessed_at)|complete_on, assessor_ref|通過¹|
+| [`claim_deadlines`](#tbl-claim_deadlines)　理賠期限 |(deadline_id) 或 (completeness_id,purpose,assessed_at)|rule_ref, due_on, starts_on, assessor_ref|通過¹|
+| [`deadline_evidence`](#tbl-deadline_evidence)　期限認定憑據 |(deadline_id,evidence_id)|全為主屬性|通過¹|
 
 <a id="nf-13"></a>
 
 ### 13　準備金
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `reserve_categories` | (category_code) | cost_type | BR-05 條件成立時符合 |
-| `claim_reserve_lines` | (reserve_line_id)、(review_unit_id, category_code) | 全為主屬性 | BR-05 條件成立時符合 |
-| `reserve_movements` | (posting_ref) | reserve_line_id, posted_on, delta_amount | BR-05 條件成立時符合 |
-| `reserve_reversals` | (original_ref)、(reversing_ref) | 全為主屬性 | BR-13 條件成立時符合 |
+| [`reserve_categories`](#tbl-reserve_categories)　準備金類別 | (category_code) | cost_type | BR-05 條件成立時符合 |
+| [`claim_reserve_lines`](#tbl-claim_reserve_lines)　個案賠款準備金明細 | (reserve_line_id)、(review_unit_id, category_code) | 全為主屬性 | BR-05 條件成立時符合 |
+| [`reserve_movements`](#tbl-reserve_movements)　準備金異動 | (posting_ref) | reserve_line_id, posted_on, delta_amount | BR-05 條件成立時符合 |
+| [`reserve_reversals`](#tbl-reserve_reversals)　準備金沖正 | (original_ref)、(reversing_ref) | 全為主屬性 | BR-13 條件成立時符合 |
 
 <a id="nf-14"></a>
 
 ### 14　專項查證
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `benefit_checks` | (check_id) | party_id, criterion_ref, as_of_date, result_code, checked_at | BR-03 條件成立時符合 |
-| `check_incidents` | (check_id, incident_id) | 全為主屬性 | BR-03 條件成立時符合 |
-| `check_evidence` | (check_id, evidence_id) | 全為主屬性 | BR-03 條件成立時符合 |
+| [`benefit_checks`](#tbl-benefit_checks)　專項給付查證 | (check_id) | party_id, criterion_ref, as_of_date, result_code, checked_at | BR-03 條件成立時符合 |
+| [`check_incidents`](#tbl-check_incidents)　查證涉及事故 | (check_id, incident_id) | 全為主屬性 | BR-03 條件成立時符合 |
+| [`check_evidence`](#tbl-check_evidence)　專項查證憑據 | (check_id, evidence_id) | 全為主屬性 | BR-03 條件成立時符合 |
 
 <a id="nf-15"></a>
 
 ### 15　診療及臨床事實
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `medical_encounters` | (encounter_id) | incident_id, encounter_type, facility_ref, started_on, ended_on, lock_version | BR-04 條件成立時符合 |
-| `ward_segments` | (encounter_id, started_at) | ended_at, ward_code, lock_version | BR-04 條件成立時符合 |
-| `item_stays` | (item_id, encounter_id) | 全為主屬性 | BR-04 條件成立時符合 |
-| `diagnoses` | (incident_id, diagnosis_code, confirmed_on) | 全為主屬性 | BR-04 條件成立時符合 |
-| `diagnosis_evidence` | (incident_id, diagnosis_code, confirmed_on, evidence_id) | 全為主屬性 | BR-08 條件成立時符合 |
-|diagnosis_versions|(fact_version_id) 或 (fact_ref,recorded_at)|incident_id, diagnosis_code, confirmed_on, state_code|通過¹|
-|diagnosis_sources|(fact_version_id,evidence_id)|全為主屬性|通過¹|
-| `procedures` | (procedure_id) | incident_id, procedure_code, performed_on, lock_version | BR-04 條件成立時符合 |
-| `assessments` | (assessment_id) | incident_id, assessed_on, lock_version | BR-04 條件成立時符合 |
-| `assessment_metrics` | (instrument_code, version_code, metric_code) | 全為主屬性 | BR-04 條件成立時符合 |
-| `assessment_results` | (assessment_id, instrument_code, version_code, metric_code) | measured_value, lock_version | BR-04 條件成立時符合 |
+| [`medical_encounters`](#tbl-medical_encounters)　就醫紀錄 | (encounter_id) | incident_id, encounter_type, facility_ref, started_on, ended_on, lock_version | BR-04 條件成立時符合 |
+| [`ward_segments`](#tbl-ward_segments)　病房區段 | (encounter_id, started_at) | ended_at, ward_code, lock_version | BR-04 條件成立時符合 |
+| [`item_stays`](#tbl-item_stays)　請求項目與住院 | (item_id, encounter_id) | 全為主屬性 | BR-04 條件成立時符合 |
+| [`diagnoses`](#tbl-diagnoses)　診斷 | (incident_id, diagnosis_code, confirmed_on) | 全為主屬性 | BR-04 條件成立時符合 |
+| [`diagnosis_evidence`](#tbl-diagnosis_evidence)　診斷憑據 | (incident_id, diagnosis_code, confirmed_on, evidence_id) | 全為主屬性 | BR-08 條件成立時符合 |
+| [`diagnosis_versions`](#tbl-diagnosis_versions)　診斷版本 |(fact_version_id) 或 (fact_ref,recorded_at)|incident_id, diagnosis_code, confirmed_on, state_code|通過¹|
+| [`diagnosis_sources`](#tbl-diagnosis_sources)　診斷版本來源 |(fact_version_id,evidence_id)|全為主屬性|通過¹|
+| [`procedures`](#tbl-procedures)　手術及處置 | (procedure_id) | incident_id, procedure_code, performed_on, lock_version | BR-04 條件成立時符合 |
+| [`assessments`](#tbl-assessments)　臨床評估 | (assessment_id) | incident_id, assessed_on, lock_version | BR-04 條件成立時符合 |
+| [`assessment_metrics`](#tbl-assessment_metrics)　量表指標 | (instrument_code, version_code, metric_code) | 全為主屬性 | BR-04 條件成立時符合 |
+| [`assessment_results`](#tbl-assessment_results)　量測結果 | (assessment_id, instrument_code, version_code, metric_code) | measured_value, lock_version | BR-04 條件成立時符合 |
 
 <a id="nf-16"></a>
 
 ### 16　收據與費用歸屬
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `medical_receipts` | (receipt_ref) | incident_id, currency_code, lock_version | BR-04 條件成立時符合 |
-| `receipt_lines` | (receipt_ref, line_no) | reported_care_code, expense_code, self_paid, lock_version | BR-04 條件成立時符合 |
-| `receipt_line_encounters` | (receipt_ref, line_no, encounter_id) | 全為主屬性 | BR-04 條件成立時符合 |
-| `item_receipt_lines` | (item_id, receipt_ref, line_no) | 全為主屬性 | BR-04 條件成立時符合 |
-| `expense_splits` | (receipt_ref, line_no, encounter_id) | amount | BR-19 條件成立時符合 |
+| [`medical_receipts`](#tbl-medical_receipts)　醫療收據 | (receipt_ref) | incident_id, currency_code, lock_version | BR-04 條件成立時符合 |
+| [`receipt_lines`](#tbl-receipt_lines)　收據明細 | (receipt_ref, line_no) | reported_care_code, expense_code, self_paid, lock_version | BR-04 條件成立時符合 |
+| [`receipt_line_encounters`](#tbl-receipt_line_encounters)　收據明細與就醫 | (receipt_ref, line_no, encounter_id) | 全為主屬性 | BR-04 條件成立時符合 |
+| [`item_receipt_lines`](#tbl-item_receipt_lines)　請求項目與收據明細 | (item_id, receipt_ref, line_no) | 全為主屬性 | BR-04 條件成立時符合 |
+| [`expense_splits`](#tbl-expense_splits)　費用分攤 | (receipt_ref, line_no, encounter_id) | amount | BR-19 條件成立時符合 |
 
 <a id="nf-18"></a>
 
 ### 18　給付要件認定
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `assessment_cases` | (assessment_case_id) 或 (review_unit_id,criterion_ref,assessment_ref) | 全為主屬性 | BR-29 條件成立時符合 |
-| `benefit_eligibility_assessments` | (determination_id) | assessment_case_id, effective_on, result_code, assessed_at, assessor_ref | BR-29 條件成立時符合 |
-| `assessment_relations` | (previous_id,replacement_id) | relation_type, reason | BR-29 條件成立時符合 |
-|assessment_evidence|(determination_id,evidence_id)|全為主屬性|通過¹|
-|assessment_diagnoses|(determination_id,fact_version_id)|全為主屬性|通過¹|
-|assessment_procedures|(determination_id,procedure_id)|全為主屬性|通過¹|
-|assessment_observations|(determination_id,assessment_id,instrument_code,version_code,metric_code)|全為主屬性|通過¹|
+| [`assessment_cases`](#tbl-assessment_cases)　給付要件認定標的 | (assessment_case_id) 或 (review_unit_id,criterion_ref,assessment_ref) | 全為主屬性 | BR-29 條件成立時符合 |
+| [`benefit_eligibility_assessments`](#tbl-benefit_eligibility_assessments)　保險給付要件認定 | (determination_id) | assessment_case_id, effective_on, result_code, assessed_at, assessor_ref | BR-29 條件成立時符合 |
+| [`assessment_relations`](#tbl-assessment_relations)　認定前後關係 | (previous_id,replacement_id) | relation_type, reason | BR-29 條件成立時符合 |
+| [`assessment_evidence`](#tbl-assessment_evidence)　給付要件認定憑據 |(determination_id,evidence_id)|全為主屬性|通過¹|
+| [`assessment_diagnoses`](#tbl-assessment_diagnoses)　採信診斷 |(determination_id,fact_version_id)|全為主屬性|通過¹|
+| [`assessment_procedures`](#tbl-assessment_procedures)　採信手術 |(determination_id,procedure_id)|全為主屬性|通過¹|
+| [`assessment_observations`](#tbl-assessment_observations)　採信量測 |(determination_id,assessment_id,instrument_code,version_code,metric_code)|全為主屬性|通過¹|
 
 <a id="nf-19"></a>
 
 ### 19　理算基準與採信
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `claim_calculations` | (run_id) | review_unit_id, rule_version_id, basis_on, knowledge_at, calculated_at, snapshot_id, prepared_by | BR-11 條件成立時符合 |
-| `run_basis_dates` | (run_id, purpose, basis_on) | evidence_id | BR-20 條件成立時符合 |
-| `run_terms` | (run_id, modifier_id) | result_code, reason | BR-20 條件成立時符合 |
-| `run_group_basis` | (run_id) | assignment_id, enrollment_id | BR-16 條件成立時符合 |
-| `run_identities` | (run_id, identity_entry_id, reviewed_at) | 全為主屬性 | BR-20 條件成立時符合 |
-| `run_incidents` | (run_id, revision_id) | 全為主屬性 | BR-11 條件成立時符合 |
-| `run_evidence` | (run_id, evidence_id) | 全為主屬性 | BR-11 條件成立時符合 |
-| `run_assessments` | (run_id,determination_id) | basis_role | BR-29 條件成立時符合 |
+| [`claim_calculations`](#tbl-claim_calculations)　理賠理算 | (run_id) | review_unit_id, rule_version_id, basis_on, knowledge_at, calculated_at, snapshot_id, prepared_by | BR-11 條件成立時符合 |
+| [`run_basis_dates`](#tbl-run_basis_dates)　理算基準日 | (run_id, purpose, basis_on) | evidence_id | BR-20 條件成立時符合 |
+| [`run_terms`](#tbl-run_terms)　修改條款判斷 | (run_id, modifier_id) | result_code, reason | BR-20 條件成立時符合 |
+| [`run_group_basis`](#tbl-run_group_basis)　團險理算依據 | (run_id) | assignment_id, enrollment_id | BR-16 條件成立時符合 |
+| [`run_identities`](#tbl-run_identities)　理算採用身分查證 | (run_id, identity_entry_id, reviewed_at) | 全為主屬性 | BR-20 條件成立時符合 |
+| [`run_incidents`](#tbl-run_incidents)　理算採用事故 | (run_id, revision_id) | 全為主屬性 | BR-11 條件成立時符合 |
+| [`run_evidence`](#tbl-run_evidence)　理算憑據 | (run_id, evidence_id) | 全為主屬性 | BR-11 條件成立時符合 |
+| [`run_assessments`](#tbl-run_assessments)　理算採信認定 | (run_id,determination_id) | basis_role | BR-29 條件成立時符合 |
 
 <a id="nf-20"></a>
 
 ### 20　理算與前項給付
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `calculation_inputs` | (run_id, input_code, item_no) | number_value, code_value | BR-11 條件成立時符合 |
-| `input_evidence` | (run_id, input_code, item_no, evidence_id) | 全為主屬性 | BR-20 條件成立時符合 |
-| `calculation_items` | (run_id, line_no) | component_code, amount | BR-11 條件成立時符合 |
-| `calculation_prior_awards` | (run_id,source_decision_id) | line_no | BR-30 條件成立時符合 |
-| `calculation_adjustments` | (run_id, adjustment_no) | delta_amount, reason, actor_ref | BR-11 條件成立時符合 |
-| `run_expenses` | (run_id, receipt_ref, line_no, encounter_id) | recognized | BR-19 條件成立時符合 |
-| `benefit_eligibility_periods` | (run_id, valid_from) | valid_until, state_code | BR-11 條件成立時符合 |
-| `run_limits` | (run_id, account_ref) | target_usage, basis_ref | BR-19 條件成立時符合 |
-|limit_bases|(run_id,program_ref,evidence_id,source_line)|basis_on, usage_qty|通過¹|
+| [`calculation_inputs`](#tbl-calculation_inputs)　理算輸入 | (run_id, input_code, item_no) | number_value, code_value | BR-11 條件成立時符合 |
+| [`input_evidence`](#tbl-input_evidence)　理算輸入憑據 | (run_id, input_code, item_no, evidence_id) | 全為主屬性 | BR-20 條件成立時符合 |
+| [`calculation_items`](#tbl-calculation_items)　理算明細 | (run_id, line_no) | component_code, amount | BR-11 條件成立時符合 |
+| [`calculation_prior_awards`](#tbl-calculation_prior_awards)　理算引用的其他項目核定 | (run_id,source_decision_id) | line_no | BR-30 條件成立時符合 |
+| [`calculation_adjustments`](#tbl-calculation_adjustments)　理算調整 | (run_id, adjustment_no) | delta_amount, reason, actor_ref | BR-11 條件成立時符合 |
+| [`run_expenses`](#tbl-run_expenses)　理算認列費用 | (run_id, receipt_ref, line_no, encounter_id) | recognized | BR-19 條件成立時符合 |
+| [`benefit_eligibility_periods`](#tbl-benefit_eligibility_periods)　持續給付資格期間 | (run_id, valid_from) | valid_until, state_code | BR-11 條件成立時符合 |
+| [`run_limits`](#tbl-run_limits)　理算限額用量 | (run_id, account_ref) | target_usage, basis_ref | BR-19 條件成立時符合 |
+| [`limit_bases`](#tbl-limit_bases)　限額分攤依據 |(run_id,program_ref,evidence_id,source_line)|basis_on, usage_qty|通過¹|
 
 <a id="nf-21"></a>
 
 ### 21　覆核與例外
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|review_candidates|(claim_id,coverage_id,benefit_ref,procedure_id)|evidence_id|通過¹|
-|candidate_results|(claim_id,coverage_id,benefit_ref,procedure_id,reviewed_at)|review_unit_id, reason, reviewer_ref|通過¹|
-| `run_reviews` | (run_id, step_no) | stage_code, actor_ref, reviewed_at, authority_ref, result_code | BR-18 條件成立時符合 |
-|rule_conclusions|(run_id)|outcome, evidence_id|通過¹|
-|decision_exceptions|(run_id)|approved_code, authority_ref, reason, evidence_id|通過¹|
+| [`review_candidates`](#tbl-review_candidates)　候選手術 |(claim_id,coverage_id,benefit_ref,procedure_id)|evidence_id|通過¹|
+| [`candidate_results`](#tbl-candidate_results)　候選手術處理結果 |(claim_id,coverage_id,benefit_ref,procedure_id,reviewed_at)|review_unit_id, reason, reviewer_ref|通過¹|
+| [`run_reviews`](#tbl-run_reviews)　理算覆核 | (run_id, step_no) | stage_code, actor_ref, reviewed_at, authority_ref, result_code | BR-18 條件成立時符合 |
+| [`rule_conclusions`](#tbl-rule_conclusions)　規則建議結果 |(run_id)|outcome, evidence_id|通過¹|
+| [`decision_exceptions`](#tbl-decision_exceptions)　例外核准 |(run_id)|approved_code, authority_ref, reason, evidence_id|通過¹|
 
 <a id="nf-22"></a>
 
 ### 22　核賠與通知
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `claim_decisions` | (decision_id)、(run_id) | cash_entitlement, prior_decision_id, decided_at, decision_code, reason, reviewer_ref | BR-05 條件成立時符合 |
-| `decision_evidence` | (decision_id, evidence_id) | weight_code, reason | BR-08 條件成立時符合 |
-| `decision_causes` | (decision_id, incident_id, cause_code) | finding_code | BR-06 條件成立時符合 |
-| `decision_checks` | (decision_id, check_id) | basis_role | BR-06 條件成立時符合 |
-| `decision_seals` | (decision_id) | sealed_at | BR-18 條件成立時符合 |
-| `decision_notices` | (decision_id, recipient_id, evidence_id) | 全為主屬性 | BR-21 條件成立時符合 |
-| `limit_movements` | (decision_id, account_ref) | delta_amount | BR-11 條件成立時符合 |
+| [`claim_decisions`](#tbl-claim_decisions)　理賠決定 | (decision_id)、(run_id) | cash_entitlement, prior_decision_id, decided_at, decision_code, reason, reviewer_ref | BR-05 條件成立時符合 |
+| [`decision_evidence`](#tbl-decision_evidence)　理賠決定憑據 | (decision_id, evidence_id) | weight_code, reason | BR-08 條件成立時符合 |
+| [`decision_causes`](#tbl-decision_causes)　核賠採用事故原因 | (decision_id, incident_id, cause_code) | finding_code | BR-06 條件成立時符合 |
+| [`decision_checks`](#tbl-decision_checks)　核賠採用專項查證 | (decision_id, check_id) | basis_role | BR-06 條件成立時符合 |
+| [`decision_seals`](#tbl-decision_seals)　理賠決定封存 | (decision_id) | sealed_at | BR-18 條件成立時符合 |
+| [`decision_notices`](#tbl-decision_notices)　理賠決定通知 | (decision_id, recipient_id, evidence_id) | 全為主屬性 | BR-21 條件成立時符合 |
+| [`limit_movements`](#tbl-limit_movements)　限額異動 | (decision_id, account_ref) | delta_amount | BR-11 條件成立時符合 |
 
 <a id="nf-23"></a>
 
 ### 23　給付權利與義務
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `beneficiary_findings` | (decision_id, beneficiary_id) | basis_code, result_code, right_amount | BR-07 條件成立時符合 |
-| `beneficiary_finding_evidence` | (decision_id, beneficiary_id, evidence_id) | 全為主屬性 | BR-08 條件成立時符合 |
-|benefit_obligations|(obligation_id) 或 (review_unit_id,obligation_ref)|全為主屬性|通過¹|
-|period_rights|(decision_id,beneficiary_id,obligation_id)|amount|通過¹|
-| `awarded_benefits` | (benefit_id)、(decision_id, benefit_kind) | 全為主屬性 | BR-12 條件成立時符合 |
-| `premium_waivers` | (benefit_id, premium_ref, starts_on) | ends_before | BR-06 條件成立時符合 |
-| `waiver_events` | (benefit_id, premium_ref, starts_on, effective_on) | state_code, evidence_id | BR-21 條件成立時符合 |
-| `fund_redemptions` | (trade_ref) | decision_id, fund_ref, valuation_on, units, proceeds | BR-06 條件成立時符合 |
+| [`beneficiary_findings`](#tbl-beneficiary_findings)　給付權利人認定 | (decision_id, beneficiary_id) | basis_code, result_code, right_amount | BR-07 條件成立時符合 |
+| [`beneficiary_finding_evidence`](#tbl-beneficiary_finding_evidence)　給付權利認定憑據 | (decision_id, beneficiary_id, evidence_id) | 全為主屬性 | BR-08 條件成立時符合 |
+| [`benefit_obligations`](#tbl-benefit_obligations)　保險給付義務 |(obligation_id) 或 (review_unit_id,obligation_ref)|全為主屬性|通過¹|
+| [`period_rights`](#tbl-period_rights)　各版給付權利 |(decision_id,beneficiary_id,obligation_id)|amount|通過¹|
+| [`awarded_benefits`](#tbl-awarded_benefits)　核定給付內容 | (benefit_id)、(decision_id, benefit_kind) | 全為主屬性 | BR-12 條件成立時符合 |
+| [`premium_waivers`](#tbl-premium_waivers)　保費豁免 | (benefit_id, premium_ref, starts_on) | ends_before | BR-06 條件成立時符合 |
+| [`waiver_events`](#tbl-waiver_events)　豁免狀態異動 | (benefit_id, premium_ref, starts_on, effective_on) | state_code, evidence_id | BR-21 條件成立時符合 |
+| [`fund_redemptions`](#tbl-fund_redemptions)　基金贖回 | (trade_ref) | decision_id, fund_ref, valuation_on, units, proceeds | BR-06 條件成立時符合 |
 
 <a id="nf-24"></a>
 
 ### 24　分期與分配
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `benefit_installments` | (installment_id)、(benefit_id, installment_no) | due_on, approved_amount, entitlement_on, obligation_id | BR-07 條件成立時符合 |
-| `installment_checks` | (installment_id, check_id) | 全為主屬性 | BR-07 條件成立時符合 |
-| `installment_events` | (installment_id, event_no) | state_code, evidence_id | BR-21 條件成立時符合 |
-| `benefit_allocations` | (allocation_id)、(installment_id, beneficiary_id) | principal | BR-07 條件成立時符合 |
-| `settlement_adjustments` | (allocation_id, adjustment_ref) | adjustment_code, amount | BR-07 條件成立時符合 |
+| [`benefit_installments`](#tbl-benefit_installments)　保險給付期次 | (installment_id)、(benefit_id, installment_no) | due_on, approved_amount, entitlement_on, obligation_id | BR-07 條件成立時符合 |
+| [`installment_checks`](#tbl-installment_checks)　期次專項查證 | (installment_id, check_id) | 全為主屬性 | BR-07 條件成立時符合 |
+| [`installment_events`](#tbl-installment_events)　期次付款管制 | (installment_id, event_no) | state_code, evidence_id | BR-21 條件成立時符合 |
+| [`benefit_allocations`](#tbl-benefit_allocations)　給付權利人分配明細 | (allocation_id)、(installment_id, beneficiary_id) | principal | BR-07 條件成立時符合 |
+| [`settlement_adjustments`](#tbl-settlement_adjustments)　給付結算調整 | (allocation_id, adjustment_ref) | adjustment_code, amount | BR-07 條件成立時符合 |
 
 <a id="nf-25"></a>
 
 ### 25　遲延利息
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|late_interest_calculations|(calculation_id) 或 (allocation_id,calculated_at)|deadline_id, until_on, evidence_id|通過¹|
-|interest_suspensions|(calculation_id,from_on)|until_on, reason_code, evidence_id|通過¹|
-|interest_segments|(calculation_id,from_on)|until_on, principal, annual_rate, amount|通過¹|
-|late_interest_decisions|(calculation_id)|decided_at, reviewer_ref, amount, reason, authorization_ref|通過¹|
+| [`late_interest_calculations`](#tbl-late_interest_calculations)　遲延利息理算 |(calculation_id) 或 (allocation_id,calculated_at)|deadline_id, until_on, evidence_id|通過¹|
+| [`interest_suspensions`](#tbl-interest_suspensions)　停計期間 |(calculation_id,from_on)|until_on, reason_code, evidence_id|通過¹|
+| [`interest_segments`](#tbl-interest_segments)　計息區段 |(calculation_id,from_on)|until_on, principal, annual_rate, amount|通過¹|
+| [`late_interest_decisions`](#tbl-late_interest_decisions)　遲延利息核定 |(calculation_id)|decided_at, reviewer_ref, amount, reason, authorization_ref|通過¹|
 
 <a id="nf-26"></a>
 
 ### 26　付款與退匯
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `settlement_authorizations` | (authorization_ref) | allocation_id, adjustment_code, amount, approver_ref, evidence_id, accrual_from, accrual_until | BR-21 條件成立時符合 |
-| `fx_confirmations` | (instruction_id) | rate, rounding_scale, evidence_id | BR-21 條件成立時符合 |
-| `payment_instructions` | (instruction_id)、(idempotency_key) | payee_id, currency_code, requested_amount | BR-13 條件成立時符合 |
-| `instruction_lines` | (instruction_id, allocation_id) | reserved_amount, interest_amount | BR-13 條件成立時符合 |
-| `payment_events` | (instruction_id, event_no) | state_code, occurred_at, actor_ref, reason | BR-12 條件成立時符合 |
-| `payouts` | (payment_ref)、(instruction_id) | payee_id, paid_on, currency_code, paid_amount | BR-07 條件成立時符合 |
-| `payout_lines` | (payment_ref, allocation_id) | settled_amount | BR-07 條件成立時符合 |
-| `payout_reversals` | (payment_ref)、(reversal_ref) | reversed_on, reason | BR-13 條件成立時符合 |
-|interest_returns|(receipt_ref)|allocation_id, received_on, amount|通過¹|
+| [`settlement_authorizations`](#tbl-settlement_authorizations)　結算調整授權 | (authorization_ref) | allocation_id, adjustment_code, amount, approver_ref, evidence_id, accrual_from, accrual_until | BR-21 條件成立時符合 |
+| [`fx_confirmations`](#tbl-fx_confirmations)　匯率確認 | (instruction_id) | rate, rounding_scale, evidence_id | BR-21 條件成立時符合 |
+| [`payment_instructions`](#tbl-payment_instructions)　付款指示 | (instruction_id)、(idempotency_key) | payee_id, currency_code, requested_amount | BR-13 條件成立時符合 |
+| [`instruction_lines`](#tbl-instruction_lines)　付款指示明細 | (instruction_id, allocation_id) | reserved_amount, interest_amount | BR-13 條件成立時符合 |
+| [`payment_events`](#tbl-payment_events)　付款狀態異動 | (instruction_id, event_no) | state_code, occurred_at, actor_ref, reason | BR-12 條件成立時符合 |
+| [`payouts`](#tbl-payouts)　實際付款 | (payment_ref)、(instruction_id) | payee_id, paid_on, currency_code, paid_amount | BR-07 條件成立時符合 |
+| [`payout_lines`](#tbl-payout_lines)　實付明細 | (payment_ref, allocation_id) | settled_amount | BR-07 條件成立時符合 |
+| [`payout_reversals`](#tbl-payout_reversals)　付款沖正 | (payment_ref)、(reversal_ref) | reversed_on, reason | BR-13 條件成立時符合 |
+| [`interest_returns`](#tbl-interest_returns)　溢付利息收回 |(receipt_ref)|allocation_id, received_on, amount|通過¹|
 
 <a id="nf-27"></a>
 
 ### 27　追收與抵銷
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `claim_recoveries` | (recovery_id) | review_unit_id, recovery_kind, counterparty_id, basis_ref, expected_amount | BR-13 條件成立時符合 |
-| `decision_recoveries` | (recovery_id) | decision_id | BR-13 條件成立時符合 |
-| `recovery_sources` | (recovery_id, payment_ref, allocation_id) | amount | BR-19 條件成立時符合 |
-| `decision_offsets` | (allocation_id, adjustment_ref) | decision_id | BR-13 條件成立時符合 |
-| `collection_authorities` | (instruction_id, allocation_id, evidence_id) | 全為主屬性 | BR-19 條件成立時符合 |
-|recovery_releases|(decision_id,recovery_id,payment_ref,allocation_id)|amount|通過¹|
-| `recovery_receipts` | (receipt_key) | recovery_id, received_on, amount | BR-13 條件成立時符合 |
-|recovery_applications|(receipt_key,payment_ref,allocation_id)|amount|通過¹|
+| [`claim_recoveries`](#tbl-claim_recoveries)　理賠回收 | (recovery_id) | review_unit_id, recovery_kind, counterparty_id, basis_ref, expected_amount | BR-13 條件成立時符合 |
+| [`decision_recoveries`](#tbl-decision_recoveries)　改判追收 | (recovery_id) | decision_id | BR-13 條件成立時符合 |
+| [`recovery_sources`](#tbl-recovery_sources)　追收來源 | (recovery_id, payment_ref, allocation_id) | amount | BR-19 條件成立時符合 |
+| [`decision_offsets`](#tbl-decision_offsets)　改判沖減 | (allocation_id, adjustment_ref) | decision_id | BR-13 條件成立時符合 |
+| [`collection_authorities`](#tbl-collection_authorities)　代領授權 | (instruction_id, allocation_id, evidence_id) | 全為主屬性 | BR-19 條件成立時符合 |
+| [`recovery_releases`](#tbl-recovery_releases)　追收沖銷 |(decision_id,recovery_id,payment_ref,allocation_id)|amount|通過¹|
+| [`recovery_receipts`](#tbl-recovery_receipts)　理賠回收款實收 | (receipt_key) | recovery_id, received_on, amount | BR-13 條件成立時符合 |
+| [`recovery_applications`](#tbl-recovery_applications)　回收款分攤 |(receipt_key,payment_ref,allocation_id)|amount|通過¹|
 
 <a id="nf-28"></a>
 
 ### 28　會計與結案後複查
 
-|資料表|候選鍵|非主屬性|規則與 3NF|
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `review_cases` | (review_id) | review_unit_id, review_kind, opened_at | BR-18 條件成立時符合 |
-| `review_evidence` | (review_id, evidence_id) | 全為主屬性 | BR-21 條件成立時符合 |
-| `review_decisions` | (review_id) | decision_id | BR-18 條件成立時符合 |
-| `review_outcomes` | (review_id) | closed_at, result_code, replacement_id | BR-18 條件成立時符合 |
+| [`review_cases`](#tbl-review_cases)　審查事項 | (review_id) | review_unit_id, review_kind, opened_at | BR-18 條件成立時符合 |
+| [`review_evidence`](#tbl-review_evidence)　審查憑據 | (review_id, evidence_id) | 全為主屬性 | BR-21 條件成立時符合 |
+| [`review_decisions`](#tbl-review_decisions)　審查所涉原決定 | (review_id) | decision_id | BR-18 條件成立時符合 |
+| [`review_outcomes`](#tbl-review_outcomes)　審查結論 | (review_id) | closed_at, result_code, replacement_id | BR-18 條件成立時符合 |
 
 <a id="cases"></a>
 
@@ -5473,7 +6344,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 兩版擇一，使用獨立空白 schema、受信任的搜尋路徑與 PL/pgSQL。交易一律採 SERIALIZABLE。已做文字及結構靜態檢查，未執行 SQL 或渲染 Mermaid。
 
 ```sql
--- 1 主體與組織 · 主體
+-- 1 主體與組織 · parties　主體
 create table parties (
     party_id uuid not null,
     party_kind text not null,
@@ -5486,7 +6357,7 @@ create table parties (
     check (lock_version >= 1)
 );
 
--- 1 主體與組織 · 自然人
+-- 1 主體與組織 · persons　自然人
 create table persons (
     party_id uuid not null,
     birth_date date,
@@ -5498,7 +6369,7 @@ create table persons (
     check (lock_version >= 1)
 );
 
--- 1 主體與組織 · 主體識別資料
+-- 1 主體與組織 · party_identifiers　主體識別資料
 create table party_identifiers (
     party_id uuid not null,
     identifier_scheme text not null,
@@ -5509,14 +6380,14 @@ create table party_identifiers (
     check (btrim(identifier_value) <> '')
 );
 
--- 1 主體與組織 · 組織
+-- 1 主體與組織 · organizations　組織
 create table organizations (
     party_id uuid not null,
     primary key (party_id),
     foreign key (party_id) references parties (party_id) on delete restrict
 );
 
--- 1 主體與組織 · 組織單位
+-- 1 主體與組織 · organization_units　組織單位
 create table organization_units (
     unit_id uuid not null,
     organization_id uuid not null,
@@ -5527,7 +6398,7 @@ create table organization_units (
     check (btrim(unit_code) <> '')
 );
 
--- 1 主體與組織 · 單位名稱
+-- 1 主體與組織 · unit_names　單位名稱
 create table unit_names (
     unit_id uuid not null,
     valid_from date not null,
@@ -5538,7 +6409,7 @@ create table unit_names (
     check (btrim(unit_name) <> '')
 );
 
--- 1 主體與組織 · 單位關聯
+-- 1 主體與組織 · organization_unit_relations　單位關聯
 create table organization_unit_relations (
     child_unit_id uuid not null,
     valid_from date not null,
@@ -5550,7 +6421,7 @@ create table organization_unit_relations (
     check (parent_unit_id <> child_unit_id)
 );
 
--- 1 主體與組織 · 組織角色
+-- 1 主體與組織 · party_roles　組織角色
 create table party_roles (
     party_id uuid not null,
     organization_id uuid not null,
@@ -5565,7 +6436,7 @@ create table party_roles (
     check (valid_until is null or valid_until >= valid_from)
 );
 
--- 1 主體與組織 · 任職及成員歸屬
+-- 1 主體與組織 · party_assignments　任職及成員歸屬
 create table party_assignments (
     assignment_id uuid not null,
     party_id uuid not null,
@@ -5582,7 +6453,7 @@ create table party_assignments (
     check (valid_until is null or valid_until >= valid_from)
 );
 
--- 2 憑據與身分查證 · 憑據來源
+-- 2 憑據與身分查證 · evidence_sources　憑據來源
 create table evidence_sources (
     source_code text not null,
     source_name text not null,
@@ -5593,7 +6464,7 @@ create table evidence_sources (
     check (lock_version >= 1)
 );
 
--- 2 憑據與身分查證 · 憑據類別
+-- 2 憑據與身分查證 · evidence_types　憑據類別
 create table evidence_types (
     type_code text not null,
     type_name text not null,
@@ -5604,7 +6475,7 @@ create table evidence_types (
     check (lock_version >= 1)
 );
 
--- 2 憑據與身分查證 · 來源憑據
+-- 2 憑據與身分查證 · evidence_records　來源憑據
 create table evidence_records (
     evidence_id uuid not null,
     source_code text not null,
@@ -5624,7 +6495,7 @@ create table evidence_records (
     check (btrim(type_code) <> '')
 );
 
--- 2 憑據與身分查證 · 待查證身分記載
+-- 2 憑據與身分查證 · identity_evidence　待查證身分記載
 create table identity_evidence (
     identity_entry_id uuid not null,
     evidence_id uuid not null,
@@ -5646,7 +6517,7 @@ create table identity_evidence (
     check (party_kind = 'PERSON' or (birth_date is null and gender_code is null))
 );
 
--- 2 憑據與身分查證 · 身分查證結果
+-- 2 憑據與身分查證 · identity_reviews　身分查證結果
 create table identity_reviews (
     identity_entry_id uuid not null,
     reviewed_at timestamptz not null,
@@ -5660,7 +6531,7 @@ create table identity_reviews (
     check (btrim(reason) <> '')
 );
 
--- 2 憑據與身分查證 · 身分查證憑據
+-- 2 憑據與身分查證 · identity_review_evidence　身分查證憑據
 create table identity_review_evidence (
     identity_entry_id uuid not null,
     reviewed_at timestamptz not null,
@@ -5670,7 +6541,7 @@ create table identity_review_evidence (
     foreign key (identity_entry_id, reviewed_at) references identity_reviews (identity_entry_id, reviewed_at) on delete restrict
 );
 
--- 3 契約與承保對象 · 保險契約版本
+-- 3 契約與承保對象 · policy_versions　保險契約版本
 create table policy_versions (
     policy_version_ref text not null,
     policy_ref text not null,
@@ -5682,7 +6553,7 @@ create table policy_versions (
     check (btrim(version_code) <> '')
 );
 
--- 3 契約與承保對象 · 保險契約關係人
+-- 3 契約與承保對象 · policy_roles　保險契約關係人
 create table policy_roles (
     policy_version_ref text not null,
     party_id uuid not null,
@@ -5694,7 +6565,7 @@ create table policy_roles (
     check (btrim(role_code) <> '')
 );
 
--- 4 險種、附約與給付項目 · 承保項目
+-- 4 險種、附約與給付項目 · policy_coverages　承保項目
 create table policy_coverages (
     coverage_id uuid not null,
     policy_version_ref text not null,
@@ -5714,7 +6585,7 @@ create table policy_coverages (
     check (component_kind in ('BASE','RIDER','ENDORSEMENT'))
 );
 
--- 4 險種、附約與給付項目 · 承保對象
+-- 4 險種、附約與給付項目 · coverage_subjects　承保對象
 create table coverage_subjects (
     coverage_id uuid not null,
     party_id uuid not null,
@@ -5723,7 +6594,7 @@ create table coverage_subjects (
     foreign key (party_id) references persons (party_id) on delete restrict
 );
 
--- 4 險種、附約與給付項目 · 承保項目關聯
+-- 4 險種、附約與給付項目 · coverage_relations　承保項目關聯
 create table coverage_relations (
     coverage_id uuid not null,
     related_coverage_id uuid not null,
@@ -5736,7 +6607,7 @@ create table coverage_relations (
     check (relation_code in ('ATTACHED','MODIFIES'))
 );
 
--- 4 險種、附約與給付項目 · 承保效力異動
+-- 4 險種、附約與給付項目 · coverage_effectivity　承保效力異動
 create table coverage_effectivity (
     coverage_id uuid not null,
     effective_on date not null,
@@ -5748,7 +6619,7 @@ create table coverage_effectivity (
     check (status_code in ('ACTIVE','SUSPENDED','ENDED'))
 );
 
--- 4 險種、附約與給付項目 · 給付種類
+-- 4 險種、附約與給付項目 · benefit_types　給付種類
 create table benefit_types (
     benefit_code text not null,
     benefit_name text not null,
@@ -5757,7 +6628,7 @@ create table benefit_types (
     check (btrim(benefit_name) <> '')
 );
 
--- 4 險種、附約與給付項目 · 保險給付項目
+-- 4 險種、附約與給付項目 · coverage_benefits　保險給付項目
 create table coverage_benefits (
     coverage_id uuid not null,
     benefit_ref text not null,
@@ -5773,7 +6644,7 @@ create table coverage_benefits (
     check (btrim(expense_pool) <> '')
 );
 
--- 4 險種、附約與給付項目 · 給付條款適用
+-- 4 險種、附約與給付項目 · benefit_term_applications　給付條款適用
 create table benefit_term_applications (
     coverage_id uuid not null,
     benefit_ref text not null,
@@ -5785,7 +6656,7 @@ create table benefit_term_applications (
     check (coverage_id <> modifier_id)
 );
 
--- 4 險種、附約與給付項目 · 給付適用對象
+-- 4 險種、附約與給付項目 · benefit_subjects　給付適用對象
 create table benefit_subjects (
     coverage_id uuid not null,
     benefit_ref text not null,
@@ -5796,7 +6667,7 @@ create table benefit_subjects (
     check (btrim(benefit_ref) <> '')
 );
 
--- 5 團險與方案 · 團險承保單位
+-- 5 團險與方案 · group_coverage_units　團險承保單位
 create table group_coverage_units (
     coverage_id uuid not null,
     unit_id uuid not null,
@@ -5807,7 +6678,7 @@ create table group_coverage_units (
     check (btrim(plan_ref) <> '')
 );
 
--- 5 團險與方案 · 團險加退保
+-- 5 團險與方案 · group_enrollments　團險加退保
 create table group_enrollments (
     enrollment_id uuid not null,
     coverage_id uuid not null,
@@ -5824,7 +6695,7 @@ create table group_enrollments (
     check (valid_until is null or valid_until >= valid_from)
 );
 
--- 5 團險與方案 · 加退保憑據
+-- 5 團險與方案 · enrollment_evidence　加退保憑據
 create table enrollment_evidence (
     enrollment_id uuid not null,
     evidence_id uuid not null,
@@ -5833,7 +6704,7 @@ create table enrollment_evidence (
     foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 5 團險與方案 · 團險方案給付
+-- 5 團險與方案 · plan_benefits　團險方案給付
 create table plan_benefits (
     plan_ref text not null,
     coverage_id uuid not null,
@@ -5844,7 +6715,7 @@ create table plan_benefits (
     check (btrim(benefit_ref) <> '')
 );
 
--- 6 給付規則與判準 · 理算規則版本
+-- 6 給付規則與判準 · calculation_rule_versions　理算規則版本
 create table calculation_rule_versions (
     rule_version_id uuid not null,
     rule_code text not null,
@@ -5862,7 +6733,7 @@ create table calculation_rule_versions (
     check (valid_until > valid_from)
 );
 
--- 6 給付規則與判準 · 保險給付規則
+-- 6 給付規則與判準 · benefit_rules　保險給付規則
 create table benefit_rules (
     coverage_id uuid not null,
     benefit_ref text not null,
@@ -5873,7 +6744,7 @@ create table benefit_rules (
     check (btrim(benefit_ref) <> '')
 );
 
--- 6 給付規則與判準 · 規則包修改條款
+-- 6 給付規則與判準 · rule_modifiers　規則包修改條款
 create table rule_modifiers (
     rule_version_id uuid not null,
     modifier_id uuid not null,
@@ -5882,7 +6753,7 @@ create table rule_modifiers (
     foreign key (modifier_id) references policy_coverages (coverage_id) on delete restrict
 );
 
--- 6 給付規則與判準 · 給付要件
+-- 6 給付規則與判準 · benefit_criteria　給付要件
 create table benefit_criteria (
     coverage_id uuid not null,
     benefit_ref text not null check (btrim(benefit_ref) <> ''),
@@ -5891,14 +6762,14 @@ create table benefit_criteria (
     foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref) on delete restrict
 );
 
--- 6 給付規則與判準 · 判準允許結果
+-- 6 給付規則與判準 · criterion_outcomes　判準允許結果
 create table criterion_outcomes (
     criterion_ref text not null check (btrim(criterion_ref) <> ''),
     result_code text not null check (btrim(result_code) <> ''),
     primary key (criterion_ref,result_code)
 );
 
--- 6 給付規則與判準 · 給付項目協調規則
+-- 6 給付規則與判準 · benefit_coordination_rules　給付項目協調規則
 create table benefit_coordination_rules (
     coverage_id uuid not null,
     benefit_ref text not null,
@@ -5908,7 +6779,7 @@ create table benefit_coordination_rules (
     foreign key (coverage_id,benefit_ref,rule_version_id) references benefit_rules (coverage_id,benefit_ref,rule_version_id)
 );
 
--- 6 給付規則與判準 · 給付項目間的扣抵與互斥
+-- 6 給付規則與判準 · benefit_dependencies　給付項目間的扣抵與互斥
 create table benefit_dependencies (
     coverage_id uuid not null,
     benefit_ref text not null,
@@ -5921,7 +6792,7 @@ create table benefit_dependencies (
     check ((coverage_id,benefit_ref)<>(source_coverage_id,source_benefit_ref))
 );
 
--- 6 給付規則與判準 · 給付期限規則
+-- 6 給付規則與判準 · benefit_deadline_rules　給付期限規則
 create table benefit_deadline_rules (
     coverage_id uuid not null,
     benefit_ref text not null check (btrim(benefit_ref) <> ''),
@@ -5930,7 +6801,7 @@ create table benefit_deadline_rules (
     foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref) on delete restrict
 );
 
--- 6 給付規則與判準 · 必要覆核
+-- 6 給付規則與判準 · required_reviews　必要覆核
 create table required_reviews (
     rule_version_id uuid not null,
     stage_code text not null,
@@ -5939,7 +6810,7 @@ create table required_reviews (
     check (btrim(stage_code) <> '')
 );
 
--- 6 給付規則與判準 · 純實支給付項目
+-- 6 給付規則與判準 · expense_caps　純實支給付項目
 create table expense_caps (
     coverage_id uuid not null,
     benefit_ref text not null check (btrim(benefit_ref) <> ''),
@@ -5947,7 +6818,7 @@ create table expense_caps (
     foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref) on delete restrict
 );
 
--- 7 限額設定 · 限額制度
+-- 7 限額設定 · limit_programs　限額制度
 create table limit_programs (
     program_ref text not null,
     scope_kind text not null,
@@ -5964,7 +6835,7 @@ create table limit_programs (
     check ((unit_code='AMOUNT')=(currency_code is not null))
 );
 
--- 7 限額設定 · 給付適用限額
+-- 7 限額設定 · coverage_limits　給付適用限額
 create table coverage_limits (
     coverage_id uuid not null,
     benefit_ref text not null,
@@ -5976,7 +6847,7 @@ create table coverage_limits (
     check (btrim(program_ref) <> '')
 );
 
--- 8 受理與分案 · 理賠申請
+-- 8 受理與分案 · claim_submissions　理賠申請
 create table claim_submissions (
     submission_id uuid not null,
     received_at timestamptz not null,
@@ -5985,7 +6856,7 @@ create table claim_submissions (
     check (lock_version >= 1)
 );
 
--- 8 受理與分案 · 理賠請求項目
+-- 8 受理與分案 · submission_items　理賠請求項目
 create table submission_items (
     item_id uuid not null,
     submission_id uuid not null,
@@ -5997,7 +6868,7 @@ create table submission_items (
     check (lock_version >= 1)
 );
 
--- 8 受理與分案 · 請求項目關係人
+-- 8 受理與分案 · item_parties　請求項目關係人
 create table item_parties (
     item_id uuid not null,
     party_id uuid not null,
@@ -6008,7 +6879,7 @@ create table item_parties (
     check (btrim(role_code) <> '')
 );
 
--- 8 受理與分案 · 請求項目憑據
+-- 8 受理與分案 · item_evidence　請求項目憑據
 create table item_evidence (
     item_id uuid not null,
     evidence_id uuid not null,
@@ -6017,7 +6888,7 @@ create table item_evidence (
     foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 8 受理與分案 · 理賠案件
+-- 8 受理與分案 · policy_claims　理賠案件
 create table policy_claims (
     claim_id uuid not null,
     policy_version_ref text not null,
@@ -6030,7 +6901,7 @@ create table policy_claims (
     check (lock_version >= 1)
 );
 
--- 8 受理與分案 · 請求項目分案
+-- 8 受理與分案 · claim_item_assignments　請求項目分案
 create table claim_item_assignments (
     claim_id uuid not null,
     item_id uuid not null,
@@ -6040,7 +6911,7 @@ create table claim_item_assignments (
     foreign key (item_id) references submission_items (item_id) on delete restrict
 );
 
--- 8 受理與分案 · 案件關聯
+-- 8 受理與分案 · claim_links　案件關聯
 create table claim_links (
     claim_id uuid not null,
     related_id uuid not null,
@@ -6052,7 +6923,7 @@ create table claim_links (
     check (claim_id<>related_id and link_code in ('SPLIT','MERGE','TRANSFER'))
 );
 
--- 8 受理與分案 · 案件採用身分查證
+-- 8 受理與分案 · claim_identities　案件採用身分查證
 create table claim_identities (
     claim_id uuid not null,
     identity_entry_id uuid not null,
@@ -6062,7 +6933,7 @@ create table claim_identities (
     foreign key (identity_entry_id, reviewed_at) references identity_reviews (identity_entry_id, reviewed_at) on delete restrict
 );
 
--- 8 受理與分案 · 案件比對對象
+-- 8 受理與分案 · claim_targets　案件比對對象
 create table claim_targets (
     claim_id uuid not null,
     party_id uuid not null,
@@ -6071,7 +6942,7 @@ create table claim_targets (
     foreign key (party_id) references persons (party_id) on delete restrict
 );
 
--- 8 受理與分案 · 案件狀態異動
+-- 8 受理與分案 · claim_events　案件狀態異動
 create table claim_events (
     claim_id uuid not null,
     event_no integer not null,
@@ -6087,7 +6958,7 @@ create table claim_events (
     check (event_no > 0)
 );
 
--- 9 事故與成因 · 申報事故
+-- 9 事故與成因 · incidents　申報事故
 create table incidents (
     incident_id uuid not null,
     party_id uuid not null,
@@ -6098,7 +6969,7 @@ create table incidents (
     check (lock_version >= 1)
 );
 
--- 7 限額設定 · 限額歸屬範圍
+-- 7 限額設定 · limit_scopes　限額歸屬範圍
 create table limit_scopes (
     scope_ref text not null,
     scope_kind text not null,
@@ -6117,7 +6988,7 @@ create table limit_scopes (
     check ((scope_kind='SUBJECT')=(subject_id is not null))
 );
 
--- 7 限額設定 · 限額帳戶
+-- 7 限額設定 · limit_accounts　限額帳戶
 create table limit_accounts (
     account_ref text not null,
     program_ref text not null,
@@ -6136,7 +7007,7 @@ create table limit_accounts (
     check (valid_until>valid_from and ceiling>0)
 );
 
--- 9 事故與成因 · 事故類別
+-- 9 事故與成因 · incident_categories　事故類別
 create table incident_categories (
     incident_id uuid not null,
     category_code text not null,
@@ -6145,7 +7016,7 @@ create table incident_categories (
     check (btrim(category_code) <> '')
 );
 
--- 9 事故與成因 · 事故原因
+-- 9 事故與成因 · incident_causes　事故原因
 create table incident_causes (
     incident_id uuid not null,
     cause_code text not null,
@@ -6154,7 +7025,7 @@ create table incident_causes (
     check (btrim(cause_code) <> '')
 );
 
--- 9 事故與成因 · 請求項目與事故
+-- 9 事故與成因 · item_incidents　請求項目與事故
 create table item_incidents (
     item_id uuid not null,
     incident_id uuid not null,
@@ -6163,7 +7034,7 @@ create table item_incidents (
     foreign key (incident_id) references incidents (incident_id) on delete restrict
 );
 
--- 9 事故與成因 · 事故關聯
+-- 9 事故與成因 · incident_links　事故關聯
 create table incident_links (
     prior_id uuid not null,
     subsequent_id uuid not null,
@@ -6173,7 +7044,7 @@ create table incident_links (
     check (prior_id <> subsequent_id)
 );
 
--- 9 事故與成因 · 事故版本
+-- 9 事故與成因 · incident_revisions　事故版本
 create table incident_revisions (
     revision_id uuid not null,
     incident_id uuid not null,
@@ -6184,7 +7055,7 @@ create table incident_revisions (
     foreign key (incident_id) references incidents (incident_id) on delete restrict
 );
 
--- 9 事故與成因 · 事故版本原因
+-- 9 事故與成因 · revision_causes　事故版本原因
 create table revision_causes (
     revision_id uuid not null,
     cause_code text not null,
@@ -6193,7 +7064,7 @@ create table revision_causes (
     check (btrim(cause_code) <> '')
 );
 
--- 9 事故與成因 · 事故版本憑據
+-- 9 事故與成因 · revision_evidence　事故版本憑據
 create table revision_evidence (
     revision_id uuid not null,
     evidence_id uuid not null,
@@ -6202,7 +7073,7 @@ create table revision_evidence (
     foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 10 審理單元與派案 · 給付審理事由
+-- 10 審理單元與派案 · benefit_occurrences　給付審理事由
 create table benefit_occurrences (
     claim_id uuid not null,
     coverage_id uuid not null,
@@ -6218,7 +7089,7 @@ create table benefit_occurrences (
     check (btrim(occurrence_ref) <> '')
 );
 
--- 10 審理單元與派案 · 理賠審理單元
+-- 10 審理單元與派案 · claim_review_units　理賠審理單元
 create table claim_review_units (
     review_unit_id uuid not null,
     claim_id uuid not null,
@@ -6236,7 +7107,7 @@ create table claim_review_units (
     check (lock_version >= 1)
 );
 
--- 10 審理單元與派案 · 請求與審理單元
+-- 10 審理單元與派案 · item_review_units　請求與審理單元
 create table item_review_units (
     item_id uuid not null,
     review_unit_id uuid not null,
@@ -6245,7 +7116,7 @@ create table item_review_units (
     foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
 );
 
--- 10 審理單元與派案 · 理賠請求人
+-- 10 審理單元與派案 · review_unit_claimants　理賠請求人
 create table review_unit_claimants (
     review_unit_id uuid not null,
     party_id uuid not null,
@@ -6254,7 +7125,7 @@ create table review_unit_claimants (
     foreign key (party_id) references parties (party_id) on delete restrict
 );
 
--- 10 審理單元與派案 · 審理單元與事故
+-- 10 審理單元與派案 · review_unit_incidents　審理單元與事故
 create table review_unit_incidents (
     review_unit_id uuid not null,
     incident_id uuid not null,
@@ -6263,7 +7134,7 @@ create table review_unit_incidents (
     foreign key (incident_id) references incidents (incident_id) on delete restrict
 );
 
--- 10 審理單元與派案 · 到期給付基準
+-- 10 審理單元與派案 · benefit_due_events　到期給付基準
 create table benefit_due_events (
     review_unit_id uuid not null,
     due_on date not null,
@@ -6273,7 +7144,7 @@ create table benefit_due_events (
     check (lock_version >= 1)
 );
 
--- 10 審理單元與派案 · 案件承辦單位
+-- 10 審理單元與派案 · claim_unit_assignments　案件承辦單位
 create table claim_unit_assignments (
     claim_id uuid not null,
     duty_code text not null,
@@ -6286,7 +7157,7 @@ create table claim_unit_assignments (
     check (btrim(duty_code) <> '')
 );
 
--- 10 審理單元與派案 · 審理單元狀態異動
+-- 10 審理單元與派案 · review_unit_events　審理單元狀態異動
 create table review_unit_events (
     review_unit_id uuid not null,
     event_no integer not null,
@@ -6304,7 +7175,7 @@ create table review_unit_events (
     check (event_no > 0)
 );
 
--- 10 審理單元與派案 · 審理單元限額歸屬
+-- 10 審理單元與派案 · review_unit_scopes　審理單元限額歸屬
 create table review_unit_scopes (
     review_unit_id uuid not null,
     program_ref text not null,
@@ -6319,7 +7190,7 @@ create table review_unit_scopes (
     check (btrim(scope_ref) <> '')
 );
 
--- 11 承保效力與資格 · 承保比對結果
+-- 11 承保效力與資格 · coverage_assessments　承保比對結果
 create table coverage_assessments (
     claim_id uuid not null,
     item_id uuid not null,
@@ -6337,7 +7208,7 @@ create table coverage_assessments (
     check (result_code in ('PENDING','MATCHED') or reason is not null)
 );
 
--- 12 補件與給付期限 · 理賠應備文件
+-- 12 補件與給付期限 · document_requirements　理賠應備文件
 create table document_requirements (
     requirement_id uuid not null,
     review_unit_id uuid not null,
@@ -6348,7 +7219,7 @@ create table document_requirements (
     foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
 );
 
--- 12 補件與給付期限 · 文件需求審查
+-- 12 補件與給付期限 · requirement_assessments　文件需求審查
 create table requirement_assessments (
     finding_id uuid not null,
     requirement_id uuid not null,
@@ -6360,7 +7231,7 @@ create table requirement_assessments (
     foreign key (requirement_id) references document_requirements (requirement_id) on delete restrict
 );
 
--- 12 補件與給付期限 · 文件審查憑據
+-- 12 補件與給付期限 · requirement_evidence　文件審查憑據
 create table requirement_evidence (
     finding_id uuid not null,
     evidence_id uuid not null,
@@ -6369,7 +7240,7 @@ create table requirement_evidence (
     foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 12 補件與給付期限 · 文件齊備認定
+-- 12 補件與給付期限 · completeness_assessments　文件齊備認定
 create table completeness_assessments (
     completeness_id uuid not null,
     review_unit_id uuid not null,
@@ -6381,7 +7252,7 @@ create table completeness_assessments (
     foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
 );
 
--- 12 補件與給付期限 · 理賠期限
+-- 12 補件與給付期限 · claim_deadlines　理賠期限
 create table claim_deadlines (
     deadline_id uuid not null,
     completeness_id uuid not null,
@@ -6397,7 +7268,7 @@ create table claim_deadlines (
     check (starts_on>=due_on)
 );
 
--- 12 補件與給付期限 · 期限認定憑據
+-- 12 補件與給付期限 · deadline_evidence　期限認定憑據
 create table deadline_evidence (
     deadline_id uuid not null,
     evidence_id uuid not null,
@@ -6406,7 +7277,7 @@ create table deadline_evidence (
     foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 13 準備金 · 準備金類別
+-- 13 準備金 · reserve_categories　準備金類別
 create table reserve_categories (
     category_code text not null,
     cost_type text not null,
@@ -6416,7 +7287,7 @@ create table reserve_categories (
     check (cost_type in ('INDEMNITY','EXPENSE'))
 );
 
--- 13 準備金 · 個案賠款準備金明細
+-- 13 準備金 · claim_reserve_lines　個案賠款準備金明細
 create table claim_reserve_lines (
     reserve_line_id uuid not null,
     review_unit_id uuid not null,
@@ -6428,7 +7299,7 @@ create table claim_reserve_lines (
     check (btrim(category_code) <> '')
 );
 
--- 13 準備金 · 準備金異動
+-- 13 準備金 · reserve_movements　準備金異動
 create table reserve_movements (
     posting_ref text not null,
     reserve_line_id uuid not null,
@@ -6441,7 +7312,7 @@ create table reserve_movements (
     check (delta_amount <> 0)
 );
 
--- 13 準備金 · 準備金沖正
+-- 13 準備金 · reserve_reversals　準備金沖正
 create table reserve_reversals (
     original_ref text not null,
     reversing_ref text not null,
@@ -6454,7 +7325,7 @@ create table reserve_reversals (
     check (original_ref <> reversing_ref)
 );
 
--- 14 專項查證 · 專項給付查證
+-- 14 專項查證 · benefit_checks　專項給付查證
 create table benefit_checks (
     check_id uuid not null,
     party_id uuid not null,
@@ -6468,7 +7339,7 @@ create table benefit_checks (
     check (btrim(result_code) <> '')
 );
 
--- 14 專項查證 · 查證涉及事故
+-- 14 專項查證 · check_incidents　查證涉及事故
 create table check_incidents (
     check_id uuid not null,
     incident_id uuid not null,
@@ -6477,7 +7348,7 @@ create table check_incidents (
     foreign key (incident_id) references incidents (incident_id) on delete restrict
 );
 
--- 14 專項查證 · 專項查證憑據
+-- 14 專項查證 · check_evidence　專項查證憑據
 create table check_evidence (
     check_id uuid not null,
     evidence_id uuid not null,
@@ -6486,7 +7357,7 @@ create table check_evidence (
     foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 15 診療及臨床事實 · 就醫紀錄
+-- 15 診療及臨床事實 · medical_encounters　就醫紀錄
 create table medical_encounters (
     encounter_id uuid not null,
     incident_id uuid not null,
@@ -6504,7 +7375,7 @@ create table medical_encounters (
     check (lock_version >= 1)
 );
 
--- 15 診療及臨床事實 · 病房區段
+-- 15 診療及臨床事實 · ward_segments　病房區段
 create table ward_segments (
     encounter_id uuid not null,
     started_at timestamptz not null,
@@ -6518,7 +7389,7 @@ create table ward_segments (
     check (lock_version >= 1)
 );
 
--- 15 診療及臨床事實 · 請求項目與住院
+-- 15 診療及臨床事實 · item_stays　請求項目與住院
 create table item_stays (
     item_id uuid not null,
     encounter_id uuid not null,
@@ -6527,7 +7398,7 @@ create table item_stays (
     foreign key (encounter_id) references medical_encounters (encounter_id) on delete restrict
 );
 
--- 15 診療及臨床事實 · 診斷
+-- 15 診療及臨床事實 · diagnoses　診斷
 create table diagnoses (
     incident_id uuid not null,
     diagnosis_code text not null,
@@ -6537,7 +7408,7 @@ create table diagnoses (
     check (btrim(diagnosis_code) <> '')
 );
 
--- 15 診療及臨床事實 · 診斷憑據
+-- 15 診療及臨床事實 · diagnosis_evidence　診斷憑據
 create table diagnosis_evidence (
     incident_id uuid not null,
     diagnosis_code text not null,
@@ -6549,7 +7420,7 @@ create table diagnosis_evidence (
     check (btrim(diagnosis_code) <> '')
 );
 
--- 15 診療及臨床事實 · 診斷版本
+-- 15 診療及臨床事實 · diagnosis_versions　診斷版本
 create table diagnosis_versions (
     fact_version_id uuid not null,
     fact_ref text not null check (btrim(fact_ref)<>''),
@@ -6563,7 +7434,7 @@ create table diagnosis_versions (
     foreign key (incident_id,diagnosis_code,confirmed_on) references diagnoses (incident_id,diagnosis_code,confirmed_on) on delete restrict
 );
 
--- 15 診療及臨床事實 · 診斷版本來源
+-- 15 診療及臨床事實 · diagnosis_sources　診斷版本來源
 create table diagnosis_sources (
     fact_version_id uuid not null,
     evidence_id uuid not null,
@@ -6572,7 +7443,7 @@ create table diagnosis_sources (
     foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 15 診療及臨床事實 · 手術及處置
+-- 15 診療及臨床事實 · procedures　手術及處置
 create table procedures (
     procedure_id uuid not null,
     incident_id uuid not null,
@@ -6585,7 +7456,7 @@ create table procedures (
     check (lock_version >= 1)
 );
 
--- 15 診療及臨床事實 · 臨床評估
+-- 15 診療及臨床事實 · assessments　臨床評估
 create table assessments (
     assessment_id uuid not null,
     incident_id uuid not null,
@@ -6596,7 +7467,7 @@ create table assessments (
     check (lock_version >= 1)
 );
 
--- 15 診療及臨床事實 · 量表指標
+-- 15 診療及臨床事實 · assessment_metrics　量表指標
 create table assessment_metrics (
     instrument_code text not null,
     version_code text not null,
@@ -6607,7 +7478,7 @@ create table assessment_metrics (
     check (btrim(metric_code) <> '')
 );
 
--- 15 診療及臨床事實 · 量測結果
+-- 15 診療及臨床事實 · assessment_results　量測結果
 create table assessment_results (
     assessment_id uuid not null,
     instrument_code text not null,
@@ -6625,7 +7496,7 @@ create table assessment_results (
     check (lock_version >= 1)
 );
 
--- 16 收據與費用歸屬 · 醫療收據
+-- 16 收據與費用歸屬 · medical_receipts　醫療收據
 create table medical_receipts (
     receipt_ref text not null,
     incident_id uuid not null,
@@ -6638,7 +7509,7 @@ create table medical_receipts (
     check (lock_version >= 1)
 );
 
--- 16 收據與費用歸屬 · 收據明細
+-- 16 收據與費用歸屬 · receipt_lines　收據明細
 create table receipt_lines (
     receipt_ref text not null,
     line_no integer not null,
@@ -6658,7 +7529,7 @@ create table receipt_lines (
     check (lock_version >= 1)
 );
 
--- 16 收據與費用歸屬 · 收據明細與就醫
+-- 16 收據與費用歸屬 · receipt_line_encounters　收據明細與就醫
 create table receipt_line_encounters (
     receipt_ref text not null,
     line_no integer not null,
@@ -6669,7 +7540,7 @@ create table receipt_line_encounters (
     check (btrim(receipt_ref) <> '')
 );
 
--- 16 收據與費用歸屬 · 請求項目與收據明細
+-- 16 收據與費用歸屬 · item_receipt_lines　請求項目與收據明細
 create table item_receipt_lines (
     item_id uuid not null,
     receipt_ref text not null,
@@ -6680,7 +7551,7 @@ create table item_receipt_lines (
     check (btrim(receipt_ref) <> '')
 );
 
--- 16 收據與費用歸屬 · 費用分攤
+-- 16 收據與費用歸屬 · expense_splits　費用分攤
 create table expense_splits (
     receipt_ref text not null,
     line_no integer not null,
@@ -6693,7 +7564,7 @@ create table expense_splits (
     check (amount > 0)
 );
 
--- 18 給付要件認定 · 給付要件認定標的
+-- 18 給付要件認定 · assessment_cases　給付要件認定標的
 create table assessment_cases (
     assessment_case_id uuid not null,
     review_unit_id uuid not null,
@@ -6704,7 +7575,7 @@ create table assessment_cases (
     foreign key (review_unit_id) references claim_review_units (review_unit_id)
 );
 
--- 18 給付要件認定 · 保險給付要件認定
+-- 18 給付要件認定 · benefit_eligibility_assessments　保險給付要件認定
 create table benefit_eligibility_assessments (
     determination_id uuid not null,
     assessment_case_id uuid not null,
@@ -6716,7 +7587,7 @@ create table benefit_eligibility_assessments (
     foreign key (assessment_case_id) references assessment_cases (assessment_case_id)
 );
 
--- 18 給付要件認定 · 認定前後關係
+-- 18 給付要件認定 · assessment_relations　認定前後關係
 create table assessment_relations (
     previous_id uuid not null,
     replacement_id uuid not null,
@@ -6728,7 +7599,7 @@ create table assessment_relations (
     check (previous_id<>replacement_id)
 );
 
--- 18 給付要件認定 · 給付要件認定憑據
+-- 18 給付要件認定 · assessment_evidence　給付要件認定憑據
 create table assessment_evidence (
     determination_id uuid not null,
     evidence_id uuid not null,
@@ -6737,7 +7608,7 @@ create table assessment_evidence (
     foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 18 給付要件認定 · 採信診斷
+-- 18 給付要件認定 · assessment_diagnoses　採信診斷
 create table assessment_diagnoses (
     determination_id uuid not null,
     fact_version_id uuid not null,
@@ -6746,7 +7617,7 @@ create table assessment_diagnoses (
     foreign key (fact_version_id) references diagnosis_versions (fact_version_id) on delete restrict
 );
 
--- 18 給付要件認定 · 採信手術
+-- 18 給付要件認定 · assessment_procedures　採信手術
 create table assessment_procedures (
     determination_id uuid not null,
     procedure_id uuid not null,
@@ -6755,7 +7626,7 @@ create table assessment_procedures (
     foreign key (procedure_id) references procedures (procedure_id) on delete restrict
 );
 
--- 18 給付要件認定 · 採信量測
+-- 18 給付要件認定 · assessment_observations　採信量測
 create table assessment_observations (
     determination_id uuid not null,
     assessment_id uuid not null,
@@ -6768,7 +7639,7 @@ create table assessment_observations (
     foreign key (assessment_id,instrument_code,version_code,metric_code) references assessment_results (assessment_id,instrument_code,version_code,metric_code) on delete restrict
 );
 
--- 19 理算基準與採信 · 理賠理算
+-- 19 理算基準與採信 · claim_calculations　理賠理算
 create table claim_calculations (
     run_id uuid not null,
     review_unit_id uuid not null,
@@ -6786,7 +7657,7 @@ create table claim_calculations (
     check (btrim(prepared_by) <> '')
 );
 
--- 5 團險與方案 · 團險資格排除
+-- 5 團險與方案 · group_exclusions　團險資格排除
 create table group_exclusions (
     run_id uuid not null,
     reason text not null,
@@ -6795,7 +7666,7 @@ create table group_exclusions (
     check (btrim(reason) <> '')
 );
 
--- 19 理算基準與採信 · 理算基準日
+-- 19 理算基準與採信 · run_basis_dates　理算基準日
 create table run_basis_dates (
     run_id uuid not null,
     purpose text not null,
@@ -6807,7 +7678,7 @@ create table run_basis_dates (
     check (btrim(purpose) <> '')
 );
 
--- 19 理算基準與採信 · 修改條款判斷
+-- 19 理算基準與採信 · run_terms　修改條款判斷
 create table run_terms (
     run_id uuid not null,
     modifier_id uuid not null,
@@ -6821,7 +7692,7 @@ create table run_terms (
     check (result_code in ('APPLIED','EXCLUDED') and (result_code='APPLIED' or reason is not null))
 );
 
--- 19 理算基準與採信 · 團險理算依據
+-- 19 理算基準與採信 · run_group_basis　團險理算依據
 create table run_group_basis (
     run_id uuid not null,
     assignment_id uuid not null,
@@ -6832,7 +7703,7 @@ create table run_group_basis (
     foreign key (enrollment_id) references group_enrollments (enrollment_id) on delete restrict
 );
 
--- 19 理算基準與採信 · 理算採用身分查證
+-- 19 理算基準與採信 · run_identities　理算採用身分查證
 create table run_identities (
     run_id uuid not null,
     identity_entry_id uuid not null,
@@ -6842,7 +7713,7 @@ create table run_identities (
     foreign key (identity_entry_id, reviewed_at) references identity_reviews (identity_entry_id, reviewed_at) on delete restrict
 );
 
--- 19 理算基準與採信 · 理算採用事故
+-- 19 理算基準與採信 · run_incidents　理算採用事故
 create table run_incidents (
     run_id uuid not null,
     revision_id uuid not null,
@@ -6851,7 +7722,7 @@ create table run_incidents (
     foreign key (revision_id) references incident_revisions (revision_id) on delete restrict
 );
 
--- 19 理算基準與採信 · 理算憑據
+-- 19 理算基準與採信 · run_evidence　理算憑據
 create table run_evidence (
     run_id uuid not null,
     evidence_id uuid not null,
@@ -6860,7 +7731,7 @@ create table run_evidence (
     foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 19 理算基準與採信 · 理算採信認定
+-- 19 理算基準與採信 · run_assessments　理算採信認定
 create table run_assessments (
     basis_role text not null check (basis_role in ('CURRENT','PRIOR','BASELINE','COMPARATIVE')),
     run_id uuid not null,
@@ -6870,7 +7741,7 @@ create table run_assessments (
     foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict
 );
 
--- 20 理算與前項給付 · 理算輸入
+-- 20 理算與前項給付 · calculation_inputs　理算輸入
 create table calculation_inputs (
     run_id uuid not null,
     input_code text not null,
@@ -6886,7 +7757,7 @@ create table calculation_inputs (
     check ((number_value is null) <> (code_value is null))
 );
 
--- 20 理算與前項給付 · 理算輸入憑據
+-- 20 理算與前項給付 · input_evidence　理算輸入憑據
 create table input_evidence (
     run_id uuid not null,
     input_code text not null,
@@ -6898,7 +7769,7 @@ create table input_evidence (
     check (btrim(input_code) <> '')
 );
 
--- 20 理算與前項給付 · 理算明細
+-- 20 理算與前項給付 · calculation_items　理算明細
 create table calculation_items (
     run_id uuid not null,
     line_no integer not null,
@@ -6911,7 +7782,7 @@ create table calculation_items (
     check (line_no > 0)
 );
 
--- 20 理算與前項給付 · 理算調整
+-- 20 理算與前項給付 · calculation_adjustments　理算調整
 create table calculation_adjustments (
     run_id uuid not null,
     adjustment_no integer not null,
@@ -6926,7 +7797,7 @@ create table calculation_adjustments (
     check (adjustment_no > 0 and delta_amount <> 0)
 );
 
--- 20 理算與前項給付 · 理算認列費用
+-- 20 理算與前項給付 · run_expenses　理算認列費用
 create table run_expenses (
     run_id uuid not null,
     receipt_ref text not null,
@@ -6941,7 +7812,7 @@ create table run_expenses (
     check (recognized > 0)
 );
 
--- 20 理算與前項給付 · 持續給付資格期間
+-- 20 理算與前項給付 · benefit_eligibility_periods　持續給付資格期間
 create table benefit_eligibility_periods (
     run_id uuid not null,
     valid_from date not null,
@@ -6954,7 +7825,7 @@ create table benefit_eligibility_periods (
     check (valid_until > valid_from)
 );
 
--- 20 理算與前項給付 · 理算限額用量
+-- 20 理算與前項給付 · run_limits　理算限額用量
 create table run_limits (
     run_id uuid not null,
     account_ref text not null,
@@ -6969,7 +7840,7 @@ create table run_limits (
     check (btrim(basis_ref) <> '')
 );
 
--- 20 理算與前項給付 · 限額分攤依據
+-- 20 理算與前項給付 · limit_bases　限額分攤依據
 create table limit_bases (
     run_id uuid not null,
     program_ref text not null check (btrim(program_ref) <> ''),
@@ -6984,7 +7855,7 @@ create table limit_bases (
     check (usage_qty>=0 and usage_qty<'NaN'::numeric)
 );
 
--- 21 覆核與例外 · 候選手術
+-- 21 覆核與例外 · review_candidates　候選手術
 create table review_candidates (
     claim_id uuid not null,
     coverage_id uuid not null,
@@ -6998,7 +7869,7 @@ create table review_candidates (
     foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref) on delete restrict
 );
 
--- 21 覆核與例外 · 候選手術處理結果
+-- 21 覆核與例外 · candidate_results　候選手術處理結果
 create table candidate_results (
     claim_id uuid not null,
     coverage_id uuid not null,
@@ -7016,7 +7887,7 @@ create table candidate_results (
     check ((review_unit_id is null)<>(reason is null))
 );
 
--- 21 覆核與例外 · 理算覆核
+-- 21 覆核與例外 · run_reviews　理算覆核
 create table run_reviews (
     run_id uuid not null,
     step_no integer not null,
@@ -7034,7 +7905,7 @@ create table run_reviews (
     check (step_no > 0 and result_code in ('AUTHORIZED','RETURNED'))
 );
 
--- 21 覆核與例外 · 規則建議結果
+-- 21 覆核與例外 · rule_conclusions　規則建議結果
 create table rule_conclusions (
     run_id uuid not null,
     outcome text not null check (outcome in ('APPROVED','PARTIAL','DENIED')),
@@ -7044,7 +7915,7 @@ create table rule_conclusions (
     foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 21 覆核與例外 · 例外核准
+-- 21 覆核與例外 · decision_exceptions　例外核准
 create table decision_exceptions (
     run_id uuid not null,
     approved_code text not null check (approved_code in ('APPROVED','PARTIAL','DENIED')),
@@ -7056,7 +7927,7 @@ create table decision_exceptions (
     foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 22 核賠與通知 · 理賠決定
+-- 22 核賠與通知 · claim_decisions　理賠決定
 create table claim_decisions (
     decision_id uuid not null,
     cash_entitlement numeric(22,4),
@@ -7080,7 +7951,7 @@ create table claim_decisions (
     check (decision_code = 'APPROVED' or reason is not null)
 );
 
--- 22 核賠與通知 · 理賠決定憑據
+-- 22 核賠與通知 · decision_evidence　理賠決定憑據
 create table decision_evidence (
     decision_id uuid not null,
     evidence_id uuid not null,
@@ -7095,7 +7966,7 @@ create table decision_evidence (
     check (weight_code='ACCEPTED' or reason is not null)
 );
 
--- 22 核賠與通知 · 核賠採用事故原因
+-- 22 核賠與通知 · decision_causes　核賠採用事故原因
 create table decision_causes (
     decision_id uuid not null,
     incident_id uuid not null,
@@ -7108,7 +7979,7 @@ create table decision_causes (
     check (btrim(finding_code) <> '')
 );
 
--- 22 核賠與通知 · 核賠採用專項查證
+-- 22 核賠與通知 · decision_checks　核賠採用專項查證
 create table decision_checks (
     decision_id uuid not null,
     check_id uuid not null,
@@ -7120,7 +7991,7 @@ create table decision_checks (
     check (basis_role in ('CURRENT','PRIOR'))
 );
 
--- 22 核賠與通知 · 理賠決定封存
+-- 22 核賠與通知 · decision_seals　理賠決定封存
 create table decision_seals (
     decision_id uuid not null,
     sealed_at timestamptz not null,
@@ -7128,7 +7999,7 @@ create table decision_seals (
     foreign key (decision_id) references claim_decisions (decision_id) on delete restrict
 );
 
--- 20 理算與前項給付 · 理算引用的其他項目核定
+-- 20 理算與前項給付 · calculation_prior_awards　理算引用的其他項目核定
 create table calculation_prior_awards (
     run_id uuid not null,
     source_decision_id uuid not null,
@@ -7140,7 +8011,7 @@ create table calculation_prior_awards (
     foreign key (run_id,line_no) references calculation_items (run_id,line_no)
 );
 
--- 22 核賠與通知 · 理賠決定通知
+-- 22 核賠與通知 · decision_notices　理賠決定通知
 create table decision_notices (
     decision_id uuid not null,
     recipient_id uuid not null,
@@ -7151,7 +8022,7 @@ create table decision_notices (
     foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 22 核賠與通知 · 限額異動
+-- 22 核賠與通知 · limit_movements　限額異動
 create table limit_movements (
     decision_id uuid not null,
     account_ref text not null,
@@ -7163,7 +8034,7 @@ create table limit_movements (
     check (delta_amount <> 'NaN'::numeric)
 );
 
--- 23 給付權利與義務 · 給付權利人認定
+-- 23 給付權利與義務 · beneficiary_findings　給付權利人認定
 create table beneficiary_findings (
     decision_id uuid not null,
     beneficiary_id uuid not null,
@@ -7180,7 +8051,7 @@ create table beneficiary_findings (
     check (right_amount is null or (result_code='ELIGIBLE' and right_amount>0))
 );
 
--- 23 給付權利與義務 · 給付權利認定憑據
+-- 23 給付權利與義務 · beneficiary_finding_evidence　給付權利認定憑據
 create table beneficiary_finding_evidence (
     decision_id uuid not null,
     beneficiary_id uuid not null,
@@ -7190,7 +8061,7 @@ create table beneficiary_finding_evidence (
     foreign key (decision_id, beneficiary_id) references beneficiary_findings (decision_id, beneficiary_id) on delete restrict
 );
 
--- 23 給付權利與義務 · 保險給付義務
+-- 23 給付權利與義務 · benefit_obligations　保險給付義務
 create table benefit_obligations (
     obligation_id uuid not null,
     review_unit_id uuid not null,
@@ -7200,7 +8071,7 @@ create table benefit_obligations (
     foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
 );
 
--- 23 給付權利與義務 · 各版給付權利
+-- 23 給付權利與義務 · period_rights　各版給付權利
 create table period_rights (
     decision_id uuid not null,
     beneficiary_id uuid not null,
@@ -7214,7 +8085,7 @@ create table period_rights (
     foreign key (decision_id,beneficiary_id) references beneficiary_findings (decision_id,beneficiary_id) on delete restrict
 );
 
--- 23 給付權利與義務 · 核定給付內容
+-- 23 給付權利與義務 · awarded_benefits　核定給付內容
 create table awarded_benefits (
     benefit_id uuid not null,
     decision_id uuid not null,
@@ -7226,7 +8097,7 @@ create table awarded_benefits (
     check (benefit_kind in ('CASH','WAIVER'))
 );
 
--- 23 給付權利與義務 · 保費豁免
+-- 23 給付權利與義務 · premium_waivers　保費豁免
 create table premium_waivers (
     benefit_id uuid not null,
     premium_ref text not null,
@@ -7238,7 +8109,7 @@ create table premium_waivers (
     check (ends_before > starts_on)
 );
 
--- 23 給付權利與義務 · 豁免狀態異動
+-- 23 給付權利與義務 · waiver_events　豁免狀態異動
 create table waiver_events (
     benefit_id uuid not null,
     premium_ref text not null,
@@ -7254,7 +8125,7 @@ create table waiver_events (
     check (effective_on>=starts_on and state_code in ('APPLIED','SUSPENDED','RESUMED','REVOKED'))
 );
 
--- 23 給付權利與義務 · 基金贖回
+-- 23 給付權利與義務 · fund_redemptions　基金贖回
 create table fund_redemptions (
     trade_ref text not null,
     decision_id uuid not null,
@@ -7271,7 +8142,7 @@ create table fund_redemptions (
     check (units > 0 and proceeds >= 0)
 );
 
--- 24 分期與分配 · 保險給付期次
+-- 24 分期與分配 · benefit_installments　保險給付期次
 create table benefit_installments (
     installment_id uuid not null,
     benefit_id uuid not null,
@@ -7288,7 +8159,7 @@ create table benefit_installments (
     check (installment_no > 0 and approved_amount > 0)
 );
 
--- 24 分期與分配 · 期次專項查證
+-- 24 分期與分配 · installment_checks　期次專項查證
 create table installment_checks (
     installment_id uuid not null,
     check_id uuid not null,
@@ -7297,7 +8168,7 @@ create table installment_checks (
     foreign key (check_id) references benefit_checks (check_id) on delete restrict
 );
 
--- 24 分期與分配 · 期次付款管制
+-- 24 分期與分配 · installment_events　期次付款管制
 create table installment_events (
     installment_id uuid not null,
     event_no integer not null,
@@ -7310,7 +8181,7 @@ create table installment_events (
     check (event_no>0 and state_code in ('HELD','RELEASED','CANCELLED'))
 );
 
--- 24 分期與分配 · 給付權利人分配明細
+-- 24 分期與分配 · benefit_allocations　給付權利人分配明細
 create table benefit_allocations (
     allocation_id uuid not null,
     installment_id uuid not null,
@@ -7324,7 +8195,7 @@ create table benefit_allocations (
     check (principal > 0)
 );
 
--- 24 分期與分配 · 給付結算調整
+-- 24 分期與分配 · settlement_adjustments　給付結算調整
 create table settlement_adjustments (
     allocation_id uuid not null,
     adjustment_ref text not null,
@@ -7339,7 +8210,7 @@ create table settlement_adjustments (
     check (adjustment_code in ('REVISION','INTEREST','TAX','OFFSET'))
 );
 
--- 25 遲延利息 · 遲延利息理算
+-- 25 遲延利息 · late_interest_calculations　遲延利息理算
 create table late_interest_calculations (
     calculation_id uuid not null,
     deadline_id uuid not null,
@@ -7354,7 +8225,7 @@ create table late_interest_calculations (
     foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 25 遲延利息 · 停計期間
+-- 25 遲延利息 · interest_suspensions　停計期間
 create table interest_suspensions (
     calculation_id uuid not null,
     from_on date not null,
@@ -7367,7 +8238,7 @@ create table interest_suspensions (
     check (until_on>from_on)
 );
 
--- 25 遲延利息 · 計息區段
+-- 25 遲延利息 · interest_segments　計息區段
 create table interest_segments (
     calculation_id uuid not null,
     from_on date not null,
@@ -7380,7 +8251,7 @@ create table interest_segments (
     check (until_on>from_on and principal>0 and principal<'NaN'::numeric and annual_rate>=0 and annual_rate<'NaN'::numeric and amount>=0 and amount<'NaN'::numeric)
 );
 
--- 26 付款與退匯 · 結算調整授權
+-- 26 付款與退匯 · settlement_authorizations　結算調整授權
 create table settlement_authorizations (
     authorization_ref text not null,
     allocation_id uuid not null,
@@ -7400,7 +8271,7 @@ create table settlement_authorizations (
     check (((adjustment_code='INTEREST' and amount<>0 and accrual_from is not null and accrual_until is not null and accrual_until>accrual_from) or (adjustment_code in ('TAX','OFFSET') and amount<0 and accrual_from is null and accrual_until is null)))
 );
 
--- 25 遲延利息 · 遲延利息核定
+-- 25 遲延利息 · late_interest_decisions　遲延利息核定
 create table late_interest_decisions (
     calculation_id uuid not null,
     decided_at timestamptz not null,
@@ -7415,7 +8286,7 @@ create table late_interest_decisions (
     check (amount>=0 and amount<'NaN'::numeric)
 );
 
--- 26 付款與退匯 · 付款指示
+-- 26 付款與退匯 · payment_instructions　付款指示
 create table payment_instructions (
     instruction_id uuid not null,
     idempotency_key text not null,
@@ -7431,7 +8302,7 @@ create table payment_instructions (
     check (requested_amount > 0)
 );
 
--- 26 付款與退匯 · 匯率確認
+-- 26 付款與退匯 · fx_confirmations　匯率確認
 create table fx_confirmations (
     instruction_id uuid not null,
     rate numeric(16,6) not null,
@@ -7444,7 +8315,7 @@ create table fx_confirmations (
     check (rate>0 and rounding_scale between 0 and 4)
 );
 
--- 26 付款與退匯 · 付款指示明細
+-- 26 付款與退匯 · instruction_lines　付款指示明細
 create table instruction_lines (
     instruction_id uuid not null,
     allocation_id uuid not null,
@@ -7457,7 +8328,7 @@ create table instruction_lines (
     check (reserved_amount > 0)
 );
 
--- 26 付款與退匯 · 付款狀態異動
+-- 26 付款與退匯 · payment_events　付款狀態異動
 create table payment_events (
     instruction_id uuid not null,
     event_no integer not null,
@@ -7473,7 +8344,7 @@ create table payment_events (
     check (event_no > 0)
 );
 
--- 26 付款與退匯 · 實際付款
+-- 26 付款與退匯 · payouts　實際付款
 create table payouts (
     payment_ref text not null,
     instruction_id uuid not null,
@@ -7491,7 +8362,7 @@ create table payouts (
     check (paid_amount > 0)
 );
 
--- 26 付款與退匯 · 實付明細
+-- 26 付款與退匯 · payout_lines　實付明細
 create table payout_lines (
     payment_ref text not null,
     allocation_id uuid not null,
@@ -7504,7 +8375,7 @@ create table payout_lines (
     check (settled_amount > 0)
 );
 
--- 26 付款與退匯 · 付款沖正
+-- 26 付款與退匯 · payout_reversals　付款沖正
 create table payout_reversals (
     payment_ref text not null,
     reversal_ref text not null,
@@ -7518,7 +8389,7 @@ create table payout_reversals (
     check (btrim(reason) <> '')
 );
 
--- 26 付款與退匯 · 溢付利息收回
+-- 26 付款與退匯 · interest_returns　溢付利息收回
 create table interest_returns (
     receipt_ref text not null check (btrim(receipt_ref)<>''),
     allocation_id uuid not null,
@@ -7528,7 +8399,7 @@ create table interest_returns (
     foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict
 );
 
--- 27 追收與抵銷 · 理賠回收
+-- 27 追收與抵銷 · claim_recoveries　理賠回收
 create table claim_recoveries (
     recovery_id uuid not null,
     review_unit_id uuid not null,
@@ -7545,7 +8416,7 @@ create table claim_recoveries (
     check (expected_amount > 0)
 );
 
--- 27 追收與抵銷 · 改判追收
+-- 27 追收與抵銷 · decision_recoveries　改判追收
 create table decision_recoveries (
     recovery_id uuid not null,
     decision_id uuid not null,
@@ -7554,7 +8425,7 @@ create table decision_recoveries (
     foreign key (decision_id) references claim_decisions (decision_id) on delete restrict
 );
 
--- 27 追收與抵銷 · 追收來源
+-- 27 追收與抵銷 · recovery_sources　追收來源
 create table recovery_sources (
     recovery_id uuid not null,
     payment_ref text not null,
@@ -7568,7 +8439,7 @@ create table recovery_sources (
     check (amount > 0)
 );
 
--- 27 追收與抵銷 · 改判沖減
+-- 27 追收與抵銷 · decision_offsets　改判沖減
 create table decision_offsets (
     allocation_id uuid not null,
     adjustment_ref text not null,
@@ -7579,7 +8450,7 @@ create table decision_offsets (
     check (btrim(adjustment_ref) <> '')
 );
 
--- 27 追收與抵銷 · 代領授權
+-- 27 追收與抵銷 · collection_authorities　代領授權
 create table collection_authorities (
     instruction_id uuid not null,
     allocation_id uuid not null,
@@ -7589,7 +8460,7 @@ create table collection_authorities (
     foreign key (instruction_id, allocation_id) references instruction_lines (instruction_id, allocation_id) on delete restrict
 );
 
--- 27 追收與抵銷 · 追收沖銷
+-- 27 追收與抵銷 · recovery_releases　追收沖銷
 create table recovery_releases (
     decision_id uuid not null,
     recovery_id uuid not null,
@@ -7604,7 +8475,7 @@ create table recovery_releases (
     foreign key (recovery_id,payment_ref,allocation_id) references recovery_sources (recovery_id,payment_ref,allocation_id) on delete restrict
 );
 
--- 27 追收與抵銷 · 理賠回收款實收
+-- 27 追收與抵銷 · recovery_receipts　理賠回收款實收
 create table recovery_receipts (
     receipt_key text not null,
     recovery_id uuid not null,
@@ -7617,7 +8488,7 @@ create table recovery_receipts (
     check (amount > 0)
 );
 
--- 27 追收與抵銷 · 回收款分攤
+-- 27 追收與抵銷 · recovery_applications　回收款分攤
 create table recovery_applications (
     receipt_key text not null,
     payment_ref text not null,
@@ -7628,7 +8499,7 @@ create table recovery_applications (
     foreign key (payment_ref,allocation_id) references payout_lines (payment_ref,allocation_id) on delete restrict
 );
 
--- 28 會計與結案後複查 · 審查事項
+-- 28 會計與結案後複查 · review_cases　審查事項
 create table review_cases (
     review_id uuid not null,
     review_unit_id uuid not null,
@@ -7639,7 +8510,7 @@ create table review_cases (
     check (btrim(review_kind) <> '')
 );
 
--- 28 會計與結案後複查 · 審查憑據
+-- 28 會計與結案後複查 · review_evidence　審查憑據
 create table review_evidence (
     review_id uuid not null,
     evidence_id uuid not null,
@@ -7648,7 +8519,7 @@ create table review_evidence (
     foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 28 會計與結案後複查 · 審查所涉原決定
+-- 28 會計與結案後複查 · review_decisions　審查所涉原決定
 create table review_decisions (
     review_id uuid not null,
     decision_id uuid not null,
@@ -7657,7 +8528,7 @@ create table review_decisions (
     foreign key (decision_id) references claim_decisions (decision_id) on delete restrict
 );
 
--- 28 會計與結案後複查 · 審查結論
+-- 28 會計與結案後複查 · review_outcomes　審查結論
 create table review_outcomes (
     review_id uuid not null,
     closed_at timestamptz not null,
