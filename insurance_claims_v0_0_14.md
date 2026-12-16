@@ -1,8 +1,8 @@
-# 通用人身保險、財產保險與責任保險理賠模型 v0.0.13
+# 通用人身保險、財產保險與責任保險理賠模型 v0.0.14
 
-PostgreSQL 16 · 252 張表 · 1011 個實體欄位 · 136 個明建索引 · 28 個檢視表
+PostgreSQL 16 · 263 張表 · 1060 個實體欄位 · 140 個明建索引 · 30 個檢視表
 
-[實際條款反推](#corpus13) · [保單、條款與保額](#contract12) · [多次認定與差額給付](#history11) · [保險專業詞彙](#terms) · [通用更新鎖](#locking) · [憑據串接](#evidence) · [保險標的](#subjects) · [給付範圍](#rules) · [組織與團險](#org) · [中英表名對照](#table-index) · [關係圖](#erd) · [逐欄字典](#fields) · [正規化](#fd) · [驗收案例](#checks) · [完整 DDL](#ddl)
+[理算、分配與付款](#money14) · [實際條款反推](#corpus13) · [保單、條款與保額](#contract12) · [多次認定與差額給付](#history11) · [保險專業詞彙](#terms) · [通用更新鎖](#locking) · [憑據串接](#evidence) · [保險標的](#subjects) · [給付範圍](#rules) · [組織與團險](#org) · [中英表名對照](#table-index) · [關係圖](#erd) · [逐欄字典](#fields) · [正規化](#fd) · [驗收案例](#checks) · [完整 DDL](#ddl)
 
 <a id="terms"></a>
 
@@ -10,7 +10,7 @@ PostgreSQL 16 · 252 張表 · 1011 個實體欄位 · 136 個明建索引 · 28
 
 **圖表導覽**　[流程總覽](#overview) · [契約與給付項目](#contract-map) · [分圖索引](#erd) · [欄位字典](#fields)
 
-**詞彙基準 0.0.9，設計版 0.0.13**　兩版共用下表。讀取時先確定保險契約約定、法域與險種，再選對應概念。「模型」表示本系統為區分業務階段所採的名稱。詞典提供概念，資料表名稱及鍵由本模型定義。中文以台灣保險實務為主要讀者，個別法域規則不寫死在通用 DDL。
+**詞彙基準 0.0.9，設計版 0.0.14**　兩版共用下表。讀取時先確定保險契約約定、法域與險種，再選對應概念。「模型」表示本系統為區分業務階段所採的名稱。詞典提供概念，資料表名稱及鍵由本模型定義。中文以台灣保險實務為主要讀者，個別法域規則不寫死在通用 DDL。
 
 ### 查證來源
 
@@ -149,6 +149,54 @@ PostgreSQL 16 · 252 張表 · 1011 個實體欄位 · 136 個明建索引 · 28
 
 B2 申訴改判時，新增 B2 認定與理算，沿用 B1，透過 prior_decision_id 串接原理賠決定。診斷 D1、A 和 C 全部維持原樣。待補件時保留未核定審理單元，不用拒賠代替。已確認的事實若更正，另存新來源版本並保留當時快照。
 
+<a id="money14"></a>
+
+### BR-33　理算、核賠、分配、結算與付款
+
+**核定 1,000 萬元後，受益人失權只改分配。** 原判、利率依據及實付紀錄可分別追溯。申請人、受益人與實際收款人分開識別，代理人代領須有 collection_authorities。
+
+```mermaid
+flowchart TD
+ R["claim_calculations 理算"] --> D["claim_decisions 核賠"]
+ D -->|同一核定可分配多次| A["allocation_decisions 分配決定"]
+ A --> F["beneficiary_findings 受益權認定"]
+ F --> O["period_rights 逐期權利全額"]
+ O -->|只過帳差額| B["benefit_allocations 新增本金"]
+ B --> J["settlement_adjustments 利息與扣項"]
+ J --> S["settlement_items 結算明細"]
+ B --> S
+ S --> L["instruction_lines 付款指令行"]
+ L --> P["payout_lines 銀行實付行"]
+ P --> V["payout_reversals 退匯沖正"]
+```
+
+|要回答的問題|資料與交易邊界|
+|---|---|
+|依條款應給多少|[理算](#fig-20b)保留算式及採用版本。[核賠](#fig-22)決定每個項次的累計本金。已知總額即可封存，待查受益人不阻塞核賠。|
+|誰有權領取|[分配決定](#fig-22b)以 `award_id` 引用核賠。分配及下游的 `decision_id` 指分配鍵，跨層必須經 `award_id`。每次引用至少一份證據，再寫完整候選結論、逐期權利、差額與封存。首次拒賠可無分配，原已給付後改拒賠須清理舊帳。|
+|如何改分|沿用同一審理單元的上一分配鍵。`v_allocation_delta` 比較兩次分配所依核定額，純重分為零。逐人及逐義務核對增減。已付溢款另走追收。結案後先行政重開，核賠金額改變才重走本金理算與核賠流程。|
+|現在可付多少|[抵銷及結算](#fig-25a)在無在途預占時保存本金、利息兩個餘額快照。先寫核准主檔及明細，再發指令。付款須符合最新分配、結算及餘額。部分付款後餘額改變須重新結算。全數抵銷不發零元指令。|
+|實際付了多少|[付款](#fig-26)可合併多筆結算行，同一分配可分次付款。失敗釋放預占，銀行退匯再沖正實付。重新匯款保留原權利及歷次指令，另用新指令鍵。|
+
+**正規化與控制**　每次分配屬一個核賠，透過檢視表取得理算鍵及核定額。分配快照、差額過帳、結算時點的核准餘額和銀行實付各有獨立鍵。每次寫入採 SERIALIZABLE，衝突整筆重試。服務負責查核授權、法律上可否抵銷、移轉原因、通知對象及結算批次完整性。禁止補寫已核准批次，金額有變另開批次。
+
+#### 反推案例與拒絕條件
+
+以下數字為示例。引用條款只適用於該商品。各列是靜態驗收規格。
+
+|情境|應取得的資料及控制|
+|---|---|
+|[失權後重分，第 25 條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽憶心相守終身健康保險_條款.txt#L298-L306)|原分甲、乙、丙各 500、300、200 萬，尚未付款。甲失權後乙、丙按 3 比 2 取得 600、400 萬。保留一次核賠及兩次分配。DISQUALIFICATION 沖減甲 500 萬，新增乙 300 萬、丙 200 萬，以[移轉明細](#fig-27a)配對。|
+|[未領款移轉，第 32 條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽憶心相守終身健康保險_條款.txt#L347-L350)|失智保險金原權利 100 萬，已付本人 40 萬。TRANSFER 版保留本人 40 萬，另列身故受益人 60 萬。僅沖減並移轉同一義務未付的 60 萬。移轉 100 萬、跨義務或來源與去向不平應拒絕。|
+|兩人補件不同日|共同文件加各自文件，分別建立齊備及付款期限。甲 1 月 5 日齊備，乙 1 月 12 日齊備。乙的補件不得使甲的期限消失。有個別文件要求時不可回退採用共同期限。各分配分別核息。|
+|[同一借款跨兩給付抵銷，第 26 條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽憶心相守終身健康保險_條款.txt#L307-L310)|本金、利息、欠費各建債權行。欠款 8 萬，第一項抵 5 萬，第二項最多抵 3 萬。每筆 OFFSET 對一筆債權，按生效日切分計息本金。晚到抵銷由服務重提受影響的利息決定。|
+|跨週年 6 晚|主理算保留基準日，另按 4 晚及 2 晚建兩個步驟和期間，分別取承保條件。日額 1,000 與 1,500 時合計 7,000。期間越界拒絕，服務核對條文、適用優先序及是否重疊或漏算。|
+|增額另起等待期|此為假設測試。若原件明訂，依不同承保條件和日期分步判斷。未取得依據時不得自動新增等待期。|
+|[年齡追溯更正，第 31 條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽憶心相守終身健康保險_條款.txt#L332-L345)|同一更正原件可跨險種引用。各理算以 run_corrections 留存所涉條件與處理方式。事故後始發現因保險公司錯誤而溢繳保費時，依保費比例調額的示例為 100 萬乘 12,000 除 10,000 得 120 萬。僅退費的條款不得套用同一調額公式。|
+|他保通報撤銷|契約查證版本變更仍沿用 [external_payment_events](#fig-18d)。原報 5 萬後更正為零，舊理算維持原值，新理算可明列採用零。拒絕採用當時已被更正的版本、同幣超認及異幣正額無換算憑據。|
+
+**產品對照範圍**　[FHIR ClaimResponse](https://hl7.org/fhir/R4/claimresponse.html) 可表達項目審定與付款摘要，[PaymentReconciliation.detail](https://hl7.org/fhir/R4/paymentreconciliation-definitions.html#PaymentReconciliation.detail) 可追溯付款分攤明細。這些是交換規格。本文件另設受益權分配版本及封存，須以實際產品測試確認各廠商支援範圍。
+
 <a id="corpus13"></a>
 
 ### BR-32　從實際條款反查理賠依據
@@ -165,7 +213,9 @@ flowchart TD
  R --> S["逐步理算與核對限額"]
  T["尚未申請的應付權利"] --> U["保留額度"]
  U --> S
- S --> D["給付決定與權利分配"]
+ S --> D["核賠決定"]
+ D --> A14["分配決定與逐期權利"]
+ A14 --> B14["結算與支付"]
  D --> V["正式占用並結清保留"]
  D --> E["依履行結果記錄保額與效力異動"]
 ```
@@ -235,7 +285,7 @@ flowchart TD
 4. 核定前將兩個適用檢視表對應的鍵分別寫入兩張採用表。資料庫比對完整集合，包含拒賠。核給另須有主給付條文、適用承保條件及每項採用批單的有效條文。未生效或已終止時可按事證拒賠。服務依條款選定各範圍的適用數值，將結果與憑據列入理算輸入。同一金額類別同時有共用值和特約值時禁止直接加總，優先序不明時停止核給。金額完整性、增額等待期、分層給付及匯率由規則服務核對。
 5. 團險按成員及給付項次維護個別約定，搭配加保資格與單位方案。採用批單的金額以該批單的共用、條款或標的層級保存。專屬某給付的改額登錄於被修改的承保項目。相同保單的跨項扣抵沿用穩定事由及承保對象，仍須驗證來源決定、幣別與條款。不同保單的責任與已付金額走 BR-32 的他保查證。
 
-**資料轉換**　0.0.13 是新建腳本。移轉舊資料時先按發號範圍核對保單號碼，再建立保單 UUID 與原各版的對照。依原始投保及批改明細確認承保項次與條款沿革，再補登效期、保額、憑據及歷史理算引用。舊資料只有約定參照時不能推算保額，缺失部分須回查原件。舊理算結果以當時採用的內容為準。
+**資料轉換**　0.0.14 是新建腳本。移轉舊資料時先按發號範圍核對保單號碼，再建立保單 UUID 與原各版的對照。依原始投保及批改明細確認承保項次與條款沿革，再補登效期、保額、憑據及歷史理算引用。舊資料只有約定參照時不能推算保額，缺失部分須回查原件。舊理算結果以當時採用的內容為準。
 
 **設計參考**　[Oracle OIPA 保單](https://docs.oracle.com/cd/F57435_01/service_layer/rest_api_doc/service_layer/op-policies-get.html) 與 [保單下的承保明細](https://docs.oracle.com/cd/F57435_01/service_layer/rest_api_doc/service_layer/op-policies-policyid-segments-get.html) 展示識別與明細間的關係。[Guidewire PolicyCenter](https://docs.guidewire.com/cloud/pc/202411/cloudapibf/cloudAPI/topics/121-PCaccts/03-managing-bound-policies/c_querying_for_policies.html) 區分保單及期間資料。[台灣保險法第 43、55 條](https://law.fsc.gov.tw/LawContent.aspx?id=FL006746) 涉及契約文件、保險期間與金額。資料表拆分及唯一鍵由本模型決定。
 
@@ -290,7 +340,7 @@ flowchart TD
 - DIFFERENCE 按來源核定本金合計扣抵，上限為本次扣前額。HIGHEST 支援一筆前項與本次擇高，超過一筆前項時停止核定。每個來源只引用一次，有扣抵才連到一筆負額 PRIOR_AWARD 行。前項較高時本次增額為零。EXCLUSIVE 與 TERMINATED 遇符合來源的正額給付須拒賠，均不產生扣抵行。
 - 條款服務負責確認扣前額、終止範圍、先後次序及禁止循環設定。此處限以核定本金為基準。跨保單與實付扣抵依 BR-32 取得憑據及分攤，服務另驗算多人共用上限與多項擇高。前項改判或晚到時由服務反查依賴項目並重新理算，封存紀錄仍按原時點查閱。
 
-**版本銜接**　0.0.13 提供空白資料庫建置 DDL。舊版轉換須逐筆核實標的、適用日、採用角色及取代原因。原時間戳無法推斷病況何時加重。圖、欄位字典與相依表依業務順序編排，壽險版略過財損專章並保留圖號。DDL 優先滿足外鍵相依。
+**版本銜接**　0.0.14 提供空白資料庫建置 DDL。舊版轉換須逐筆核實標的、適用日、採用角色及取代原因。原時間戳無法推斷病況何時加重。圖、欄位字典與相依表依業務順序編排，壽險版略過財損專章並保留圖號。DDL 優先滿足外鍵相依。
 
 ### BR-28　事實共用，認定逐項保存
 
@@ -379,8 +429,9 @@ flowchart TD
   T["給付期限與停計依據"] --> C
   C --> I["遲延利息核定（可為零）"]
   I -->|有應付利息| L["利息付款部分"]
-  P --> X["付款指示與實際撥款"]
-  L --> X
+  P --> S14["核准結算"]
+  L --> S14
+  S14 --> X["付款指示與實際撥款"]
   X -->|部分付款或退匯| C
   X --> Y["核對未付本金、未付利息與應收溢息"]
 ```
@@ -486,8 +537,8 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 1. 先匯入完整契約、效力、規則、對象與額度配置，再受理和建立審理單元。團險核給須有有效 run_group_basis。已確認無資格可用 group_exclusions 加 run_evidence 正式拒賠。兩種依據互斥，待查時皆不核定。若根本不在承保對象清單，改記申請比對結果。
 2. 每次事件認定先登記 incident_revisions，同交易補齊 revision_evidence 及 revision_causes，再交由 run_incidents 引用。採用後不得補掛。理算固定當時的規則、資料截止時間、身分查證及醫療證據。artifact_ref 為 sha256 加冒號及 64 位小寫十六進位摘要，服務須保存並驗算包含引擎、條款與進位方式的規則包。名稱、身分證號、生日或性別都不能取代主體鍵。
 3. 依序登錄理算明細、人工調整、資格期間、run_limits 和 run_reviews。最後一關必須為核定人本人的 AUTHORIZED，授權政策、額度及職務分離由服務查核。第一筆授權後即停止補寫理算依據，重算另開理算。現金核定保存本版權利總額，必須等於理算合計，差異先以具理由及經辦人的調整說明。純豁免或無現金拒賠可不填金額。填零時應有合計為零的計算。
-4. 同一 SERIALIZABLE 交易依序新增 claim_decisions、採信與排除證據、完整 beneficiary_findings、履行義務、增加的期款及分配、沖減或追收、額度過帳，最後插入 decision_seals。核定寫入即凍結理算，提交前須封存核定。後續證據及申覆另開 review_cases，APPEAL 連回原判。後續改判指向同一審理單元最後一版，不能回寫舊判。
-5. v_decision_delta 只顯示總額差。v_right_changes 以核定及受益人比較本版與前版權利差 right_delta 和實際入帳差 booked_delta，增加建新期款，減少先用 REVISION 沖減未付本金，已支付才用 OVERPAYMENT 配對 recovery_sources。原實付未沖正、同一審理單元且不能重複追收。依 BR-24 分期勾稽，服務另外核對退還義務人、稅費及利息、在途款與匯率。v_current_expenses 列出未被取代且獲核給的理算所用費用。
+4. 核賠交易寫入 claim_decisions、核賠依據及額度過帳，最後以 decision_seals 封存。另以 SERIALIZABLE 交易完成分配及其封存，依 BR-33 獨立結算和支付。後續證據及申覆另開 review_cases，APPEAL 連回原判。後續改判指向同一審理單元最後一版，不能回寫舊判。
+5. v_decision_delta 只顯示總額差。v_right_changes 以分配決定及受益人比較本版與前版權利差 right_delta 和實際入帳差 booked_delta，增加建新期款，減少先用 REVISION 沖減未付本金，已支付才用 OVERPAYMENT 配對 recovery_sources。原實付未沖正、同一審理單元且不能重複追收。依 BR-24 分期勾稽，服務另外核對退還義務人、稅費及利息、在途款與匯率。v_current_expenses 列出未被取代且獲核給的理算所用費用。
 6. 持續給付複查另開理算，以半開期間 [起日, 迄日) 登錄 FULL、PARTIAL 或 SUSPENDED。曾採用期間的審理單元重核時須重列完整期間。已登錄期間時新期款須以 entitlement_on 落於可付期間。復工比例、所得抵減由既有輸入與規則處理。服務確認應建期間齊全，跨期先拆分。實際付款日、契約應付日及歸屬日各自獨立。
 7. 建立指令、所有預占行及必要的代領授權後先提交再送銀行。FAILED 或 CANCELLED 才釋放失敗預占。逾時保留，成功以實付及明細同交易入帳。v_allocation_posted 依分配顯示應付、實付及未付，v_allocation_balance 再扣在途 in_transit 得可用 available。全額退匯按原交易沖回，已追收者禁止再全額退匯。服務驗證代領授權範圍、有效期及換匯原件。
 8. 審理結束可先登錄審理完成狀態，CLOSED 保留給最終結清。逐項清理待辦、準備金及未付與在途金額，再關閉審理單元和案件。獨立追收移交後可繼續。重開按案件、審理單元順序寫 REOPENED 和理由。案件外通知、訴訟移交及跨保單漏件由服務檢查。資料庫只對已匯入的契約、已列對象及申請比對紀錄驗證完整性。
@@ -527,11 +578,11 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 |資料粒度|何時新增|保留的依據|
 |---|---|---|
 |案件 policy_claims|按保單受理|案件幣別、更新鎖及獨立歷程|
-|審理單元 claim_review_units|某項保障對特定承保對象需獨立處理|理賠請求項目、主張人、事故、準備金及適用保障。最終權利人另由核定確認|
+|審理單元 claim_review_units|某項保障對特定承保對象需獨立處理|理賠請求項目、主張人、事故、準備金及適用保障。最終權利人另由分配決定確認|
 |理算 claim_calculations|試算、正式計算或重新評估|規則版本、資料截止時間、採用的事件版本、原件、輸入值及各步金額|
 |核定 claim_decisions|審核者採納一次理算|一次理算最多作成一次核定。改判即使數字相同仍需新建理算，舊核定不可覆寫|
-|給付 awarded_benefits|核准或部分核准後建立履行義務|一次核定可各有一項現金及豁免義務。現金分期再分人，豁免分保費項目及期間|
-|支付 payment_instructions → payouts|先預占分配，再記銀行實際入帳|重送沿用冪等鍵。失敗僅留事件，成功才有實付。退匯新增沖正，不刪原交易|
+|給付 awarded_benefits|核准或部分核准後建立履行義務|一次分配可各有一項現金及豁免義務。現金分期再分人，豁免分保費項目及期間|
+|支付 payment_instructions → payouts|依結算明細預占分配，再記銀行實際入帳|重送沿用冪等鍵。失敗僅留事件，成功才有實付。退匯新增沖正，不刪原交易|
 
 ### 設計規則與驗收
 
@@ -621,13 +672,13 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 |clause_versions.version_code|條款版次|條文修訂建新版，保額變動另記承保條件|
 |assessment_metrics.version_code|量表計分標準版次|量表規則改版時登錄新版指標|
 
-**按寫入方式配置。** 以下列出可更新表。完整 252 張表各自的寫入規則見第 3 節。
+**按寫入方式配置。** 以下列出可更新表。完整 263 張表各自的寫入規則見第 3 節。
 
 |方式|適用對象|資料庫與寫入端的責任|
 |---|---|---|
 |可更新，22 表|policies、parties、persons、evidence_sources、evidence_types、claim_submissions、submission_items、incidents、incident_parties、medical_encounters、ward_segments、procedures、assessments、assessment_results、medical_receipts、receipt_lines、risk_objects、policy_claims、claim_review_units、benefit_due_events、member_eligibility、losses|逐列加 lock_version。資料庫檢查初值及遞增值並禁止直接刪除。寫入端比對原版次、禁止修改識別鍵，結案後不得改寫已採信事實|
 |配對增刪，16 表|以第 3 節列明的父列為準|配對禁止 UPDATE。新增或移除時，服務先以原版次更新父列，再同交易增刪配對。改掛涉及兩個父列時，依鍵排序並檢查兩者。incident_links 以 prior_id 對應的事故為管理端|
-|僅新增，214 表|來源版本、查證及核定歷程、契約依據、準備金異動、已核定款項及支付等|拒絕 UPDATE 和 DELETE。改判或改版須建立新紀錄，已定案的引用集合也不得任意補掛。舊交易的更正依業務沖正或外部帳務更正程序處理|
+|僅新增，225 表|來源版本、查證及核定歷程、契約依據、準備金異動、已核定款項及支付等|拒絕 UPDATE 和 DELETE。改判或改版須建立新紀錄，已定案的引用集合也不得任意補掛。舊交易的更正依業務沖正或外部帳務更正程序處理|
 
 **更新範例。** $1 為住院鍵，$2 為讀取時取得的原版次，$3 為出院日。參數需由呼叫端繫結，以下為單獨的操作範例。
 
@@ -746,20 +797,25 @@ returning lock_version;
 |[18a　契約給付事件與持續資格](#fig-18a)|[逐欄說明](#dict-18a)|[候選鍵](#nf-18a)|
 |[18b　給付選擇與互斥範圍](#fig-18b)|[逐欄說明](#dict-18b)|[候選鍵](#nf-18b)|
 |[18c　跨保單分攤與其他保險給付](#fig-18c)|[逐欄說明](#dict-18c)|[候選鍵](#nf-18c)|
+|[18d　他保付款事件](#fig-18d)|[逐欄說明](#dict-18d)|[候選鍵](#nf-18d)|
 |[19　理算基準與採信](#fig-19)|[逐欄說明](#dict-19)|[候選鍵](#nf-19)|
 |[19a　理算採用的契約與事件依據](#fig-19a)|[逐欄說明](#dict-19a)|[候選鍵](#nf-19a)|
 |[20　理算與前項給付](#fig-20)|[逐欄說明](#dict-20)|[候選鍵](#nf-20)|
 |[20a　分攤與理算步驟](#fig-20a)|[逐欄說明](#dict-20a)|[候選鍵](#nf-20a)|
+|[20b　分段理算與契約更正](#fig-20b)|[逐欄說明](#dict-20b)|[候選鍵](#nf-20b)|
 |[21　覆核與例外](#fig-21)|[逐欄說明](#dict-21)|[候選鍵](#nf-21)|
 |[22　核賠與通知](#fig-22)|[逐欄說明](#dict-22)|[候選鍵](#nf-22)|
 |[22a　額度保留、履行與承保異動](#fig-22a)|[逐欄說明](#dict-22a)|[候選鍵](#nf-22a)|
+|[22b　受益權分配決定與封存](#fig-22b)|[逐欄說明](#dict-22b)|[候選鍵](#nf-22b)|
 |[23　給付權利與義務](#fig-23)|[逐欄說明](#dict-23)|[候選鍵](#nf-23)|
 |[23a　擔保權與清償順位](#fig-23a)|[逐欄說明](#dict-23a)|[候選鍵](#nf-23a)|
 |[24　分期與分配](#fig-24)|[逐欄說明](#dict-24)|[候選鍵](#nf-24)|
 |[25　遲延利息](#fig-25)|[逐欄說明](#dict-25)|[候選鍵](#nf-25)|
+|[25a　債權抵銷與付款前結算](#fig-25a)|[逐欄說明](#dict-25a)|[候選鍵](#nf-25a)|
 |[26　付款與退匯](#fig-26)|[逐欄說明](#dict-26)|[候選鍵](#nf-26)|
 |[26a　實付與承保效力](#fig-26a)|[逐欄說明](#dict-26a)|[候選鍵](#nf-26a)|
 |[27　追收與抵銷](#fig-27)|[逐欄說明](#dict-27)|[候選鍵](#nf-27)|
+|[27a　未付權利移轉](#fig-27a)|[逐欄說明](#dict-27a)|[候選鍵](#nf-27a)|
 |[28　會計與結案後複查](#fig-28)|[逐欄說明](#dict-28)|[候選鍵](#nf-28)|
 
 <a id="fig-1"></a>
@@ -838,17 +894,8 @@ erDiagram
   organization_units ||..o{ party_assignments : "所屬單位"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
-|自然人|[`persons`](#tbl-persons)|[圖 1](#fig-1)|
-|主體識別資料|[`party_identifiers`](#tbl-party_identifiers)|[圖 1](#fig-1)|
-|組織|[`organizations`](#tbl-organizations)|[圖 1](#fig-1)|
-|組織單位|[`organization_units`](#tbl-organization_units)|[圖 1](#fig-1)|
-|單位名稱|[`unit_names`](#tbl-unit_names)|[圖 1](#fig-1)|
-|單位關聯|[`organization_unit_relations`](#tbl-organization_unit_relations)|[圖 1](#fig-1)|
-|組織角色|[`party_roles`](#tbl-party_roles)|[圖 1](#fig-1)|
-|任職及成員歸屬|[`party_assignments`](#tbl-party_assignments)|[圖 1](#fig-1)|
+表名對照　[主體 `parties`](#tbl-parties)、[自然人 `persons`](#tbl-persons)、[主體識別資料 `party_identifiers`](#tbl-party_identifiers)、[組織 `organizations`](#tbl-organizations)、[組織單位 `organization_units`](#tbl-organization_units)、[單位名稱 `unit_names`](#tbl-unit_names)、[單位關聯 `organization_unit_relations`](#tbl-organization_unit_relations)、[組織角色 `party_roles`](#tbl-party_roles)、[任職及成員歸屬 `party_assignments`](#tbl-party_assignments)
+
 
 <a id="fig-2"></a>
 
@@ -911,15 +958,8 @@ erDiagram
   identity_reviews ||--o{ identity_review_evidence : "身分查證結果複合鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|憑據來源|[`evidence_sources`](#tbl-evidence_sources)|[圖 2](#fig-2)|
-|憑據類別|[`evidence_types`](#tbl-evidence_types)|[圖 2](#fig-2)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|待查證身分記載|[`identity_evidence`](#tbl-identity_evidence)|[圖 2](#fig-2)|
-|身分查證結果|[`identity_reviews`](#tbl-identity_reviews)|[圖 2](#fig-2)|
-|身分查證憑據|[`identity_review_evidence`](#tbl-identity_review_evidence)|[圖 2](#fig-2)|
-|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
+表名對照　[憑據來源 `evidence_sources`](#tbl-evidence_sources)、[憑據類別 `evidence_types`](#tbl-evidence_types)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[待查證身分記載 `identity_evidence`](#tbl-identity_evidence)、[身分查證結果 `identity_reviews`](#tbl-identity_reviews)、[身分查證憑據 `identity_review_evidence`](#tbl-identity_review_evidence)、[主體 `parties`](#tbl-parties)
+
 
 <a id="fig-3"></a>
 
@@ -989,18 +1029,8 @@ erDiagram
   insured_subjects ||--o| subject_groups : "標的鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|保單|[`policies`](#tbl-policies)|[圖 3](#fig-3)|
-|保險契約關係人|[`policy_roles`](#tbl-policy_roles)|[圖 3](#fig-3)|
-|實體財物|[`risk_objects`](#tbl-risk_objects)|[圖 3](#fig-3)|
-|保險標的|[`insured_subjects`](#tbl-insured_subjects)|[圖 3](#fig-3)|
-|主體標的|[`subject_parties`](#tbl-subject_parties)|[圖 3](#fig-3)|
-|財物標的|[`subject_properties`](#tbl-subject_properties)|[圖 3](#fig-3)|
-|法律責任標的|[`subject_liabilities`](#tbl-subject_liabilities)|[圖 3](#fig-3)|
-|經濟利益標的|[`subject_interests`](#tbl-subject_interests)|[圖 3](#fig-3)|
-|群體標的|[`subject_groups`](#tbl-subject_groups)|[圖 3](#fig-3)|
-|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
+表名對照　[保單 `policies`](#tbl-policies)、[保險契約關係人 `policy_roles`](#tbl-policy_roles)、[實體財物 `risk_objects`](#tbl-risk_objects)、[保險標的 `insured_subjects`](#tbl-insured_subjects)、[主體標的 `subject_parties`](#tbl-subject_parties)、[財物標的 `subject_properties`](#tbl-subject_properties)、[法律責任標的 `subject_liabilities`](#tbl-subject_liabilities)、[經濟利益標的 `subject_interests`](#tbl-subject_interests)、[群體標的 `subject_groups`](#tbl-subject_groups)、[主體 `parties`](#tbl-parties)
+
 
 <a id="fig-4"></a>
 
@@ -1074,19 +1104,8 @@ erDiagram
   coverage_benefits ||--o{ benefit_subjects : "保險給付項目複合鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|承保項目|[`policy_coverages`](#tbl-policy_coverages)|[圖 4](#fig-4)|
-|承保對象|[`coverage_subjects`](#tbl-coverage_subjects)|[圖 4](#fig-4)|
-|承保項目關聯|[`coverage_relations`](#tbl-coverage_relations)|[圖 4](#fig-4)|
-|承保效力異動|[`coverage_effectivity`](#tbl-coverage_effectivity)|[圖 4](#fig-4)|
-|給付種類|[`benefit_types`](#tbl-benefit_types)|[圖 4](#fig-4)|
-|保險給付項目|[`coverage_benefits`](#tbl-coverage_benefits)|[圖 4](#fig-4)|
-|給付條款適用|[`benefit_term_applications`](#tbl-benefit_term_applications)|[圖 4](#fig-4)|
-|給付適用對象|[`benefit_subjects`](#tbl-benefit_subjects)|[圖 4](#fig-4)|
-|保險條款|[`clauses`](#tbl-clauses)|[圖 4a](#fig-4a)|
-|保險標的|[`insured_subjects`](#tbl-insured_subjects)|[圖 3](#fig-3)|
-|保單|[`policies`](#tbl-policies)|[圖 3](#fig-3)|
+表名對照　[承保項目 `policy_coverages`](#tbl-policy_coverages)、[承保對象 `coverage_subjects`](#tbl-coverage_subjects)、[承保項目關聯 `coverage_relations`](#tbl-coverage_relations)、[承保效力異動 `coverage_effectivity`](#tbl-coverage_effectivity)、[給付種類 `benefit_types`](#tbl-benefit_types)、[保險給付項目 `coverage_benefits`](#tbl-coverage_benefits)、[給付條款適用 `benefit_term_applications`](#tbl-benefit_term_applications)、[給付適用對象 `benefit_subjects`](#tbl-benefit_subjects)、[保險條款 `clauses`](#tbl-clauses)、[保險標的 `insured_subjects`](#tbl-insured_subjects)、[保單 `policies`](#tbl-policies)
+
 
 <a id="fig-4a"></a>
 
@@ -1160,20 +1179,8 @@ erDiagram
   coverage_terms ||--o{ coverage_amounts : "承保條件鍵，固定當期金額集合"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|保險條款|[`clauses`](#tbl-clauses)|[圖 4a](#fig-4a)|
-|保險條款版本|[`clause_versions`](#tbl-clause_versions)|[圖 4a](#fig-4a)|
-|條款給付項目|[`clause_benefits`](#tbl-clause_benefits)|[圖 4a](#fig-4a)|
-|承保項目適用條款|[`coverage_clauses`](#tbl-coverage_clauses)|[圖 4a](#fig-4a)|
-|承保條件歷程|[`coverage_terms`](#tbl-coverage_terms)|[圖 4a](#fig-4a)|
-|承保金額|[`coverage_amounts`](#tbl-coverage_amounts)|[圖 4a](#fig-4a)|
-|給付適用對象|[`benefit_subjects`](#tbl-benefit_subjects)|[圖 4](#fig-4)|
-|給付種類|[`benefit_types`](#tbl-benefit_types)|[圖 4](#fig-4)|
-|保險給付項目|[`coverage_benefits`](#tbl-coverage_benefits)|[圖 4](#fig-4)|
-|承保對象|[`coverage_subjects`](#tbl-coverage_subjects)|[圖 4](#fig-4)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|承保項目|[`policy_coverages`](#tbl-policy_coverages)|[圖 4](#fig-4)|
+表名對照　[保險條款 `clauses`](#tbl-clauses)、[保險條款版本 `clause_versions`](#tbl-clause_versions)、[條款給付項目 `clause_benefits`](#tbl-clause_benefits)、[承保項目適用條款 `coverage_clauses`](#tbl-coverage_clauses)、[承保條件歷程 `coverage_terms`](#tbl-coverage_terms)、[承保金額 `coverage_amounts`](#tbl-coverage_amounts)、[給付適用對象 `benefit_subjects`](#tbl-benefit_subjects)、[給付種類 `benefit_types`](#tbl-benefit_types)、[保險給付項目 `coverage_benefits`](#tbl-coverage_benefits)、[承保對象 `coverage_subjects`](#tbl-coverage_subjects)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[承保項目 `policy_coverages`](#tbl-policy_coverages)
+
 
 <a id="fig-4b"></a>
 
@@ -1249,17 +1256,8 @@ erDiagram
   coverage_subjects ||--o{ coverage_subject_effectivity : "承保對象複合鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|保險契約期間|[`policy_periods`](#tbl-policy_periods)|[圖 4b](#fig-4b)|
-|承保期間|[`coverage_periods`](#tbl-coverage_periods)|[圖 4b](#fig-4b)|
-|保費繳付約定|[`premium_payment_terms`](#tbl-premium_payment_terms)|[圖 4b](#fig-4b)|
-|契約價值紀錄|[`contract_value_records`](#tbl-contract_value_records)|[圖 4b](#fig-4b)|
-|承保對象效力歷程|[`coverage_subject_effectivity`](#tbl-coverage_subject_effectivity)|[圖 4b](#fig-4b)|
-|承保對象|[`coverage_subjects`](#tbl-coverage_subjects)|[圖 4](#fig-4)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|保單|[`policies`](#tbl-policies)|[圖 3](#fig-3)|
-|承保項目|[`policy_coverages`](#tbl-policy_coverages)|[圖 4](#fig-4)|
+表名對照　[保險契約期間 `policy_periods`](#tbl-policy_periods)、[承保期間 `coverage_periods`](#tbl-coverage_periods)、[保費繳付約定 `premium_payment_terms`](#tbl-premium_payment_terms)、[契約價值紀錄 `contract_value_records`](#tbl-contract_value_records)、[承保對象效力歷程 `coverage_subject_effectivity`](#tbl-coverage_subject_effectivity)、[承保對象 `coverage_subjects`](#tbl-coverage_subjects)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[保單 `policies`](#tbl-policies)、[承保項目 `policy_coverages`](#tbl-policy_coverages)
+
 
 <a id="fig-4c"></a>
 
@@ -1301,14 +1299,8 @@ erDiagram
   benefit_plan_versions ||..o{ coverage_plan_selections : "實際選用計畫版本"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|給付計畫|[`benefit_plans`](#tbl-benefit_plans)|[圖 4c](#fig-4c)|
-|給付計畫版本|[`benefit_plan_versions`](#tbl-benefit_plan_versions)|[圖 4c](#fig-4c)|
-|計畫給付條件|[`plan_benefit_terms`](#tbl-plan_benefit_terms)|[圖 4c](#fig-4c)|
-|承保計畫選擇歷程|[`coverage_plan_selections`](#tbl-coverage_plan_selections)|[圖 4c](#fig-4c)|
-|承保條件歷程|[`coverage_terms`](#tbl-coverage_terms)|[圖 4a](#fig-4a)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
+表名對照　[給付計畫 `benefit_plans`](#tbl-benefit_plans)、[給付計畫版本 `benefit_plan_versions`](#tbl-benefit_plan_versions)、[計畫給付條件 `plan_benefit_terms`](#tbl-plan_benefit_terms)、[承保計畫選擇歷程 `coverage_plan_selections`](#tbl-coverage_plan_selections)、[承保條件歷程 `coverage_terms`](#tbl-coverage_terms)、[來源憑據 `evidence_records`](#tbl-evidence_records)
+
 
 <a id="fig-5"></a>
 
@@ -1363,19 +1355,8 @@ erDiagram
   coverage_benefits ||--o{ plan_benefits : "保險給付項目複合鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|團險承保單位|[`group_coverage_units`](#tbl-group_coverage_units)|[圖 5](#fig-5)|
-|團險加退保|[`group_enrollments`](#tbl-group_enrollments)|[圖 5](#fig-5)|
-|加退保憑據|[`enrollment_evidence`](#tbl-enrollment_evidence)|[圖 5](#fig-5)|
-|團險資格排除|[`group_exclusions`](#tbl-group_exclusions)|[圖 5](#fig-5)|
-|團險方案給付|[`plan_benefits`](#tbl-plan_benefits)|[圖 5](#fig-5)|
-|理賠理算|[`claim_calculations`](#tbl-claim_calculations)|[圖 19](#fig-19)|
-|保險給付項目|[`coverage_benefits`](#tbl-coverage_benefits)|[圖 4](#fig-4)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|組織單位|[`organization_units`](#tbl-organization_units)|[圖 1](#fig-1)|
-|自然人|[`persons`](#tbl-persons)|[圖 1](#fig-1)|
-|承保項目|[`policy_coverages`](#tbl-policy_coverages)|[圖 4](#fig-4)|
+表名對照　[團險承保單位 `group_coverage_units`](#tbl-group_coverage_units)、[團險加退保 `group_enrollments`](#tbl-group_enrollments)、[加退保憑據 `enrollment_evidence`](#tbl-enrollment_evidence)、[團險資格排除 `group_exclusions`](#tbl-group_exclusions)、[團險方案給付 `plan_benefits`](#tbl-plan_benefits)、[理賠理算 `claim_calculations`](#tbl-claim_calculations)、[保險給付項目 `coverage_benefits`](#tbl-coverage_benefits)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[組織單位 `organization_units`](#tbl-organization_units)、[自然人 `persons`](#tbl-persons)、[承保項目 `policy_coverages`](#tbl-policy_coverages)
+
 
 <a id="fig-6"></a>
 
@@ -1458,21 +1439,8 @@ erDiagram
   coverage_benefits ||--o| expense_caps : "保險給付項目複合鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|理算規則版本|[`calculation_rule_versions`](#tbl-calculation_rule_versions)|[圖 6](#fig-6)|
-|保險給付規則|[`benefit_rules`](#tbl-benefit_rules)|[圖 6](#fig-6)|
-|規則包修改條款|[`rule_modifiers`](#tbl-rule_modifiers)|[圖 6](#fig-6)|
-|給付要件|[`benefit_criteria`](#tbl-benefit_criteria)|[圖 6](#fig-6)|
-|判準允許結果|[`criterion_outcomes`](#tbl-criterion_outcomes)|[圖 6](#fig-6)|
-|給付項目協調規則|[`benefit_coordination_rules`](#tbl-benefit_coordination_rules)|[圖 6](#fig-6)|
-|給付項目間的扣抵與互斥|[`benefit_dependencies`](#tbl-benefit_dependencies)|[圖 6](#fig-6)|
-|給付期限規則|[`benefit_deadline_rules`](#tbl-benefit_deadline_rules)|[圖 6](#fig-6)|
-|必要覆核|[`required_reviews`](#tbl-required_reviews)|[圖 6](#fig-6)|
-|純實支給付項目|[`expense_caps`](#tbl-expense_caps)|[圖 6](#fig-6)|
-|保險條款版本|[`clause_versions`](#tbl-clause_versions)|[圖 4a](#fig-4a)|
-|保險給付項目|[`coverage_benefits`](#tbl-coverage_benefits)|[圖 4](#fig-4)|
-|承保項目|[`policy_coverages`](#tbl-policy_coverages)|[圖 4](#fig-4)|
+表名對照　[理算規則版本 `calculation_rule_versions`](#tbl-calculation_rule_versions)、[保險給付規則 `benefit_rules`](#tbl-benefit_rules)、[規則包修改條款 `rule_modifiers`](#tbl-rule_modifiers)、[給付要件 `benefit_criteria`](#tbl-benefit_criteria)、[判準允許結果 `criterion_outcomes`](#tbl-criterion_outcomes)、[給付項目協調規則 `benefit_coordination_rules`](#tbl-benefit_coordination_rules)、[給付項目間的扣抵與互斥 `benefit_dependencies`](#tbl-benefit_dependencies)、[給付期限規則 `benefit_deadline_rules`](#tbl-benefit_deadline_rules)、[必要覆核 `required_reviews`](#tbl-required_reviews)、[純實支給付項目 `expense_caps`](#tbl-expense_caps)、[保險條款版本 `clause_versions`](#tbl-clause_versions)、[保險給付項目 `coverage_benefits`](#tbl-coverage_benefits)、[承保項目 `policy_coverages`](#tbl-policy_coverages)
+
 
 <a id="fig-7"></a>
 
@@ -1523,16 +1491,8 @@ erDiagram
   coverage_benefits ||--o{ coverage_limits : "保險給付項目複合鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|限額制度|[`limit_programs`](#tbl-limit_programs)|[圖 7](#fig-7)|
-|限額歸屬範圍|[`limit_scopes`](#tbl-limit_scopes)|[圖 7](#fig-7)|
-|限額帳戶|[`limit_accounts`](#tbl-limit_accounts)|[圖 7](#fig-7)|
-|給付適用限額|[`coverage_limits`](#tbl-coverage_limits)|[圖 7](#fig-7)|
-|保險給付項目|[`coverage_benefits`](#tbl-coverage_benefits)|[圖 4](#fig-4)|
-|申報事故|[`incidents`](#tbl-incidents)|[圖 9](#fig-9)|
-|保險標的|[`insured_subjects`](#tbl-insured_subjects)|[圖 3](#fig-3)|
-|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
+表名對照　[限額制度 `limit_programs`](#tbl-limit_programs)、[限額歸屬範圍 `limit_scopes`](#tbl-limit_scopes)、[限額帳戶 `limit_accounts`](#tbl-limit_accounts)、[給付適用限額 `coverage_limits`](#tbl-coverage_limits)、[保險給付項目 `coverage_benefits`](#tbl-coverage_benefits)、[申報事故 `incidents`](#tbl-incidents)、[保險標的 `insured_subjects`](#tbl-insured_subjects)、[主體 `parties`](#tbl-parties)
+
 
 <a id="fig-8"></a>
 
@@ -1618,23 +1578,8 @@ erDiagram
   policy_claims ||--o{ claim_events : "管理對象"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|理賠申請|[`claim_submissions`](#tbl-claim_submissions)|[圖 8](#fig-8)|
-|理賠請求項目|[`submission_items`](#tbl-submission_items)|[圖 8](#fig-8)|
-|請求項目關係人|[`item_parties`](#tbl-item_parties)|[圖 8](#fig-8)|
-|請求項目憑據|[`item_evidence`](#tbl-item_evidence)|[圖 8](#fig-8)|
-|理賠案件|[`policy_claims`](#tbl-policy_claims)|[圖 8](#fig-8)|
-|請求項目分案|[`claim_item_assignments`](#tbl-claim_item_assignments)|[圖 8](#fig-8)|
-|案件關聯|[`claim_links`](#tbl-claim_links)|[圖 8](#fig-8)|
-|案件採用身分查證|[`claim_identities`](#tbl-claim_identities)|[圖 8](#fig-8)|
-|案件比對對象|[`claim_targets`](#tbl-claim_targets)|[圖 8](#fig-8)|
-|案件狀態異動|[`claim_events`](#tbl-claim_events)|[圖 8](#fig-8)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|身分查證結果|[`identity_reviews`](#tbl-identity_reviews)|[圖 2](#fig-2)|
-|保險標的|[`insured_subjects`](#tbl-insured_subjects)|[圖 3](#fig-3)|
-|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
-|保單|[`policies`](#tbl-policies)|[圖 3](#fig-3)|
+表名對照　[理賠申請 `claim_submissions`](#tbl-claim_submissions)、[理賠請求項目 `submission_items`](#tbl-submission_items)、[請求項目關係人 `item_parties`](#tbl-item_parties)、[請求項目憑據 `item_evidence`](#tbl-item_evidence)、[理賠案件 `policy_claims`](#tbl-policy_claims)、[請求項目分案 `claim_item_assignments`](#tbl-claim_item_assignments)、[案件關聯 `claim_links`](#tbl-claim_links)、[案件採用身分查證 `claim_identities`](#tbl-claim_identities)、[案件比對對象 `claim_targets`](#tbl-claim_targets)、[案件狀態異動 `claim_events`](#tbl-claim_events)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[身分查證結果 `identity_reviews`](#tbl-identity_reviews)、[保險標的 `insured_subjects`](#tbl-insured_subjects)、[主體 `parties`](#tbl-parties)、[保單 `policies`](#tbl-policies)
+
 
 <a id="fig-9"></a>
 
@@ -1708,21 +1653,8 @@ erDiagram
   evidence_records ||--o{ revision_evidence : "來源憑據鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|申報事故|[`incidents`](#tbl-incidents)|[圖 9](#fig-9)|
-|事故關係人|[`incident_parties`](#tbl-incident_parties)|[圖 9](#fig-9)|
-|事故角色|[`incident_roles`](#tbl-incident_roles)|[圖 9](#fig-9)|
-|事故類別|[`incident_categories`](#tbl-incident_categories)|[圖 9](#fig-9)|
-|事故原因|[`incident_causes`](#tbl-incident_causes)|[圖 9](#fig-9)|
-|請求項目與事故|[`item_incidents`](#tbl-item_incidents)|[圖 9](#fig-9)|
-|事故關聯|[`incident_links`](#tbl-incident_links)|[圖 9](#fig-9)|
-|事故版本|[`incident_revisions`](#tbl-incident_revisions)|[圖 9](#fig-9)|
-|事故版本原因|[`revision_causes`](#tbl-revision_causes)|[圖 9](#fig-9)|
-|事故版本憑據|[`revision_evidence`](#tbl-revision_evidence)|[圖 9](#fig-9)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
-|理賠請求項目|[`submission_items`](#tbl-submission_items)|[圖 8](#fig-8)|
+表名對照　[申報事故 `incidents`](#tbl-incidents)、[事故關係人 `incident_parties`](#tbl-incident_parties)、[事故角色 `incident_roles`](#tbl-incident_roles)、[事故類別 `incident_categories`](#tbl-incident_categories)、[事故原因 `incident_causes`](#tbl-incident_causes)、[請求項目與事故 `item_incidents`](#tbl-item_incidents)、[事故關聯 `incident_links`](#tbl-incident_links)、[事故版本 `incident_revisions`](#tbl-incident_revisions)、[事故版本原因 `revision_causes`](#tbl-revision_causes)、[事故版本憑據 `revision_evidence`](#tbl-revision_evidence)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[主體 `parties`](#tbl-parties)、[理賠請求項目 `submission_items`](#tbl-submission_items)
+
 
 <a id="fig-10"></a>
 
@@ -1828,28 +1760,8 @@ erDiagram
   evidence_records ||..o{ review_unit_scopes : "來源憑據鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|給付審理事由|[`benefit_occurrences`](#tbl-benefit_occurrences)|[圖 10](#fig-10)|
-|理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
-|請求與審理單元|[`item_review_units`](#tbl-item_review_units)|[圖 10](#fig-10)|
-|理賠請求人|[`review_unit_claimants`](#tbl-review_unit_claimants)|[圖 10](#fig-10)|
-|審理單元與事故|[`review_unit_incidents`](#tbl-review_unit_incidents)|[圖 10](#fig-10)|
-|第三人傷者|[`affected_parties`](#tbl-affected_parties)|[圖 10](#fig-10)|
-|到期給付基準|[`benefit_due_events`](#tbl-benefit_due_events)|[圖 10](#fig-10)|
-|案件承辦單位|[`claim_unit_assignments`](#tbl-claim_unit_assignments)|[圖 10](#fig-10)|
-|審理單元狀態異動|[`review_unit_events`](#tbl-review_unit_events)|[圖 10](#fig-10)|
-|審理單元限額歸屬|[`review_unit_scopes`](#tbl-review_unit_scopes)|[圖 10](#fig-10)|
-|給付適用對象|[`benefit_subjects`](#tbl-benefit_subjects)|[圖 4](#fig-4)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|事故關係人|[`incident_parties`](#tbl-incident_parties)|[圖 9](#fig-9)|
-|申報事故|[`incidents`](#tbl-incidents)|[圖 9](#fig-9)|
-|限額制度|[`limit_programs`](#tbl-limit_programs)|[圖 7](#fig-7)|
-|限額歸屬範圍|[`limit_scopes`](#tbl-limit_scopes)|[圖 7](#fig-7)|
-|組織單位|[`organization_units`](#tbl-organization_units)|[圖 1](#fig-1)|
-|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
-|理賠案件|[`policy_claims`](#tbl-policy_claims)|[圖 8](#fig-8)|
-|理賠請求項目|[`submission_items`](#tbl-submission_items)|[圖 8](#fig-8)|
+表名對照　[給付審理事由 `benefit_occurrences`](#tbl-benefit_occurrences)、[理賠審理單元 `claim_review_units`](#tbl-claim_review_units)、[請求與審理單元 `item_review_units`](#tbl-item_review_units)、[理賠請求人 `review_unit_claimants`](#tbl-review_unit_claimants)、[審理單元與事故 `review_unit_incidents`](#tbl-review_unit_incidents)、[第三人傷者 `affected_parties`](#tbl-affected_parties)、[到期給付基準 `benefit_due_events`](#tbl-benefit_due_events)、[案件承辦單位 `claim_unit_assignments`](#tbl-claim_unit_assignments)、[審理單元狀態異動 `review_unit_events`](#tbl-review_unit_events)、[審理單元限額歸屬 `review_unit_scopes`](#tbl-review_unit_scopes)、[給付適用對象 `benefit_subjects`](#tbl-benefit_subjects)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[事故關係人 `incident_parties`](#tbl-incident_parties)、[申報事故 `incidents`](#tbl-incidents)、[限額制度 `limit_programs`](#tbl-limit_programs)、[限額歸屬範圍 `limit_scopes`](#tbl-limit_scopes)、[組織單位 `organization_units`](#tbl-organization_units)、[主體 `parties`](#tbl-parties)、[理賠案件 `policy_claims`](#tbl-policy_claims)、[理賠請求項目 `submission_items`](#tbl-submission_items)
+
 
 <a id="fig-11"></a>
 
@@ -1892,16 +1804,8 @@ erDiagram
   evidence_records ||--o{ member_eligibility_evidence : "來源憑據鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|承保比對結果|[`coverage_assessments`](#tbl-coverage_assessments)|[圖 11](#fig-11)|
-|成員承保資格|[`member_eligibility`](#tbl-member_eligibility)|[圖 11](#fig-11)|
-|成員資格憑據|[`member_eligibility_evidence`](#tbl-member_eligibility_evidence)|[圖 11](#fig-11)|
-|理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
-|理賠案件|[`policy_claims`](#tbl-policy_claims)|[圖 8](#fig-8)|
-|理賠請求項目|[`submission_items`](#tbl-submission_items)|[圖 8](#fig-8)|
+表名對照　[承保比對結果 `coverage_assessments`](#tbl-coverage_assessments)、[成員承保資格 `member_eligibility`](#tbl-member_eligibility)、[成員資格憑據 `member_eligibility_evidence`](#tbl-member_eligibility_evidence)、[理賠審理單元 `claim_review_units`](#tbl-claim_review_units)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[主體 `parties`](#tbl-parties)、[理賠案件 `policy_claims`](#tbl-policy_claims)、[理賠請求項目 `submission_items`](#tbl-submission_items)
+
 
 <a id="fig-12"></a>
 
@@ -1914,11 +1818,13 @@ erDiagram
   direction TB
   claim_review_units["claim_review_units　理賠審理單元"]
   evidence_records["evidence_records　來源憑據"]
+  parties["parties　主體"]
   document_requirements["document_requirements　理賠應備文件"] {
     uuid requirement_id PK "追溯同一項要求"
     uuid review_unit_id FK, UK "審理單元鍵"
     text requirement_ref UK "在審理單元內識別需求與補件輪次"
     timestamptz requested_at "確定本次補件何時提出"
+    uuid beneficiary_id FK "權利人鍵，留空代表全項共用"
   }
   requirement_assessments["requirement_assessments　文件需求審查"] {
     uuid finding_id PK "串接該次文件判斷的依據"
@@ -1937,6 +1843,7 @@ erDiagram
     timestamptz assessed_at UK "按時間取得當時有效認定"
     date complete_on "視為齊備之日，空值表示尚未齊備"
     text assessor_ref "認定人或規則服務"
+    uuid beneficiary_id FK "權利人鍵，留空代表全項共用"
   }
   claim_deadlines["claim_deadlines　理賠期限"] {
     uuid deadline_id PK "固定計息採用的期限版本"
@@ -1952,26 +1859,20 @@ erDiagram
     uuid deadline_id PK, FK "適用的期限版本"
     uuid evidence_id PK, FK "來源憑據鍵"
   }
+  parties |o..o{ document_requirements : "權利人鍵，留空代表全項共用"
   claim_review_units ||..o{ document_requirements : "審理單元鍵"
   document_requirements ||..o{ requirement_assessments : "追溯同一項要求"
   requirement_assessments ||--o{ requirement_evidence : "串接該次文件判斷的依據"
   evidence_records ||--o{ requirement_evidence : "來源憑據鍵"
+  parties |o..o{ completeness_assessments : "權利人鍵，留空代表全項共用"
   claim_review_units ||..o{ completeness_assessments : "審理單元鍵"
   completeness_assessments ||..o{ claim_deadlines : "固定期限引用的齊備快照"
   claim_deadlines ||--o{ deadline_evidence : "適用的期限版本"
   evidence_records ||--o{ deadline_evidence : "來源憑據鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|理賠應備文件|[`document_requirements`](#tbl-document_requirements)|[圖 12](#fig-12)|
-|文件需求審查|[`requirement_assessments`](#tbl-requirement_assessments)|[圖 12](#fig-12)|
-|文件審查憑據|[`requirement_evidence`](#tbl-requirement_evidence)|[圖 12](#fig-12)|
-|文件齊備認定|[`completeness_assessments`](#tbl-completeness_assessments)|[圖 12](#fig-12)|
-|理賠期限|[`claim_deadlines`](#tbl-claim_deadlines)|[圖 12](#fig-12)|
-|期限認定憑據|[`deadline_evidence`](#tbl-deadline_evidence)|[圖 12](#fig-12)|
-|理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
+表名對照　[理賠應備文件 `document_requirements`](#tbl-document_requirements)、[文件需求審查 `requirement_assessments`](#tbl-requirement_assessments)、[文件審查憑據 `requirement_evidence`](#tbl-requirement_evidence)、[文件齊備認定 `completeness_assessments`](#tbl-completeness_assessments)、[理賠期限 `claim_deadlines`](#tbl-claim_deadlines)、[期限認定憑據 `deadline_evidence`](#tbl-deadline_evidence)、[理賠審理單元 `claim_review_units`](#tbl-claim_review_units)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[主體 `parties`](#tbl-parties)
+
 
 <a id="fig-13"></a>
 
@@ -2009,13 +1910,8 @@ erDiagram
   reserve_movements ||..o| reserve_reversals : "對沖過帳鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|準備金類別|[`reserve_categories`](#tbl-reserve_categories)|[圖 13](#fig-13)|
-|個案賠款準備金明細|[`claim_reserve_lines`](#tbl-claim_reserve_lines)|[圖 13](#fig-13)|
-|準備金異動|[`reserve_movements`](#tbl-reserve_movements)|[圖 13](#fig-13)|
-|準備金沖正|[`reserve_reversals`](#tbl-reserve_reversals)|[圖 13](#fig-13)|
-|理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
+表名對照　[準備金類別 `reserve_categories`](#tbl-reserve_categories)、[個案賠款準備金明細 `claim_reserve_lines`](#tbl-claim_reserve_lines)、[準備金異動 `reserve_movements`](#tbl-reserve_movements)、[準備金沖正 `reserve_reversals`](#tbl-reserve_reversals)、[理賠審理單元 `claim_review_units`](#tbl-claim_review_units)
+
 
 <a id="fig-14"></a>
 
@@ -2071,17 +1967,8 @@ erDiagram
   evidence_records ||--o{ survival_check_evidence : "來源憑據鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|身故查證|[`death_findings`](#tbl-death_findings)|[圖 14](#fig-14)|
-|身故查證憑據|[`death_finding_evidence`](#tbl-death_finding_evidence)|[圖 14](#fig-14)|
-|失能及長照認定|[`functional_findings`](#tbl-functional_findings)|[圖 14](#fig-14)|
-|失能及長照認定憑據|[`functional_finding_evidence`](#tbl-functional_finding_evidence)|[圖 14](#fig-14)|
-|生存查證|[`survival_checks`](#tbl-survival_checks)|[圖 14](#fig-14)|
-|生存查證憑據|[`survival_check_evidence`](#tbl-survival_check_evidence)|[圖 14](#fig-14)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|事故關係人|[`incident_parties`](#tbl-incident_parties)|[圖 9](#fig-9)|
-|自然人|[`persons`](#tbl-persons)|[圖 1](#fig-1)|
+表名對照　[身故查證 `death_findings`](#tbl-death_findings)、[身故查證憑據 `death_finding_evidence`](#tbl-death_finding_evidence)、[失能及長照認定 `functional_findings`](#tbl-functional_findings)、[失能及長照認定憑據 `functional_finding_evidence`](#tbl-functional_finding_evidence)、[生存查證 `survival_checks`](#tbl-survival_checks)、[生存查證憑據 `survival_check_evidence`](#tbl-survival_check_evidence)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[事故關係人 `incident_parties`](#tbl-incident_parties)、[自然人 `persons`](#tbl-persons)
+
 
 <a id="fig-15"></a>
 
@@ -2181,22 +2068,8 @@ erDiagram
   assessment_metrics ||--o{ assessment_results : "量表指標複合鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|就醫紀錄|[`medical_encounters`](#tbl-medical_encounters)|[圖 15](#fig-15)|
-|病房區段|[`ward_segments`](#tbl-ward_segments)|[圖 15](#fig-15)|
-|請求項目與住院|[`item_stays`](#tbl-item_stays)|[圖 15](#fig-15)|
-|診斷|[`diagnoses`](#tbl-diagnoses)|[圖 15](#fig-15)|
-|診斷憑據|[`diagnosis_evidence`](#tbl-diagnosis_evidence)|[圖 15](#fig-15)|
-|診斷版本|[`diagnosis_versions`](#tbl-diagnosis_versions)|[圖 15](#fig-15)|
-|診斷版本來源|[`diagnosis_sources`](#tbl-diagnosis_sources)|[圖 15](#fig-15)|
-|手術及處置|[`procedures`](#tbl-procedures)|[圖 15](#fig-15)|
-|臨床評估|[`assessments`](#tbl-assessments)|[圖 15](#fig-15)|
-|量表指標|[`assessment_metrics`](#tbl-assessment_metrics)|[圖 15](#fig-15)|
-|量測結果|[`assessment_results`](#tbl-assessment_results)|[圖 15](#fig-15)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|事故關係人|[`incident_parties`](#tbl-incident_parties)|[圖 9](#fig-9)|
-|理賠請求項目|[`submission_items`](#tbl-submission_items)|[圖 8](#fig-8)|
+表名對照　[就醫紀錄 `medical_encounters`](#tbl-medical_encounters)、[病房區段 `ward_segments`](#tbl-ward_segments)、[請求項目與住院 `item_stays`](#tbl-item_stays)、[診斷 `diagnoses`](#tbl-diagnoses)、[診斷憑據 `diagnosis_evidence`](#tbl-diagnosis_evidence)、[診斷版本 `diagnosis_versions`](#tbl-diagnosis_versions)、[診斷版本來源 `diagnosis_sources`](#tbl-diagnosis_sources)、[手術及處置 `procedures`](#tbl-procedures)、[臨床評估 `assessments`](#tbl-assessments)、[量表指標 `assessment_metrics`](#tbl-assessment_metrics)、[量測結果 `assessment_results`](#tbl-assessment_results)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[事故關係人 `incident_parties`](#tbl-incident_parties)、[理賠請求項目 `submission_items`](#tbl-submission_items)
+
 
 <a id="fig-15a"></a>
 
@@ -2237,15 +2110,8 @@ erDiagram
   procedures ||--o{ procedure_sites : "處置鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|事故時間區間|[`incident_windows`](#tbl-incident_windows)|[圖 15a](#fig-15a)|
-|診療場次|[`procedure_sessions`](#tbl-procedure_sessions)|[圖 15a](#fig-15a)|
-|處置場次歸屬|[`procedure_encounters`](#tbl-procedure_encounters)|[圖 15a](#fig-15a)|
-|處置部位|[`procedure_sites`](#tbl-procedure_sites)|[圖 15a](#fig-15a)|
-|事故版本|[`incident_revisions`](#tbl-incident_revisions)|[圖 9](#fig-9)|
-|就醫紀錄|[`medical_encounters`](#tbl-medical_encounters)|[圖 15](#fig-15)|
-|手術及處置|[`procedures`](#tbl-procedures)|[圖 15](#fig-15)|
+表名對照　[事故時間區間 `incident_windows`](#tbl-incident_windows)、[診療場次 `procedure_sessions`](#tbl-procedure_sessions)、[處置場次歸屬 `procedure_encounters`](#tbl-procedure_encounters)、[處置部位 `procedure_sites`](#tbl-procedure_sites)、[事故版本 `incident_revisions`](#tbl-incident_revisions)、[就醫紀錄 `medical_encounters`](#tbl-medical_encounters)、[手術及處置 `procedures`](#tbl-procedures)
+
 
 <a id="fig-16"></a>
 
@@ -2298,16 +2164,8 @@ erDiagram
   receipt_line_encounters ||--o| expense_splits : "收據明細與就醫複合鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|醫療收據|[`medical_receipts`](#tbl-medical_receipts)|[圖 16](#fig-16)|
-|收據明細|[`receipt_lines`](#tbl-receipt_lines)|[圖 16](#fig-16)|
-|收據明細與就醫|[`receipt_line_encounters`](#tbl-receipt_line_encounters)|[圖 16](#fig-16)|
-|請求項目與收據明細|[`item_receipt_lines`](#tbl-item_receipt_lines)|[圖 16](#fig-16)|
-|費用分攤|[`expense_splits`](#tbl-expense_splits)|[圖 16](#fig-16)|
-|事故關係人|[`incident_parties`](#tbl-incident_parties)|[圖 9](#fig-9)|
-|就醫紀錄|[`medical_encounters`](#tbl-medical_encounters)|[圖 15](#fig-15)|
-|理賠請求項目|[`submission_items`](#tbl-submission_items)|[圖 8](#fig-8)|
+表名對照　[醫療收據 `medical_receipts`](#tbl-medical_receipts)、[收據明細 `receipt_lines`](#tbl-receipt_lines)、[收據明細與就醫 `receipt_line_encounters`](#tbl-receipt_line_encounters)、[請求項目與收據明細 `item_receipt_lines`](#tbl-item_receipt_lines)、[費用分攤 `expense_splits`](#tbl-expense_splits)、[事故關係人 `incident_parties`](#tbl-incident_parties)、[就醫紀錄 `medical_encounters`](#tbl-medical_encounters)、[理賠請求項目 `submission_items`](#tbl-submission_items)
+
 
 <a id="fig-17"></a>
 
@@ -2363,20 +2221,8 @@ erDiagram
   decision_losses ||--o{ liability_shares : "核定損失複合鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|損失|[`losses`](#tbl-losses)|[圖 17](#fig-17)|
-|請求項目與損失|[`item_losses`](#tbl-item_losses)|[圖 17](#fig-17)|
-|審理單元與損失|[`review_unit_losses`](#tbl-review_unit_losses)|[圖 17](#fig-17)|
-|定損憑據|[`loss_assessment_evidence`](#tbl-loss_assessment_evidence)|[圖 17](#fig-17)|
-|賠償責任分攤|[`liability_shares`](#tbl-liability_shares)|[圖 17](#fig-17)|
-|理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
-|核定損失|[`decision_losses`](#tbl-decision_losses)|[圖 22](#fig-22)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|事故關係人|[`incident_parties`](#tbl-incident_parties)|[圖 9](#fig-9)|
-|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
-|實體財物|[`risk_objects`](#tbl-risk_objects)|[圖 3](#fig-3)|
-|理賠請求項目|[`submission_items`](#tbl-submission_items)|[圖 8](#fig-8)|
+表名對照　[損失 `losses`](#tbl-losses)、[請求項目與損失 `item_losses`](#tbl-item_losses)、[審理單元與損失 `review_unit_losses`](#tbl-review_unit_losses)、[定損憑據 `loss_assessment_evidence`](#tbl-loss_assessment_evidence)、[賠償責任分攤 `liability_shares`](#tbl-liability_shares)、[理賠審理單元 `claim_review_units`](#tbl-claim_review_units)、[核定損失 `decision_losses`](#tbl-decision_losses)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[事故關係人 `incident_parties`](#tbl-incident_parties)、[主體 `parties`](#tbl-parties)、[實體財物 `risk_objects`](#tbl-risk_objects)、[理賠請求項目 `submission_items`](#tbl-submission_items)
+
 
 <a id="fig-18"></a>
 
@@ -2447,21 +2293,8 @@ erDiagram
   assessment_results ||--o{ assessment_observations : "量測結果複合鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|給付要件認定標的|[`assessment_cases`](#tbl-assessment_cases)|[圖 18](#fig-18)|
-|保險給付要件認定|[`benefit_eligibility_assessments`](#tbl-benefit_eligibility_assessments)|[圖 18](#fig-18)|
-|認定前後關係|[`assessment_relations`](#tbl-assessment_relations)|[圖 18](#fig-18)|
-|給付要件認定憑據|[`assessment_evidence`](#tbl-assessment_evidence)|[圖 18](#fig-18)|
-|採信診斷|[`assessment_diagnoses`](#tbl-assessment_diagnoses)|[圖 18](#fig-18)|
-|採信手術|[`assessment_procedures`](#tbl-assessment_procedures)|[圖 18](#fig-18)|
-|採信量測|[`assessment_observations`](#tbl-assessment_observations)|[圖 18](#fig-18)|
-|量測結果|[`assessment_results`](#tbl-assessment_results)|[圖 15](#fig-15)|
-|臨床評估|[`assessments`](#tbl-assessments)|[圖 15](#fig-15)|
-|理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
-|診斷版本|[`diagnosis_versions`](#tbl-diagnosis_versions)|[圖 15](#fig-15)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|手術及處置|[`procedures`](#tbl-procedures)|[圖 15](#fig-15)|
+表名對照　[給付要件認定標的 `assessment_cases`](#tbl-assessment_cases)、[保險給付要件認定 `benefit_eligibility_assessments`](#tbl-benefit_eligibility_assessments)、[認定前後關係 `assessment_relations`](#tbl-assessment_relations)、[給付要件認定憑據 `assessment_evidence`](#tbl-assessment_evidence)、[採信診斷 `assessment_diagnoses`](#tbl-assessment_diagnoses)、[採信手術 `assessment_procedures`](#tbl-assessment_procedures)、[採信量測 `assessment_observations`](#tbl-assessment_observations)、[量測結果 `assessment_results`](#tbl-assessment_results)、[臨床評估 `assessments`](#tbl-assessments)、[理賠審理單元 `claim_review_units`](#tbl-claim_review_units)、[診斷版本 `diagnosis_versions`](#tbl-diagnosis_versions)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[手術及處置 `procedures`](#tbl-procedures)
+
 
 <a id="fig-18a"></a>
 
@@ -2522,19 +2355,8 @@ erDiagram
   evidence_records ||..o{ qualification_intervals : "來源憑據鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|給付事件認定群組|[`benefit_event_groups`](#tbl-benefit_event_groups)|[圖 18a](#fig-18a)|
-|群組就醫明細|[`benefit_event_encounters`](#tbl-benefit_event_encounters)|[圖 18a](#fig-18a)|
-|群組事故明細|[`benefit_event_incidents`](#tbl-benefit_event_incidents)|[圖 18a](#fig-18a)|
-|群組處置明細|[`benefit_event_procedures`](#tbl-benefit_event_procedures)|[圖 18a](#fig-18a)|
-|持續資格認定期間|[`qualification_intervals`](#tbl-qualification_intervals)|[圖 18a](#fig-18a)|
-|保險給付要件認定|[`benefit_eligibility_assessments`](#tbl-benefit_eligibility_assessments)|[圖 18](#fig-18)|
-|保險條款版本|[`clause_versions`](#tbl-clause_versions)|[圖 4a](#fig-4a)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|事故版本|[`incident_revisions`](#tbl-incident_revisions)|[圖 9](#fig-9)|
-|就醫紀錄|[`medical_encounters`](#tbl-medical_encounters)|[圖 15](#fig-15)|
-|手術及處置|[`procedures`](#tbl-procedures)|[圖 15](#fig-15)|
+表名對照　[給付事件認定群組 `benefit_event_groups`](#tbl-benefit_event_groups)、[群組就醫明細 `benefit_event_encounters`](#tbl-benefit_event_encounters)、[群組事故明細 `benefit_event_incidents`](#tbl-benefit_event_incidents)、[群組處置明細 `benefit_event_procedures`](#tbl-benefit_event_procedures)、[持續資格認定期間 `qualification_intervals`](#tbl-qualification_intervals)、[保險給付要件認定 `benefit_eligibility_assessments`](#tbl-benefit_eligibility_assessments)、[保險條款版本 `clause_versions`](#tbl-clause_versions)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[事故版本 `incident_revisions`](#tbl-incident_revisions)、[就醫紀錄 `medical_encounters`](#tbl-medical_encounters)、[手術及處置 `procedures`](#tbl-procedures)
+
 
 <a id="fig-18b"></a>
 
@@ -2576,14 +2398,8 @@ erDiagram
   evidence_records ||..o{ benefit_elections : "來源憑據鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|互斥給付範圍|[`election_scopes`](#tbl-election_scopes)|[圖 18b](#fig-18b)|
-|給付選項明細|[`benefit_election_items`](#tbl-benefit_election_items)|[圖 18b](#fig-18b)|
-|給付選擇歷程|[`benefit_elections`](#tbl-benefit_elections)|[圖 18b](#fig-18b)|
-|理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
+表名對照　[互斥給付範圍 `election_scopes`](#tbl-election_scopes)、[給付選項明細 `benefit_election_items`](#tbl-benefit_election_items)、[給付選擇歷程 `benefit_elections`](#tbl-benefit_elections)、[理賠審理單元 `claim_review_units`](#tbl-claim_review_units)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[主體 `parties`](#tbl-parties)
+
 
 <a id="fig-18c"></a>
 
@@ -2595,6 +2411,7 @@ erDiagram
 erDiagram
   direction TB
   evidence_records["evidence_records　來源憑據"]
+  external_payment_events["external_payment_events　他保付款事件"]
   organizations["organizations　組織"]
   parties["parties　主體"]
   policy_coverages["policy_coverages　承保項目"]
@@ -2613,8 +2430,8 @@ erDiagram
   }
   other_insurance_payments["other_insurance_payments　其他保險給付紀錄"] {
     uuid payment_id PK "給付通報版本鍵"
-    uuid other_id FK, UK "他保查證鍵"
-    text source_ref UK "同一來源給付的穩定參照"
+    uuid other_id FK "他保查證鍵"
+    uuid external_event_id FK, UK "固定付款事件鍵，更正不換鍵"
     numeric paid_amount "原幣給付，撤銷版為零"
     timestamptz recorded_at UK "本版登錄時間"
     text proof_kind "正本、副本或法定例外等類型"
@@ -2634,23 +2451,34 @@ erDiagram
   parties ||..o{ other_insurance_coverages : "受保或權益主體"
   evidence_records ||..o{ other_insurance_coverages : "來源憑據鍵"
   other_insurance_coverages ||..o{ other_insurance_payments : "他保查證鍵"
+  external_payment_events ||..o{ other_insurance_payments : "固定付款事件鍵，更正不換鍵"
   other_insurance_payments ||--o{ other_payment_evidence : "他保給付通報鍵"
   evidence_records ||--o{ other_payment_evidence : "來源憑據鍵"
   other_insurance_payments ||--o{ other_payment_expenses : "他保給付通報鍵"
   receipt_lines ||--o{ other_payment_expenses : "收據明細複合鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|其他保險承保資料|[`other_insurance_coverages`](#tbl-other_insurance_coverages)|[圖 18c](#fig-18c)|
-|其他保險給付紀錄|[`other_insurance_payments`](#tbl-other_insurance_payments)|[圖 18c](#fig-18c)|
-|其他給付憑據|[`other_payment_evidence`](#tbl-other_payment_evidence)|[圖 18c](#fig-18c)|
-|他保給付費用分攤|[`other_payment_expenses`](#tbl-other_payment_expenses)|[圖 18c](#fig-18c)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|組織|[`organizations`](#tbl-organizations)|[圖 1](#fig-1)|
-|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
-|承保項目|[`policy_coverages`](#tbl-policy_coverages)|[圖 4](#fig-4)|
-|收據明細|[`receipt_lines`](#tbl-receipt_lines)|[圖 16](#fig-16)|
+表名對照　[其他保險承保資料 `other_insurance_coverages`](#tbl-other_insurance_coverages)、[其他保險給付紀錄 `other_insurance_payments`](#tbl-other_insurance_payments)、[其他給付憑據 `other_payment_evidence`](#tbl-other_payment_evidence)、[他保給付費用分攤 `other_payment_expenses`](#tbl-other_payment_expenses)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[他保付款事件 `external_payment_events`](#tbl-external_payment_events)、[組織 `organizations`](#tbl-organizations)、[主體 `parties`](#tbl-parties)、[承保項目 `policy_coverages`](#tbl-policy_coverages)、[收據明細 `receipt_lines`](#tbl-receipt_lines)
+
+
+<a id="fig-18d"></a>
+
+### 18d　他保付款事件
+
+同一外部付款的通報、更正及撤銷共用一個事件鍵，獨立於他保契約查證版本。 [查閱欄位](#dict-18d)
+
+```mermaid
+erDiagram
+  direction TB
+  external_payment_events["external_payment_events　他保付款事件"] {
+    uuid external_event_id PK "跨版本固定付款事件鍵"
+    text issuer_ref UK "來源系統識別，區隔不同通報者"
+    text source_ref UK "該來源內固定的原始付款識別"
+  }
+```
+
+表名對照　[他保付款事件 `external_payment_events`](#tbl-external_payment_events)
+
 
 <a id="fig-19"></a>
 
@@ -2749,29 +2577,8 @@ erDiagram
   benefit_eligibility_assessments ||--o{ run_assessments : "固定理算實際採用的認定"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|理賠理算|[`claim_calculations`](#tbl-claim_calculations)|[圖 19](#fig-19)|
-|理算基準日|[`run_basis_dates`](#tbl-run_basis_dates)|[圖 19](#fig-19)|
-|理算採用承保條件|[`run_coverage_terms`](#tbl-run_coverage_terms)|[圖 19](#fig-19)|
-|理算採用條款|[`run_clauses`](#tbl-run_clauses)|[圖 19](#fig-19)|
-|修改條款判斷|[`run_terms`](#tbl-run_terms)|[圖 19](#fig-19)|
-|團險理算依據|[`run_group_basis`](#tbl-run_group_basis)|[圖 19](#fig-19)|
-|理算採用身分查證|[`run_identities`](#tbl-run_identities)|[圖 19](#fig-19)|
-|理算採用事故|[`run_incidents`](#tbl-run_incidents)|[圖 19](#fig-19)|
-|理算憑據|[`run_evidence`](#tbl-run_evidence)|[圖 19](#fig-19)|
-|理算採信認定|[`run_assessments`](#tbl-run_assessments)|[圖 19](#fig-19)|
-|保險給付要件認定|[`benefit_eligibility_assessments`](#tbl-benefit_eligibility_assessments)|[圖 18](#fig-18)|
-|理算規則版本|[`calculation_rule_versions`](#tbl-calculation_rule_versions)|[圖 6](#fig-6)|
-|理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
-|承保項目適用條款|[`coverage_clauses`](#tbl-coverage_clauses)|[圖 4a](#fig-4a)|
-|承保條件歷程|[`coverage_terms`](#tbl-coverage_terms)|[圖 4a](#fig-4a)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|團險加退保|[`group_enrollments`](#tbl-group_enrollments)|[圖 5](#fig-5)|
-|身分查證結果|[`identity_reviews`](#tbl-identity_reviews)|[圖 2](#fig-2)|
-|事故版本|[`incident_revisions`](#tbl-incident_revisions)|[圖 9](#fig-9)|
-|任職及成員歸屬|[`party_assignments`](#tbl-party_assignments)|[圖 1](#fig-1)|
-|承保項目|[`policy_coverages`](#tbl-policy_coverages)|[圖 4](#fig-4)|
+表名對照　[理賠理算 `claim_calculations`](#tbl-claim_calculations)、[理算基準日 `run_basis_dates`](#tbl-run_basis_dates)、[理算採用承保條件 `run_coverage_terms`](#tbl-run_coverage_terms)、[理算採用條款 `run_clauses`](#tbl-run_clauses)、[修改條款判斷 `run_terms`](#tbl-run_terms)、[團險理算依據 `run_group_basis`](#tbl-run_group_basis)、[理算採用身分查證 `run_identities`](#tbl-run_identities)、[理算採用事故 `run_incidents`](#tbl-run_incidents)、[理算憑據 `run_evidence`](#tbl-run_evidence)、[理算採信認定 `run_assessments`](#tbl-run_assessments)、[保險給付要件認定 `benefit_eligibility_assessments`](#tbl-benefit_eligibility_assessments)、[理算規則版本 `calculation_rule_versions`](#tbl-calculation_rule_versions)、[理賠審理單元 `claim_review_units`](#tbl-claim_review_units)、[承保項目適用條款 `coverage_clauses`](#tbl-coverage_clauses)、[承保條件歷程 `coverage_terms`](#tbl-coverage_terms)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[團險加退保 `group_enrollments`](#tbl-group_enrollments)、[身分查證結果 `identity_reviews`](#tbl-identity_reviews)、[事故版本 `incident_revisions`](#tbl-incident_revisions)、[任職及成員歸屬 `party_assignments`](#tbl-party_assignments)、[承保項目 `policy_coverages`](#tbl-policy_coverages)
+
 
 <a id="fig-19a"></a>
 
@@ -2832,22 +2639,8 @@ erDiagram
   benefit_elections ||--o{ run_elections : "固定當次採用的給付選擇鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|理算保障時點|[`run_coverage_clocks`](#tbl-run_coverage_clocks)|[圖 19a](#fig-19a)|
-|理算契約期間|[`run_periods`](#tbl-run_periods)|[圖 19a](#fig-19a)|
-|理算契約價值|[`run_contract_values`](#tbl-run_contract_values)|[圖 19a](#fig-19a)|
-|理算事件分組|[`run_event_groups`](#tbl-run_event_groups)|[圖 19a](#fig-19a)|
-|理算持續資格|[`run_qualifications`](#tbl-run_qualifications)|[圖 19a](#fig-19a)|
-|理算給付選擇|[`run_elections`](#tbl-run_elections)|[圖 19a](#fig-19a)|
-|給付選擇歷程|[`benefit_elections`](#tbl-benefit_elections)|[圖 18b](#fig-18b)|
-|給付事件認定群組|[`benefit_event_groups`](#tbl-benefit_event_groups)|[圖 18a](#fig-18a)|
-|理賠理算|[`claim_calculations`](#tbl-claim_calculations)|[圖 19](#fig-19)|
-|契約價值紀錄|[`contract_value_records`](#tbl-contract_value_records)|[圖 4b](#fig-4b)|
-|承保期間|[`coverage_periods`](#tbl-coverage_periods)|[圖 4b](#fig-4b)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|保費繳付約定|[`premium_payment_terms`](#tbl-premium_payment_terms)|[圖 4b](#fig-4b)|
-|持續資格認定期間|[`qualification_intervals`](#tbl-qualification_intervals)|[圖 18a](#fig-18a)|
+表名對照　[理算保障時點 `run_coverage_clocks`](#tbl-run_coverage_clocks)、[理算契約期間 `run_periods`](#tbl-run_periods)、[理算契約價值 `run_contract_values`](#tbl-run_contract_values)、[理算事件分組 `run_event_groups`](#tbl-run_event_groups)、[理算持續資格 `run_qualifications`](#tbl-run_qualifications)、[理算給付選擇 `run_elections`](#tbl-run_elections)、[給付選擇歷程 `benefit_elections`](#tbl-benefit_elections)、[給付事件認定群組 `benefit_event_groups`](#tbl-benefit_event_groups)、[理賠理算 `claim_calculations`](#tbl-claim_calculations)、[契約價值紀錄 `contract_value_records`](#tbl-contract_value_records)、[承保期間 `coverage_periods`](#tbl-coverage_periods)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[保費繳付約定 `premium_payment_terms`](#tbl-premium_payment_terms)、[持續資格認定期間 `qualification_intervals`](#tbl-qualification_intervals)
+
 
 <a id="fig-20"></a>
 
@@ -2941,24 +2734,8 @@ erDiagram
   evidence_records ||--o{ limit_bases : "來源憑據鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|理算輸入|[`calculation_inputs`](#tbl-calculation_inputs)|[圖 20](#fig-20)|
-|理算輸入憑據|[`input_evidence`](#tbl-input_evidence)|[圖 20](#fig-20)|
-|理算明細|[`calculation_items`](#tbl-calculation_items)|[圖 20](#fig-20)|
-|理算引用的其他項目核定|[`calculation_prior_awards`](#tbl-calculation_prior_awards)|[圖 20](#fig-20)|
-|理算調整|[`calculation_adjustments`](#tbl-calculation_adjustments)|[圖 20](#fig-20)|
-|理算認列費用|[`run_expenses`](#tbl-run_expenses)|[圖 20](#fig-20)|
-|持續給付資格期間|[`benefit_eligibility_periods`](#tbl-benefit_eligibility_periods)|[圖 20](#fig-20)|
-|理算限額用量|[`run_limits`](#tbl-run_limits)|[圖 20](#fig-20)|
-|限額分攤依據|[`limit_bases`](#tbl-limit_bases)|[圖 20](#fig-20)|
-|理賠理算|[`claim_calculations`](#tbl-claim_calculations)|[圖 19](#fig-19)|
-|理賠決定封存|[`decision_seals`](#tbl-decision_seals)|[圖 22](#fig-22)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|費用分攤|[`expense_splits`](#tbl-expense_splits)|[圖 16](#fig-16)|
-|限額帳戶|[`limit_accounts`](#tbl-limit_accounts)|[圖 7](#fig-7)|
-|限額制度|[`limit_programs`](#tbl-limit_programs)|[圖 7](#fig-7)|
-|理算憑據|[`run_evidence`](#tbl-run_evidence)|[圖 19](#fig-19)|
+表名對照　[理算輸入 `calculation_inputs`](#tbl-calculation_inputs)、[理算輸入憑據 `input_evidence`](#tbl-input_evidence)、[理算明細 `calculation_items`](#tbl-calculation_items)、[理算引用的其他項目核定 `calculation_prior_awards`](#tbl-calculation_prior_awards)、[理算調整 `calculation_adjustments`](#tbl-calculation_adjustments)、[理算認列費用 `run_expenses`](#tbl-run_expenses)、[持續給付資格期間 `benefit_eligibility_periods`](#tbl-benefit_eligibility_periods)、[理算限額用量 `run_limits`](#tbl-run_limits)、[限額分攤依據 `limit_bases`](#tbl-limit_bases)、[理賠理算 `claim_calculations`](#tbl-claim_calculations)、[理賠決定封存 `decision_seals`](#tbl-decision_seals)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[費用分攤 `expense_splits`](#tbl-expense_splits)、[限額帳戶 `limit_accounts`](#tbl-limit_accounts)、[限額制度 `limit_programs`](#tbl-limit_programs)、[理算憑據 `run_evidence`](#tbl-run_evidence)
+
 
 <a id="fig-20a"></a>
 
@@ -2979,6 +2756,7 @@ erDiagram
     uuid run_id PK, FK "理算版本鍵"
     uuid payment_id PK, FK "他保給付通報鍵"
     numeric recognized "換算案件幣別後實際納入的金額"
+    uuid exchange_evidence_id FK "異幣換算憑據，同幣時留空"
   }
   coordination_shares["coordination_shares　跨契約責任分攤"] {
     uuid run_id PK, FK "理算版本鍵"
@@ -3009,6 +2787,7 @@ erDiagram
     text input_code FK "輸入項目代碼"
     integer item_no FK "輸入項次，回查憑據"
   }
+  evidence_records |o..o{ run_other_payments : "異幣換算憑據，同幣時留空"
   claim_calculations ||--o{ run_other_payments : "理算版本鍵"
   other_insurance_payments ||--o{ run_other_payments : "他保給付通報鍵"
   claim_calculations ||--o{ coordination_shares : "理算版本鍵"
@@ -3022,19 +2801,47 @@ erDiagram
   calculation_inputs ||..o{ step_inputs : "理算輸入複合鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|理算採用他保給付|[`run_other_payments`](#tbl-run_other_payments)|[圖 20a](#fig-20a)|
-|跨契約責任分攤|[`coordination_shares`](#tbl-coordination_shares)|[圖 20a](#fig-20a)|
-|理算運算步驟|[`calculation_steps`](#tbl-calculation_steps)|[圖 20a](#fig-20a)|
-|理算步驟相依|[`step_dependencies`](#tbl-step_dependencies)|[圖 20a](#fig-20a)|
-|理算步驟原始輸入|[`step_inputs`](#tbl-step_inputs)|[圖 20a](#fig-20a)|
-|理算輸入|[`calculation_inputs`](#tbl-calculation_inputs)|[圖 20](#fig-20)|
-|理算明細|[`calculation_items`](#tbl-calculation_items)|[圖 20](#fig-20)|
-|理賠理算|[`claim_calculations`](#tbl-claim_calculations)|[圖 19](#fig-19)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|其他保險承保資料|[`other_insurance_coverages`](#tbl-other_insurance_coverages)|[圖 18c](#fig-18c)|
-|其他保險給付紀錄|[`other_insurance_payments`](#tbl-other_insurance_payments)|[圖 18c](#fig-18c)|
+表名對照　[理算採用他保給付 `run_other_payments`](#tbl-run_other_payments)、[跨契約責任分攤 `coordination_shares`](#tbl-coordination_shares)、[理算運算步驟 `calculation_steps`](#tbl-calculation_steps)、[理算步驟相依 `step_dependencies`](#tbl-step_dependencies)、[理算步驟原始輸入 `step_inputs`](#tbl-step_inputs)、[理算輸入 `calculation_inputs`](#tbl-calculation_inputs)、[理算明細 `calculation_items`](#tbl-calculation_items)、[理賠理算 `claim_calculations`](#tbl-claim_calculations)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[其他保險承保資料 `other_insurance_coverages`](#tbl-other_insurance_coverages)、[其他保險給付紀錄 `other_insurance_payments`](#tbl-other_insurance_payments)
+
+
+<a id="fig-20b"></a>
+
+### 20b　分段理算與契約更正
+
+每段可另選契約年度、承保條件與計算步驟。追溯更正保留原件及各理算採用的處理方式。 [查閱欄位](#dict-20b)
+
+```mermaid
+erDiagram
+  direction TB
+  calculation_steps["calculation_steps　理算運算步驟"]
+  claim_calculations["claim_calculations　理賠理算"]
+  coverage_periods["coverage_periods　承保期間"]
+  coverage_terms["coverage_terms　承保條件歷程"]
+  evidence_records["evidence_records　來源憑據"]
+  calculation_segments["calculation_segments　理算期間明細"] {
+    uuid run_id PK, FK "理算版本鍵"
+    integer step_no PK, FK "本段對應的計算步驟"
+    uuid span_id FK "本段所屬承保期間"
+    uuid coverage_term_id FK "分段採用的承保條件版本"
+    date from_on "起算日，包含"
+    date until_on "截止日，不包含"
+  }
+  run_corrections["run_corrections　理算採用更正"] {
+    uuid run_id PK, FK "理算版本鍵"
+    uuid coverage_term_id PK, FK "更正涉及的承保條件"
+    text impact_code "本項採用的處理"
+    uuid evidence_id PK, FK "來源憑據鍵"
+  }
+  coverage_periods ||..o{ calculation_segments : "本段所屬承保期間"
+  coverage_terms ||..o{ calculation_segments : "分段採用的承保條件版本"
+  calculation_steps ||--o| calculation_segments : "理算運算步驟複合鍵"
+  claim_calculations ||--o{ run_corrections : "理算版本鍵"
+  coverage_terms ||--o{ run_corrections : "更正涉及的承保條件"
+  evidence_records ||--o{ run_corrections : "來源憑據鍵"
+```
+
+表名對照　[理算期間明細 `calculation_segments`](#tbl-calculation_segments)、[理算採用更正 `run_corrections`](#tbl-run_corrections)、[理算運算步驟 `calculation_steps`](#tbl-calculation_steps)、[理賠理算 `claim_calculations`](#tbl-claim_calculations)、[承保期間 `coverage_periods`](#tbl-coverage_periods)、[承保條件歷程 `coverage_terms`](#tbl-coverage_terms)、[來源憑據 `evidence_records`](#tbl-evidence_records)
+
 
 <a id="fig-21"></a>
 
@@ -3104,19 +2911,8 @@ erDiagram
   evidence_records ||..o{ decision_exceptions : "來源憑據鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|候選手術|[`review_candidates`](#tbl-review_candidates)|[圖 21](#fig-21)|
-|候選手術處理結果|[`candidate_results`](#tbl-candidate_results)|[圖 21](#fig-21)|
-|理算覆核|[`run_reviews`](#tbl-run_reviews)|[圖 21](#fig-21)|
-|規則建議結果|[`rule_conclusions`](#tbl-rule_conclusions)|[圖 21](#fig-21)|
-|例外核准|[`decision_exceptions`](#tbl-decision_exceptions)|[圖 21](#fig-21)|
-|理賠理算|[`claim_calculations`](#tbl-claim_calculations)|[圖 19](#fig-19)|
-|理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
-|保險給付項目|[`coverage_benefits`](#tbl-coverage_benefits)|[圖 4](#fig-4)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|理賠案件|[`policy_claims`](#tbl-policy_claims)|[圖 8](#fig-8)|
-|手術及處置|[`procedures`](#tbl-procedures)|[圖 15](#fig-15)|
+表名對照　[候選手術 `review_candidates`](#tbl-review_candidates)、[候選手術處理結果 `candidate_results`](#tbl-candidate_results)、[理算覆核 `run_reviews`](#tbl-run_reviews)、[規則建議結果 `rule_conclusions`](#tbl-rule_conclusions)、[例外核准 `decision_exceptions`](#tbl-decision_exceptions)、[理賠理算 `claim_calculations`](#tbl-claim_calculations)、[理賠審理單元 `claim_review_units`](#tbl-claim_review_units)、[保險給付項目 `coverage_benefits`](#tbl-coverage_benefits)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[理賠案件 `policy_claims`](#tbl-policy_claims)、[手術及處置 `procedures`](#tbl-procedures)
+
 
 <a id="fig-22"></a>
 
@@ -3214,27 +3010,8 @@ erDiagram
   limit_accounts ||--o{ limit_movements : "額度鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|理賠決定|[`claim_decisions`](#tbl-claim_decisions)|[圖 22](#fig-22)|
-|理賠決定憑據|[`decision_evidence`](#tbl-decision_evidence)|[圖 22](#fig-22)|
-|核賠採用身故查證|[`decision_deaths`](#tbl-decision_deaths)|[圖 22](#fig-22)|
-|核賠採用事故原因|[`decision_causes`](#tbl-decision_causes)|[圖 22](#fig-22)|
-|核賠採用失能與長照認定|[`decision_findings`](#tbl-decision_findings)|[圖 22](#fig-22)|
-|核賠採用生存查證|[`decision_survival`](#tbl-decision_survival)|[圖 22](#fig-22)|
-|核定損失|[`decision_losses`](#tbl-decision_losses)|[圖 22](#fig-22)|
-|理賠決定封存|[`decision_seals`](#tbl-decision_seals)|[圖 22](#fig-22)|
-|理賠決定通知|[`decision_notices`](#tbl-decision_notices)|[圖 22](#fig-22)|
-|限額異動|[`limit_movements`](#tbl-limit_movements)|[圖 22](#fig-22)|
-|理賠理算|[`claim_calculations`](#tbl-claim_calculations)|[圖 19](#fig-19)|
-|身故查證|[`death_findings`](#tbl-death_findings)|[圖 14](#fig-14)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|失能及長照認定|[`functional_findings`](#tbl-functional_findings)|[圖 14](#fig-14)|
-|事故原因|[`incident_causes`](#tbl-incident_causes)|[圖 9](#fig-9)|
-|限額帳戶|[`limit_accounts`](#tbl-limit_accounts)|[圖 7](#fig-7)|
-|損失|[`losses`](#tbl-losses)|[圖 17](#fig-17)|
-|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
-|生存查證|[`survival_checks`](#tbl-survival_checks)|[圖 14](#fig-14)|
+表名對照　[理賠決定 `claim_decisions`](#tbl-claim_decisions)、[理賠決定憑據 `decision_evidence`](#tbl-decision_evidence)、[核賠採用身故查證 `decision_deaths`](#tbl-decision_deaths)、[核賠採用事故原因 `decision_causes`](#tbl-decision_causes)、[核賠採用失能與長照認定 `decision_findings`](#tbl-decision_findings)、[核賠採用生存查證 `decision_survival`](#tbl-decision_survival)、[核定損失 `decision_losses`](#tbl-decision_losses)、[理賠決定封存 `decision_seals`](#tbl-decision_seals)、[理賠決定通知 `decision_notices`](#tbl-decision_notices)、[限額異動 `limit_movements`](#tbl-limit_movements)、[理賠理算 `claim_calculations`](#tbl-claim_calculations)、[身故查證 `death_findings`](#tbl-death_findings)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[失能及長照認定 `functional_findings`](#tbl-functional_findings)、[事故原因 `incident_causes`](#tbl-incident_causes)、[限額帳戶 `limit_accounts`](#tbl-limit_accounts)、[損失 `losses`](#tbl-losses)、[主體 `parties`](#tbl-parties)、[生存查證 `survival_checks`](#tbl-survival_checks)
+
 
 <a id="fig-22a"></a>
 
@@ -3295,17 +3072,45 @@ erDiagram
   coverage_effectivity ||--o| decision_effects : "承保效力異動複合鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|額度預占與保留|[`limit_holds`](#tbl-limit_holds)|[圖 22a](#fig-22a)|
-|額度保留異動|[`limit_hold_events`](#tbl-limit_hold_events)|[圖 22a](#fig-22a)|
-|承保金額異動|[`coverage_amount_movements`](#tbl-coverage_amount_movements)|[圖 22a](#fig-22a)|
-|給付引致承保效力異動|[`decision_effects`](#tbl-decision_effects)|[圖 22a](#fig-22a)|
-|理賠決定|[`claim_decisions`](#tbl-claim_decisions)|[圖 22](#fig-22)|
-|承保金額|[`coverage_amounts`](#tbl-coverage_amounts)|[圖 4a](#fig-4a)|
-|承保效力異動|[`coverage_effectivity`](#tbl-coverage_effectivity)|[圖 4](#fig-4)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|限額帳戶|[`limit_accounts`](#tbl-limit_accounts)|[圖 7](#fig-7)|
+表名對照　[額度預占與保留 `limit_holds`](#tbl-limit_holds)、[額度保留異動 `limit_hold_events`](#tbl-limit_hold_events)、[承保金額異動 `coverage_amount_movements`](#tbl-coverage_amount_movements)、[給付引致承保效力異動 `decision_effects`](#tbl-decision_effects)、[理賠決定 `claim_decisions`](#tbl-claim_decisions)、[承保金額 `coverage_amounts`](#tbl-coverage_amounts)、[承保效力異動 `coverage_effectivity`](#tbl-coverage_effectivity)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[限額帳戶 `limit_accounts`](#tbl-limit_accounts)
+
+
+<a id="fig-22b"></a>
+
+### 22b　受益權分配決定與封存
+
+每次分配引用已封存核賠。分配可獨立更正，保留歷次權利人、期別和差額。 [查閱欄位](#dict-22b)
+
+```mermaid
+erDiagram
+  direction TB
+  claim_decisions["claim_decisions　理賠決定"]
+  evidence_records["evidence_records　來源憑據"]
+  allocation_decisions["allocation_decisions　分配決定"] {
+    uuid decision_id PK "理賠決定鍵"
+    uuid award_id FK "已核定給付的理賠決定鍵"
+    uuid prior_decision_id FK "前次分配鍵，首次留空"
+    timestamptz decided_at "判定時間，控制先後與證據截點"
+    text reviewer_ref "分配審核人，供覆核追蹤"
+    text reason_code "首次分配"
+  }
+  allocation_evidence["allocation_evidence　分配決定憑據"] {
+    uuid decision_id PK, FK "理賠決定鍵"
+    uuid evidence_id PK, FK "來源憑據鍵"
+  }
+  allocation_seals["allocation_seals　分配封存"] {
+    uuid decision_id PK, FK "理賠決定鍵"
+    timestamptz sealed_at "封存時間，禁止事後追加明細"
+  }
+  claim_decisions ||..o{ allocation_decisions : "已核定給付的理賠決定鍵"
+  allocation_decisions |o..o{ allocation_decisions : "前次分配鍵，首次留空"
+  allocation_decisions ||--o{ allocation_evidence : "理賠決定鍵"
+  evidence_records ||--o{ allocation_evidence : "來源憑據鍵"
+  allocation_decisions ||--o| allocation_seals : "理賠決定鍵"
+```
+
+表名對照　[分配決定 `allocation_decisions`](#tbl-allocation_decisions)、[分配決定憑據 `allocation_evidence`](#tbl-allocation_evidence)、[分配封存 `allocation_seals`](#tbl-allocation_seals)、[理賠決定 `claim_decisions`](#tbl-claim_decisions)、[來源憑據 `evidence_records`](#tbl-evidence_records)
+
 
 <a id="fig-23"></a>
 
@@ -3316,6 +3121,7 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
+  allocation_decisions["allocation_decisions　分配決定"]
   claim_decisions["claim_decisions　理賠決定"]
   claim_review_units["claim_review_units　理賠審理單元"]
   evidence_records["evidence_records　來源憑據"]
@@ -3344,9 +3150,9 @@ erDiagram
     numeric amount "本筆理賠幣金額，用於逐筆平衡"
   }
   awarded_benefits["awarded_benefits　核定給付內容"] {
-    uuid benefit_id PK "給付鍵"
+    uuid benefit_id PK "給付鍵，連到現金期款或保費豁免"
     uuid decision_id FK, UK "理賠決定鍵"
-    text benefit_kind UK "履行方式"
+    text benefit_kind UK "履行方式，決定是否產生現金支付"
   }
   premium_waivers["premium_waivers　保費豁免"] {
     uuid benefit_id PK, FK "給付鍵"
@@ -3370,36 +3176,24 @@ erDiagram
     numeric units "贖回單位"
     numeric proceeds "理賠幣實際淨額"
   }
-  claim_decisions ||--o{ beneficiary_findings : "理賠決定鍵"
+  allocation_decisions ||--o{ beneficiary_findings : "理賠決定鍵"
   parties ||--o{ beneficiary_findings : "候選權利人"
   evidence_records ||--o{ beneficiary_finding_evidence : "來源憑據鍵"
   beneficiary_findings ||--o{ beneficiary_finding_evidence : "給付權利人認定複合鍵"
   claim_review_units ||..o{ benefit_obligations : "審理單元鍵"
   benefit_obligations ||--o{ period_rights : "給付義務鍵"
-  claim_decisions ||--o{ period_rights : "理賠決定鍵"
+  allocation_decisions ||--o{ period_rights : "理賠決定鍵"
   parties ||--o{ period_rights : "核對各受益人的權利份額"
   beneficiary_findings ||--o{ period_rights : "給付權利人認定複合鍵"
-  claim_decisions ||..o{ awarded_benefits : "理賠決定鍵"
+  allocation_decisions ||..o{ awarded_benefits : "理賠決定鍵"
   awarded_benefits ||--o{ premium_waivers : "給付鍵"
   evidence_records ||..o{ waiver_events : "來源憑據鍵"
   premium_waivers ||--o{ waiver_events : "保費豁免複合鍵"
   claim_decisions ||..o{ fund_redemptions : "理賠決定鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|給付權利人認定|[`beneficiary_findings`](#tbl-beneficiary_findings)|[圖 23](#fig-23)|
-|給付權利認定憑據|[`beneficiary_finding_evidence`](#tbl-beneficiary_finding_evidence)|[圖 23](#fig-23)|
-|保險給付義務|[`benefit_obligations`](#tbl-benefit_obligations)|[圖 23](#fig-23)|
-|各版給付權利|[`period_rights`](#tbl-period_rights)|[圖 23](#fig-23)|
-|核定給付內容|[`awarded_benefits`](#tbl-awarded_benefits)|[圖 23](#fig-23)|
-|保費豁免|[`premium_waivers`](#tbl-premium_waivers)|[圖 23](#fig-23)|
-|豁免狀態異動|[`waiver_events`](#tbl-waiver_events)|[圖 23](#fig-23)|
-|基金贖回|[`fund_redemptions`](#tbl-fund_redemptions)|[圖 23](#fig-23)|
-|理賠決定|[`claim_decisions`](#tbl-claim_decisions)|[圖 22](#fig-22)|
-|理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
+表名對照　[給付權利人認定 `beneficiary_findings`](#tbl-beneficiary_findings)、[給付權利認定憑據 `beneficiary_finding_evidence`](#tbl-beneficiary_finding_evidence)、[保險給付義務 `benefit_obligations`](#tbl-benefit_obligations)、[各版給付權利 `period_rights`](#tbl-period_rights)、[核定給付內容 `awarded_benefits`](#tbl-awarded_benefits)、[保費豁免 `premium_waivers`](#tbl-premium_waivers)、[豁免狀態異動 `waiver_events`](#tbl-waiver_events)、[基金贖回 `fund_redemptions`](#tbl-fund_redemptions)、[分配決定 `allocation_decisions`](#tbl-allocation_decisions)、[理賠決定 `claim_decisions`](#tbl-claim_decisions)、[理賠審理單元 `claim_review_units`](#tbl-claim_review_units)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[主體 `parties`](#tbl-parties)
+
 
 <a id="fig-23a"></a>
 
@@ -3410,7 +3204,7 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  claim_decisions["claim_decisions　理賠決定"]
+  allocation_decisions["allocation_decisions　分配決定"]
   evidence_records["evidence_records　來源憑據"]
   insured_subjects["insured_subjects　保險標的"]
   parties["parties　主體"]
@@ -3433,19 +3227,13 @@ erDiagram
   parties ||..o{ security_interests : "優先受償的債權人"
   parties ||..o{ security_interests : "債務人鍵"
   evidence_records ||..o{ security_interests : "來源憑據鍵"
-  claim_decisions ||--o{ priority_settlements : "理賠決定鍵"
+  allocation_decisions ||--o{ priority_settlements : "理賠決定鍵"
   security_interests ||--o{ priority_settlements : "擔保權鍵"
   evidence_records ||..o{ priority_settlements : "來源憑據鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|標的擔保權|[`security_interests`](#tbl-security_interests)|[圖 23a](#fig-23a)|
-|優先清償明細|[`priority_settlements`](#tbl-priority_settlements)|[圖 23a](#fig-23a)|
-|理賠決定|[`claim_decisions`](#tbl-claim_decisions)|[圖 22](#fig-22)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|保險標的|[`insured_subjects`](#tbl-insured_subjects)|[圖 3](#fig-3)|
-|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
+表名對照　[標的擔保權 `security_interests`](#tbl-security_interests)、[優先清償明細 `priority_settlements`](#tbl-priority_settlements)、[分配決定 `allocation_decisions`](#tbl-allocation_decisions)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[保險標的 `insured_subjects`](#tbl-insured_subjects)、[主體 `parties`](#tbl-parties)
+
 
 <a id="fig-24"></a>
 
@@ -3510,20 +3298,8 @@ erDiagram
   benefit_allocations ||--o{ settlement_adjustments : "權利人分配鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|保險給付期次|[`benefit_installments`](#tbl-benefit_installments)|[圖 24](#fig-24)|
-|期次生存查證|[`installment_survival`](#tbl-installment_survival)|[圖 24](#fig-24)|
-|期次失能與長照認定|[`installment_findings`](#tbl-installment_findings)|[圖 24](#fig-24)|
-|期次付款管制|[`installment_events`](#tbl-installment_events)|[圖 24](#fig-24)|
-|給付權利人分配明細|[`benefit_allocations`](#tbl-benefit_allocations)|[圖 24](#fig-24)|
-|給付結算調整|[`settlement_adjustments`](#tbl-settlement_adjustments)|[圖 24](#fig-24)|
-|核定給付內容|[`awarded_benefits`](#tbl-awarded_benefits)|[圖 23](#fig-23)|
-|保險給付義務|[`benefit_obligations`](#tbl-benefit_obligations)|[圖 23](#fig-23)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|失能及長照認定|[`functional_findings`](#tbl-functional_findings)|[圖 14](#fig-14)|
-|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
-|生存查證|[`survival_checks`](#tbl-survival_checks)|[圖 14](#fig-14)|
+表名對照　[保險給付期次 `benefit_installments`](#tbl-benefit_installments)、[期次生存查證 `installment_survival`](#tbl-installment_survival)、[期次失能與長照認定 `installment_findings`](#tbl-installment_findings)、[期次付款管制 `installment_events`](#tbl-installment_events)、[給付權利人分配明細 `benefit_allocations`](#tbl-benefit_allocations)、[給付結算調整 `settlement_adjustments`](#tbl-settlement_adjustments)、[核定給付內容 `awarded_benefits`](#tbl-awarded_benefits)、[保險給付義務 `benefit_obligations`](#tbl-benefit_obligations)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[失能及長照認定 `functional_findings`](#tbl-functional_findings)、[主體 `parties`](#tbl-parties)、[生存查證 `survival_checks`](#tbl-survival_checks)
+
 
 <a id="fig-25"></a>
 
@@ -3579,16 +3355,58 @@ erDiagram
   settlement_authorizations |o..o| late_interest_decisions : "有差額才連結入帳授權"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|遲延利息理算|[`late_interest_calculations`](#tbl-late_interest_calculations)|[圖 25](#fig-25)|
-|停計期間|[`interest_suspensions`](#tbl-interest_suspensions)|[圖 25](#fig-25)|
-|計息區段|[`interest_segments`](#tbl-interest_segments)|[圖 25](#fig-25)|
-|遲延利息核定|[`late_interest_decisions`](#tbl-late_interest_decisions)|[圖 25](#fig-25)|
-|給付權利人分配明細|[`benefit_allocations`](#tbl-benefit_allocations)|[圖 24](#fig-24)|
-|理賠期限|[`claim_deadlines`](#tbl-claim_deadlines)|[圖 12](#fig-12)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|結算調整授權|[`settlement_authorizations`](#tbl-settlement_authorizations)|[圖 26](#fig-26)|
+表名對照　[遲延利息理算 `late_interest_calculations`](#tbl-late_interest_calculations)、[停計期間 `interest_suspensions`](#tbl-interest_suspensions)、[計息區段 `interest_segments`](#tbl-interest_segments)、[遲延利息核定 `late_interest_decisions`](#tbl-late_interest_decisions)、[給付權利人分配明細 `benefit_allocations`](#tbl-benefit_allocations)、[理賠期限 `claim_deadlines`](#tbl-claim_deadlines)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[結算調整授權 `settlement_authorizations`](#tbl-settlement_authorizations)
+
+
+<a id="fig-25a"></a>
+
+### 25a　債權抵銷與付款前結算
+
+同一債權按來源共用額度。結算逐筆固定可付本金與利息，保留付款前的核准依據。 [查閱欄位](#dict-25a)
+
+```mermaid
+erDiagram
+  direction TB
+  benefit_allocations["benefit_allocations　給付權利人分配明細"]
+  evidence_records["evidence_records　來源憑據"]
+  parties["parties　主體"]
+  settlement_adjustments["settlement_adjustments　給付結算調整"]
+  offset_debts["offset_debts　可抵銷債權"] {
+    uuid debt_id PK "債權鍵，跨理賠項目共用"
+    uuid debtor_id FK "債務人鍵，核對抵銷對象"
+    text debt_ref UK "來源帳務系統唯一債權明細號"
+    text debt_kind "借款本金"
+    text currency_code "債權計價幣別"
+    numeric amount "可抵銷原額上限"
+    uuid evidence_id FK "來源憑據鍵"
+  }
+  offset_applications["offset_applications　債權抵銷明細"] {
+    uuid allocation_id PK, FK "權利人分配鍵"
+    text adjustment_ref PK, FK "已核准抵銷調整行，金額取自該行"
+    uuid debt_id FK "實際清償的債權鍵"
+    date effective_on "抵銷生效日，切分計息本金"
+  }
+  settlements["settlements　結算核准"] {
+    uuid settlement_id PK "一次核准批次鍵"
+    timestamptz approved_at "結算核准時點"
+    text approver_ref "核准人識別，追溯責任"
+  }
+  settlement_items["settlement_items　結算明細"] {
+    uuid settlement_id PK, FK "結算批次鍵"
+    uuid allocation_id PK, FK "權利人分配鍵"
+    numeric principal_open "核准時未付本金快照"
+    numeric interest_open "核准時未付利息快照，獨立於本金"
+  }
+  parties ||..o{ offset_debts : "債務人鍵，核對抵銷對象"
+  evidence_records ||..o{ offset_debts : "來源憑據鍵"
+  offset_debts ||..o{ offset_applications : "實際清償的債權鍵"
+  settlement_adjustments ||--o| offset_applications : "給付結算調整複合鍵"
+  settlements ||--o{ settlement_items : "結算批次鍵"
+  benefit_allocations ||--o{ settlement_items : "權利人分配鍵"
+```
+
+表名對照　[可抵銷債權 `offset_debts`](#tbl-offset_debts)、[債權抵銷明細 `offset_applications`](#tbl-offset_applications)、[結算核准 `settlements`](#tbl-settlements)、[結算明細 `settlement_items`](#tbl-settlement_items)、[給付權利人分配明細 `benefit_allocations`](#tbl-benefit_allocations)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[主體 `parties`](#tbl-parties)、[給付結算調整 `settlement_adjustments`](#tbl-settlement_adjustments)
+
 
 <a id="fig-26"></a>
 
@@ -3602,6 +3420,7 @@ erDiagram
   benefit_allocations["benefit_allocations　給付權利人分配明細"]
   evidence_records["evidence_records　來源憑據"]
   parties["parties　主體"]
+  settlement_items["settlement_items　結算明細"]
   settlement_authorizations["settlement_authorizations　結算調整授權"] {
     text authorization_ref PK "授權交易鍵"
     uuid allocation_id FK "權利人分配鍵"
@@ -3626,10 +3445,11 @@ erDiagram
     numeric requested_amount "指令金額"
   }
   instruction_lines["instruction_lines　付款指示明細"] {
-    uuid instruction_id PK, FK "指令鍵"
+    uuid instruction_id PK, FK "指令鍵，付款前辨認已送出的請求"
     uuid allocation_id PK, FK "權利人分配鍵"
     numeric reserved_amount "理賠幣占用額"
     numeric interest_amount "預占中的利息部分"
+    uuid settlement_id FK "付款採用的結算批次"
   }
   payment_events["payment_events　付款狀態異動"] {
     uuid instruction_id PK, FK "管理對象"
@@ -3669,7 +3489,8 @@ erDiagram
   payment_instructions ||--o| fx_confirmations : "指令鍵"
   evidence_records ||..o{ fx_confirmations : "來源憑據鍵"
   parties ||..o{ payment_instructions : "指定收款人"
-  payment_instructions ||--o{ instruction_lines : "指令鍵"
+  settlement_items ||..o{ instruction_lines : "結算明細複合鍵"
+  payment_instructions ||--o{ instruction_lines : "指令鍵，付款前辨認已送出的請求"
   benefit_allocations ||--o{ instruction_lines : "權利人分配鍵"
   payment_instructions ||--o{ payment_events : "管理對象"
   payment_instructions ||..o| payouts : "支付指令"
@@ -3680,20 +3501,8 @@ erDiagram
   benefit_allocations ||..o{ interest_returns : "權利人分配鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|結算調整授權|[`settlement_authorizations`](#tbl-settlement_authorizations)|[圖 26](#fig-26)|
-|匯率確認|[`fx_confirmations`](#tbl-fx_confirmations)|[圖 26](#fig-26)|
-|付款指示|[`payment_instructions`](#tbl-payment_instructions)|[圖 26](#fig-26)|
-|付款指示明細|[`instruction_lines`](#tbl-instruction_lines)|[圖 26](#fig-26)|
-|付款狀態異動|[`payment_events`](#tbl-payment_events)|[圖 26](#fig-26)|
-|實際付款|[`payouts`](#tbl-payouts)|[圖 26](#fig-26)|
-|實付明細|[`payout_lines`](#tbl-payout_lines)|[圖 26](#fig-26)|
-|付款沖正|[`payout_reversals`](#tbl-payout_reversals)|[圖 26](#fig-26)|
-|溢付利息收回|[`interest_returns`](#tbl-interest_returns)|[圖 26](#fig-26)|
-|給付權利人分配明細|[`benefit_allocations`](#tbl-benefit_allocations)|[圖 24](#fig-24)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
+表名對照　[結算調整授權 `settlement_authorizations`](#tbl-settlement_authorizations)、[匯率確認 `fx_confirmations`](#tbl-fx_confirmations)、[付款指示 `payment_instructions`](#tbl-payment_instructions)、[付款指示明細 `instruction_lines`](#tbl-instruction_lines)、[付款狀態異動 `payment_events`](#tbl-payment_events)、[實際付款 `payouts`](#tbl-payouts)、[實付明細 `payout_lines`](#tbl-payout_lines)、[付款沖正 `payout_reversals`](#tbl-payout_reversals)、[溢付利息收回 `interest_returns`](#tbl-interest_returns)、[給付權利人分配明細 `benefit_allocations`](#tbl-benefit_allocations)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[主體 `parties`](#tbl-parties)、[結算明細 `settlement_items`](#tbl-settlement_items)
+
 
 <a id="fig-26a"></a>
 
@@ -3720,12 +3529,8 @@ erDiagram
   payout_lines ||..o{ payout_effects : "實付明細複合鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|實付引致承保效力異動|[`payout_effects`](#tbl-payout_effects)|[圖 26a](#fig-26a)|
-|承保效力異動|[`coverage_effectivity`](#tbl-coverage_effectivity)|[圖 4](#fig-4)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|實付明細|[`payout_lines`](#tbl-payout_lines)|[圖 26](#fig-26)|
+表名對照　[實付引致承保效力異動 `payout_effects`](#tbl-payout_effects)、[承保效力異動 `coverage_effectivity`](#tbl-coverage_effectivity)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[實付明細 `payout_lines`](#tbl-payout_lines)
+
 
 <a id="fig-27"></a>
 
@@ -3736,8 +3541,8 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
+  allocation_decisions["allocation_decisions　分配決定"]
   benefit_allocations["benefit_allocations　給付權利人分配明細"]
-  claim_decisions["claim_decisions　理賠決定"]
   claim_review_units["claim_review_units　理賠審理單元"]
   evidence_records["evidence_records　來源憑據"]
   instruction_lines["instruction_lines　付款指示明細"]
@@ -3794,14 +3599,14 @@ erDiagram
   claim_review_units ||..o{ claim_recoveries : "審理單元鍵"
   parties ||..o{ claim_recoveries : "相對人"
   claim_recoveries ||--o| decision_recoveries : "應收鍵"
-  claim_decisions ||..o{ decision_recoveries : "理賠決定鍵"
+  allocation_decisions ||..o{ decision_recoveries : "理賠決定鍵"
   claim_recoveries ||--o{ recovery_sources : "應收鍵"
   payout_lines ||--o{ recovery_sources : "實付明細複合鍵"
-  claim_decisions ||..o{ decision_offsets : "理賠決定鍵"
+  allocation_decisions ||..o{ decision_offsets : "理賠決定鍵"
   settlement_adjustments ||--o| decision_offsets : "給付結算調整複合鍵"
   evidence_records ||--o{ collection_authorities : "來源憑據鍵"
   instruction_lines ||--o{ collection_authorities : "付款指示明細複合鍵"
-  claim_decisions ||--o{ recovery_releases : "理賠決定鍵"
+  allocation_decisions ||--o{ recovery_releases : "理賠決定鍵"
   claim_recoveries ||--o{ recovery_releases : "原追收"
   benefit_allocations ||--o{ recovery_releases : "權利人分配鍵"
   recovery_sources ||--o{ recovery_releases : "追收來源複合鍵"
@@ -3810,24 +3615,32 @@ erDiagram
   payout_lines ||--o{ recovery_applications : "實付明細複合鍵"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|理賠回收|[`claim_recoveries`](#tbl-claim_recoveries)|[圖 27](#fig-27)|
-|改判追收|[`decision_recoveries`](#tbl-decision_recoveries)|[圖 27](#fig-27)|
-|追收來源|[`recovery_sources`](#tbl-recovery_sources)|[圖 27](#fig-27)|
-|改判沖減|[`decision_offsets`](#tbl-decision_offsets)|[圖 27](#fig-27)|
-|代領授權|[`collection_authorities`](#tbl-collection_authorities)|[圖 27](#fig-27)|
-|追收沖銷|[`recovery_releases`](#tbl-recovery_releases)|[圖 27](#fig-27)|
-|理賠回收款實收|[`recovery_receipts`](#tbl-recovery_receipts)|[圖 27](#fig-27)|
-|回收款分攤|[`recovery_applications`](#tbl-recovery_applications)|[圖 27](#fig-27)|
-|給付權利人分配明細|[`benefit_allocations`](#tbl-benefit_allocations)|[圖 24](#fig-24)|
-|理賠決定|[`claim_decisions`](#tbl-claim_decisions)|[圖 22](#fig-22)|
-|理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|付款指示明細|[`instruction_lines`](#tbl-instruction_lines)|[圖 26](#fig-26)|
-|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
-|實付明細|[`payout_lines`](#tbl-payout_lines)|[圖 26](#fig-26)|
-|給付結算調整|[`settlement_adjustments`](#tbl-settlement_adjustments)|[圖 24](#fig-24)|
+表名對照　[理賠回收 `claim_recoveries`](#tbl-claim_recoveries)、[改判追收 `decision_recoveries`](#tbl-decision_recoveries)、[追收來源 `recovery_sources`](#tbl-recovery_sources)、[改判沖減 `decision_offsets`](#tbl-decision_offsets)、[代領授權 `collection_authorities`](#tbl-collection_authorities)、[追收沖銷 `recovery_releases`](#tbl-recovery_releases)、[理賠回收款實收 `recovery_receipts`](#tbl-recovery_receipts)、[回收款分攤 `recovery_applications`](#tbl-recovery_applications)、[分配決定 `allocation_decisions`](#tbl-allocation_decisions)、[給付權利人分配明細 `benefit_allocations`](#tbl-benefit_allocations)、[理賠審理單元 `claim_review_units`](#tbl-claim_review_units)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[付款指示明細 `instruction_lines`](#tbl-instruction_lines)、[主體 `parties`](#tbl-parties)、[實付明細 `payout_lines`](#tbl-payout_lines)、[給付結算調整 `settlement_adjustments`](#tbl-settlement_adjustments)
+
+
+<a id="fig-27a"></a>
+
+### 27a　未付權利移轉
+
+逐行配對原分配的未付沖減及新取得的本金，一次移轉可以分給多人。 [查閱欄位](#dict-27a)
+
+```mermaid
+erDiagram
+  direction TB
+  benefit_allocations["benefit_allocations　給付權利人分配明細"]
+  decision_offsets["decision_offsets　改判沖減"]
+  entitlement_transfers["entitlement_transfers　未付權利移轉明細"] {
+    uuid allocation_id PK, FK "權利人分配鍵"
+    text adjustment_ref PK, FK "未付本金沖減行"
+    uuid destination_id PK, FK "承接權利的新分配鍵"
+    numeric amount "該筆移轉金額，供多對多對帳"
+  }
+  benefit_allocations ||--o{ entitlement_transfers : "承接權利的新分配鍵"
+  decision_offsets ||--o{ entitlement_transfers : "改判沖減複合鍵"
+```
+
+表名對照　[未付權利移轉明細 `entitlement_transfers`](#tbl-entitlement_transfers)、[給付權利人分配明細 `benefit_allocations`](#tbl-benefit_allocations)、[改判沖減 `decision_offsets`](#tbl-decision_offsets)
+
 
 <a id="fig-28"></a>
 
@@ -3883,17 +3696,8 @@ erDiagram
   claim_decisions |o..o{ review_outcomes : "履行申覆的新核定"
 ```
 
-|中文名稱|資料表|完整欄位圖|
-|---|---|---|
-|會計分錄|[`journal_entries`](#tbl-journal_entries)|[圖 28](#fig-28)|
-|分錄明細|[`journal_lines`](#tbl-journal_lines)|[圖 28](#fig-28)|
-|審查事項|[`review_cases`](#tbl-review_cases)|[圖 28](#fig-28)|
-|審查憑據|[`review_evidence`](#tbl-review_evidence)|[圖 28](#fig-28)|
-|審查所涉原決定|[`review_decisions`](#tbl-review_decisions)|[圖 28](#fig-28)|
-|審查結論|[`review_outcomes`](#tbl-review_outcomes)|[圖 28](#fig-28)|
-|理賠決定|[`claim_decisions`](#tbl-claim_decisions)|[圖 22](#fig-22)|
-|理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
-|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
+表名對照　[會計分錄 `journal_entries`](#tbl-journal_entries)、[分錄明細 `journal_lines`](#tbl-journal_lines)、[審查事項 `review_cases`](#tbl-review_cases)、[審查憑據 `review_evidence`](#tbl-review_evidence)、[審查所涉原決定 `review_decisions`](#tbl-review_decisions)、[審查結論 `review_outcomes`](#tbl-review_outcomes)、[理賠決定 `claim_decisions`](#tbl-claim_decisions)、[理賠審理單元 `claim_review_units`](#tbl-claim_review_units)、[來源憑據 `evidence_records`](#tbl-evidence_records)
+
 
 <a id="dictionary"></a>
 <a id="fields"></a>
@@ -4067,6 +3871,7 @@ erDiagram
 |[`other_insurance_payments`](#tbl-other_insurance_payments)|其他保險給付紀錄|[圖 18c](#fig-18c)|[3NF](#nf-18c)|
 |[`other_payment_evidence`](#tbl-other_payment_evidence)|其他給付憑據|[圖 18c](#fig-18c)|[3NF](#nf-18c)|
 |[`other_payment_expenses`](#tbl-other_payment_expenses)|他保給付費用分攤|[圖 18c](#fig-18c)|[3NF](#nf-18c)|
+|[`external_payment_events`](#tbl-external_payment_events)|他保付款事件|[圖 18d](#fig-18d)|[3NF](#nf-18d)|
 |[`claim_calculations`](#tbl-claim_calculations)|理賠理算|[圖 19](#fig-19)|[3NF](#nf-19)|
 |[`run_basis_dates`](#tbl-run_basis_dates)|理算基準日|[圖 19](#fig-19)|[3NF](#nf-19)|
 |[`run_coverage_terms`](#tbl-run_coverage_terms)|理算採用承保條件|[圖 19](#fig-19)|[3NF](#nf-19)|
@@ -4097,6 +3902,8 @@ erDiagram
 |[`calculation_steps`](#tbl-calculation_steps)|理算運算步驟|[圖 20a](#fig-20a)|[3NF](#nf-20a)|
 |[`step_dependencies`](#tbl-step_dependencies)|理算步驟相依|[圖 20a](#fig-20a)|[3NF](#nf-20a)|
 |[`step_inputs`](#tbl-step_inputs)|理算步驟原始輸入|[圖 20a](#fig-20a)|[3NF](#nf-20a)|
+|[`calculation_segments`](#tbl-calculation_segments)|理算期間明細|[圖 20b](#fig-20b)|[3NF](#nf-20b)|
+|[`run_corrections`](#tbl-run_corrections)|理算採用更正|[圖 20b](#fig-20b)|[3NF](#nf-20b)|
 |[`review_candidates`](#tbl-review_candidates)|候選手術|[圖 21](#fig-21)|[3NF](#nf-21)|
 |[`candidate_results`](#tbl-candidate_results)|候選手術處理結果|[圖 21](#fig-21)|[3NF](#nf-21)|
 |[`run_reviews`](#tbl-run_reviews)|理算覆核|[圖 21](#fig-21)|[3NF](#nf-21)|
@@ -4116,6 +3923,9 @@ erDiagram
 |[`limit_hold_events`](#tbl-limit_hold_events)|額度保留異動|[圖 22a](#fig-22a)|[3NF](#nf-22a)|
 |[`coverage_amount_movements`](#tbl-coverage_amount_movements)|承保金額異動|[圖 22a](#fig-22a)|[3NF](#nf-22a)|
 |[`decision_effects`](#tbl-decision_effects)|給付引致承保效力異動|[圖 22a](#fig-22a)|[3NF](#nf-22a)|
+|[`allocation_decisions`](#tbl-allocation_decisions)|分配決定|[圖 22b](#fig-22b)|[3NF](#nf-22b)|
+|[`allocation_evidence`](#tbl-allocation_evidence)|分配決定憑據|[圖 22b](#fig-22b)|[3NF](#nf-22b)|
+|[`allocation_seals`](#tbl-allocation_seals)|分配封存|[圖 22b](#fig-22b)|[3NF](#nf-22b)|
 |[`beneficiary_findings`](#tbl-beneficiary_findings)|給付權利人認定|[圖 23](#fig-23)|[3NF](#nf-23)|
 |[`beneficiary_finding_evidence`](#tbl-beneficiary_finding_evidence)|給付權利認定憑據|[圖 23](#fig-23)|[3NF](#nf-23)|
 |[`benefit_obligations`](#tbl-benefit_obligations)|保險給付義務|[圖 23](#fig-23)|[3NF](#nf-23)|
@@ -4136,6 +3946,10 @@ erDiagram
 |[`interest_suspensions`](#tbl-interest_suspensions)|停計期間|[圖 25](#fig-25)|[3NF](#nf-25)|
 |[`interest_segments`](#tbl-interest_segments)|計息區段|[圖 25](#fig-25)|[3NF](#nf-25)|
 |[`late_interest_decisions`](#tbl-late_interest_decisions)|遲延利息核定|[圖 25](#fig-25)|[3NF](#nf-25)|
+|[`offset_debts`](#tbl-offset_debts)|可抵銷債權|[圖 25a](#fig-25a)|[3NF](#nf-25a)|
+|[`offset_applications`](#tbl-offset_applications)|債權抵銷明細|[圖 25a](#fig-25a)|[3NF](#nf-25a)|
+|[`settlements`](#tbl-settlements)|結算核准|[圖 25a](#fig-25a)|[3NF](#nf-25a)|
+|[`settlement_items`](#tbl-settlement_items)|結算明細|[圖 25a](#fig-25a)|[3NF](#nf-25a)|
 |[`settlement_authorizations`](#tbl-settlement_authorizations)|結算調整授權|[圖 26](#fig-26)|[3NF](#nf-26)|
 |[`fx_confirmations`](#tbl-fx_confirmations)|匯率確認|[圖 26](#fig-26)|[3NF](#nf-26)|
 |[`payment_instructions`](#tbl-payment_instructions)|付款指示|[圖 26](#fig-26)|[3NF](#nf-26)|
@@ -4154,6 +3968,7 @@ erDiagram
 |[`recovery_releases`](#tbl-recovery_releases)|追收沖銷|[圖 27](#fig-27)|[3NF](#nf-27)|
 |[`recovery_receipts`](#tbl-recovery_receipts)|理賠回收款實收|[圖 27](#fig-27)|[3NF](#nf-27)|
 |[`recovery_applications`](#tbl-recovery_applications)|回收款分攤|[圖 27](#fig-27)|[3NF](#nf-27)|
+|[`entitlement_transfers`](#tbl-entitlement_transfers)|未付權利移轉明細|[圖 27a](#fig-27a)|[3NF](#nf-27a)|
 |[`journal_entries`](#tbl-journal_entries)|會計分錄|[圖 28](#fig-28)|[3NF](#nf-28)|
 |[`journal_lines`](#tbl-journal_lines)|分錄明細|[圖 28](#fig-28)|[3NF](#nf-28)|
 |[`review_cases`](#tbl-review_cases)|審查事項|[圖 28](#fig-28)|[3NF](#nf-28)|
@@ -4175,10 +3990,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `party_id` PK | `uuid` | 是 | 主體鍵 | 同名同號仍能分戶 |
-| `party_kind` | `text` | 是 | 主體類別 | 身分查證時分流自然人與組織 |
-| `display_name` | `text` | 是 | 登錄名稱 | 供人工辨認同號候選與核對收款人 |
-| `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一位自然人或一個組織，避免以舊資料覆蓋新值 |
+|`party_id` PK|`uuid`|是|主體鍵|同名同號仍能分戶|
+|`party_kind`|`text`|是|主體類別|身分查證時分流自然人與組織|
+|`display_name`|`text`|是|登錄名稱|供人工辨認同號候選與核對收款人|
+|`lock_version`|`bigint`|是|更新鎖版次，初值 1|偵測其他交易已修改一位自然人或一個組織，避免以舊資料覆蓋新值|
 
 <a id="tbl-persons"></a>
 
@@ -4190,10 +4005,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `party_id` PK FK | `uuid` | 是 | 自然人鍵 | 以共用主體鍵承接身分查證與生存查核 |
-| `birth_date` | `date` | 否 | 出生日期 | 自然人重號時比對，缺漏須覆核 |
-| `gender_code` | `text` | 否 | 證載性別碼 | 重號時獨立核對，缺漏須覆核 |
-| `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一位自然人的身分查證資料，避免以舊資料覆蓋新值 |
+|`party_id` PK FK|`uuid`|是|自然人鍵|以共用主體鍵承接身分查證與生存查核|
+|`birth_date`|`date`|否|出生日期|自然人重號時比對，缺漏須覆核|
+|`gender_code`|`text`|否|證載性別碼|重號時獨立核對，缺漏須覆核|
+|`lock_version`|`bigint`|是|更新鎖版次，初值 1|偵測其他交易已修改一位自然人的身分查證資料，避免以舊資料覆蓋新值|
 
 - `(party_id)` → `parties(party_id)`
 
@@ -4207,9 +4022,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `party_id` PK FK | `uuid` | 是 | 持有人 | 允許同號對應不同主體 |
-| `identifier_scheme` PK | `text` | 是 | 證件制度碼 | 限定核發法域、機構及證件種類的號碼空間 |
-| `identifier_value` PK | `text` | 是 | 標準化識別號碼 | 保留前導零以找齊候選 |
+|`party_id` PK FK|`uuid`|是|持有人|允許同號對應不同主體|
+|`identifier_scheme` PK|`text`|是|證件制度碼|限定核發法域、機構及證件種類的號碼空間|
+|`identifier_value` PK|`text`|是|標準化識別號碼|保留前導零以找齊候選|
 
 - `(party_id)` → `parties(party_id)`
 
@@ -4223,7 +4038,7 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `party_id` PK FK | `uuid` | 是 | 組織鍵 | 讓部門只能隸屬組織，名稱沿用主體主檔 |
+|`party_id` PK FK|`uuid`|是|組織鍵|讓部門只能隸屬組織，名稱沿用主體主檔|
 
 - `(party_id)` → `parties(party_id)`
 
@@ -4237,9 +4052,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `unit_id` PK | `uuid` | 是 | 單位鍵 | 改名或改隸後仍可辨認原單位 |
-| `organization_id` FK UK | `uuid` | 是 | 所屬組織 | 區分不同公司內的同碼部門 |
-| `unit_code` UK | `text` | 是 | 組織內代碼 | 連接來源組織名錄並防止同組織重號 |
+|`unit_id` PK|`uuid`|是|單位鍵|改名或改隸後仍可辨認原單位|
+|`organization_id` FK UK|`uuid`|是|所屬組織|區分不同公司內的同碼部門|
+|`unit_code` UK|`text`|是|組織內代碼|連接來源組織名錄並防止同組織重號|
 
 - `(organization_id)` → `organizations(party_id)`
 
@@ -4253,10 +4068,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `unit_id` PK FK | `uuid` | 是 | 單位鍵 | 沿用組織歸屬與代碼 |
-| `valid_from` PK | `date` | 是 | 名稱生效日 | 還原改名前的部門名稱 |
-| `recorded_at` PK | `timestamptz` | 是 | 登錄時間 | 區分追溯更正與原有記載 |
-| `unit_name` | `text` | 是 | 單位名稱 | 按歷史基準顯示實際名稱 |
+|`unit_id` PK FK|`uuid`|是|單位鍵|沿用組織歸屬與代碼|
+|`valid_from` PK|`date`|是|名稱生效日|還原改名前的部門名稱|
+|`recorded_at` PK|`timestamptz`|是|登錄時間|區分追溯更正與原有記載|
+|`unit_name`|`text`|是|單位名稱|按歷史基準顯示實際名稱|
 
 - `(unit_id)` → `organization_units(unit_id)`
 
@@ -4270,10 +4085,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `child_unit_id` PK FK | `uuid` | 是 | 下級單位 | 限定此次異動影響的節點 |
-| `valid_from` PK | `date` | 是 | 異動生效日 | 判斷事故或派案當時的層級 |
-| `recorded_at` PK | `timestamptz` | 是 | 登錄時間 | 保留遲報改隸前的組織結構 |
-| `parent_unit_id` FK | `uuid` | 否 | 直接上級 | 追溯管理責任，空值明示為根節點 |
+|`child_unit_id` PK FK|`uuid`|是|下級單位|限定此次異動影響的節點|
+|`valid_from` PK|`date`|是|異動生效日|判斷事故或派案當時的層級|
+|`recorded_at` PK|`timestamptz`|是|登錄時間|保留遲報改隸前的組織結構|
+|`parent_unit_id` FK|`uuid`|否|直接上級|追溯管理責任，空值明示為根節點|
 
 - `(child_unit_id)` → `organization_units(unit_id)`
 - `(parent_unit_id)` → `organization_units(unit_id)`
@@ -4288,12 +4103,12 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `party_id` PK FK | `uuid` | 是 | 角色持有人 | 個人或組織均可擔任多個角色 |
-| `organization_id` PK FK | `uuid` | 是 | 角色所屬組織 | 區分同一人對不同機構的代理或服務關係 |
-| `role_code` PK | `text` | 是 | 業務角色 | 識別承保、經代或服務等權責 |
-| `valid_from` PK | `date` | 是 | 起始日 | 區分多段角色關係 |
-| `recorded_at` PK | `timestamptz` | 是 | 登錄時間 | 還原當時已知的角色 |
-| `valid_until` | `date` | 否 | 終止首日 | 判斷當時是否仍在任 |
+|`party_id` PK FK|`uuid`|是|角色持有人|個人或組織均可擔任多個角色|
+|`organization_id` PK FK|`uuid`|是|角色所屬組織|區分同一人對不同機構的代理或服務關係|
+|`role_code` PK|`text`|是|業務角色|識別承保、經代或服務等權責|
+|`valid_from` PK|`date`|是|起始日|區分多段角色關係|
+|`recorded_at` PK|`timestamptz`|是|登錄時間|還原當時已知的角色|
+|`valid_until`|`date`|否|終止首日|判斷當時是否仍在任|
 
 - `(party_id)` → `parties(party_id)`
 - `(organization_id)` → `organizations(party_id)`
@@ -4308,13 +4123,13 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `assignment_id` PK | `uuid` | 是 | 任職版本鍵 | 供理算固定引用當時採用的紀錄 |
-| `party_id` FK UK | `uuid` | 是 | 人員鍵 | 同一人可兼任或分期調任 |
-| `unit_id` FK UK | `uuid` | 是 | 所屬單位 | 由單位回查所屬組織與當時上級 |
-| `assignment_code` UK | `text` | 是 | 任職性質 | 區分團體成員、承辦人、核決人等身分 |
-| `valid_from` UK | `date` | 是 | 生效日 | 區分離職後再加入的期間 |
-| `recorded_at` UK | `timestamptz` | 是 | 登錄時間 | 重演先前理算所知的調動 |
-| `valid_until` | `date` | 否 | 離任首日 | 限制退保或調職前的任職範圍 |
+|`assignment_id` PK|`uuid`|是|任職版本鍵|供理算固定引用當時採用的紀錄|
+|`party_id` FK UK|`uuid`|是|人員鍵|同一人可兼任或分期調任|
+|`unit_id` FK UK|`uuid`|是|所屬單位|由單位回查所屬組織與當時上級|
+|`assignment_code` UK|`text`|是|任職性質|區分團體成員、承辦人、核決人等身分|
+|`valid_from` UK|`date`|是|生效日|區分離職後再加入的期間|
+|`recorded_at` UK|`timestamptz`|是|登錄時間|重演先前理算所知的調動|
+|`valid_until`|`date`|否|離任首日|限制退保或調職前的任職範圍|
 
 - `(party_id)` → `persons(party_id)`
 - `(unit_id)` → `organization_units(unit_id)`
@@ -4333,9 +4148,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `source_code` PK | `text` | 是 | 來源代碼 | 區分不同系統的同號紀錄 |
-| `source_name` | `text` | 是 | 來源名稱 | 讓覆核者辨識原件由哪個管道取得 |
-| `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一個可回查原件的來源系統或通報管道，避免以舊資料覆蓋新值 |
+|`source_code` PK|`text`|是|來源代碼|區分不同系統的同號紀錄|
+|`source_name`|`text`|是|來源名稱|讓覆核者辨識原件由哪個管道取得|
+|`lock_version`|`bigint`|是|更新鎖版次，初值 1|偵測其他交易已修改一個可回查原件的來源系統或通報管道，避免以舊資料覆蓋新值|
 
 <a id="tbl-evidence_types"></a>
 
@@ -4347,9 +4162,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `type_code` PK | `text` | 是 | 類型碼 | 以資料新增診斷書、通報或其他文件種類 |
-| `type_name` | `text` | 是 | 類型名稱 | 供身分查證與理賠顯示憑據意義 |
-| `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一種憑據內容類型，避免以舊資料覆蓋新值 |
+|`type_code` PK|`text`|是|類型碼|以資料新增診斷書、通報或其他文件種類|
+|`type_name`|`text`|是|類型名稱|供身分查證與理賠顯示憑據意義|
+|`lock_version`|`bigint`|是|更新鎖版次，初值 1|偵測其他交易已修改一種憑據內容類型，避免以舊資料覆蓋新值|
 
 <a id="tbl-evidence_records"></a>
 
@@ -4361,13 +4176,13 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `evidence_id` PK | `uuid` | 是 | 憑據鍵 | 讓不同業務共用同一版本，不複製來源資料 |
-| `source_code` FK UK | `text` | 是 | 來源代碼 | 指定原件查詢管道與號碼範圍 |
-| `source_ref` UK | `text` | 是 | 外部紀錄鍵 | 以來源提供的文件號或訊息鍵回查原件 |
-| `version_ref` UK | `text` | 是 | 來源版本鍵 | 更正或撤回後仍可定位當時採用的版本 |
-| `type_code` FK | `text` | 是 | 內容類型 | 區分同一來源送來的多種憑據 |
-| `issuer_party_id` FK | `uuid` | 否 | 出具主體 | 有可靠資料時識別真正出具者，避免把轉送者當出具者 |
-| `received_at` | `timestamptz` | 是 | 首次收件時間 | 檢查當次裁定是否已取得該版本 |
+|`evidence_id` PK|`uuid`|是|憑據鍵|讓不同業務共用同一版本，不複製來源資料|
+|`source_code` FK UK|`text`|是|來源代碼|指定原件查詢管道與號碼範圍|
+|`source_ref` UK|`text`|是|外部紀錄鍵|以來源提供的文件號或訊息鍵回查原件|
+|`version_ref` UK|`text`|是|來源版本鍵|更正或撤回後仍可定位當時採用的版本|
+|`type_code` FK|`text`|是|內容類型|區分同一來源送來的多種憑據|
+|`issuer_party_id` FK|`uuid`|否|出具主體|有可靠資料時識別真正出具者，避免把轉送者當出具者|
+|`received_at`|`timestamptz`|是|首次收件時間|檢查當次裁定是否已取得該版本|
 
 - `(source_code)` → `evidence_sources(source_code)`
 - `(type_code)` → `evidence_types(type_code)`
@@ -4383,14 +4198,14 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `identity_entry_id` PK | `uuid` | 是 | 身分記載鍵 | 定位同一份批次通報內的一名申報對象 |
-| `evidence_id` FK UK | `uuid` | 是 | 原始憑據 | 取得這項申報實際出自的來源版本 |
-| `entry_no` UK | `integer` | 是 | 來源項次 | 同一版本內逐筆定位申報並防止重匯 |
-| `party_kind` | `text` | 是 | 來源申報類別 | 未歸戶前即可排除不適用的主體 |
-| `identifier_scheme` | `text` | 是 | 來源證件制度 | 界定本次查核範圍 |
-| `identifier_value` | `text` | 是 | 來源號碼比對值 | 尚未核定持有人也可收件 |
-| `birth_date` | `date` | 否 | 來源所載生日 | 保留與核實資料的差異 |
-| `gender_code` | `text` | 否 | 來源所載性別 | 保留獨立比對依據 |
+|`identity_entry_id` PK|`uuid`|是|身分記載鍵|定位同一份批次通報內的一名申報對象|
+|`evidence_id` FK UK|`uuid`|是|原始憑據|取得這項申報實際出自的來源版本|
+|`entry_no` UK|`integer`|是|來源項次|同一版本內逐筆定位申報並防止重匯|
+|`party_kind`|`text`|是|來源申報類別|未歸戶前即可排除不適用的主體|
+|`identifier_scheme`|`text`|是|來源證件制度|界定本次查核範圍|
+|`identifier_value`|`text`|是|來源號碼比對值|尚未核定持有人也可收件|
+|`birth_date`|`date`|否|來源所載生日|保留與核實資料的差異|
+|`gender_code`|`text`|否|來源所載性別|保留獨立比對依據|
 
 - `(evidence_id)` → `evidence_records(evidence_id)`
 
@@ -4404,11 +4219,11 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `identity_entry_id` PK FK | `uuid` | 是 | 來源鍵 | 指明覆核哪份申報 |
-| `reviewed_at` PK | `timestamptz` | 是 | 裁定時間 | 保留歷次改判並定位最新結果 |
-| `party_id` FK | `uuid` | 否 | 核定主體 | 核准時指定，拒絕歸戶時留空 |
-| `reviewer_ref` | `text` | 是 | 覆核人 | 辨識承擔歸戶責任的人 |
-| `reason` | `text` | 是 | 裁定依據 | 解釋同號取捨或拒絕的原因 |
+|`identity_entry_id` PK FK|`uuid`|是|來源鍵|指明覆核哪份申報|
+|`reviewed_at` PK|`timestamptz`|是|裁定時間|保留歷次改判並定位最新結果|
+|`party_id` FK|`uuid`|否|核定主體|核准時指定，拒絕歸戶時留空|
+|`reviewer_ref`|`text`|是|覆核人|辨識承擔歸戶責任的人|
+|`reason`|`text`|是|裁定依據|解釋同號取捨或拒絕的原因|
 
 - `(identity_entry_id)` → `identity_evidence(identity_entry_id)`
 - `(party_id)` → `parties(party_id)`
@@ -4423,9 +4238,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `identity_entry_id` PK FK | `uuid` | 是 | 身分記載鍵 | 辨認批次通報中的受查項目 |
-| `reviewed_at` PK FK | `timestamptz` | 是 | 裁定時間 | 區分初核與後續改判所見的資料 |
-| `evidence_id` PK FK | `uuid` | 是 | 憑據鍵 | 審查時額外查閱的身分證明 |
+|`identity_entry_id` PK FK|`uuid`|是|身分記載鍵|辨認批次通報中的受查項目|
+|`reviewed_at` PK FK|`timestamptz`|是|裁定時間|區分初核與後續改判所見的資料|
+|`evidence_id` PK FK|`uuid`|是|憑據鍵|審查時額外查閱的身分證明|
 
 - `(evidence_id)` → `evidence_records(evidence_id)`
 - `(identity_entry_id, reviewed_at)` → `identity_reviews(identity_entry_id, reviewed_at)`
@@ -4444,9 +4259,9 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `policy_id` | `uuid` | 是 | 保單識別鍵，跨批改串接同一保單 |
-| `policy_no` | `text` | 是 | 保單號碼，供業務查找及排重 |
-| `lock_version` | `bigint` | 是 | 更新鎖版次，避免並行更新互相覆蓋 |
+|`policy_id`|`uuid`|是|保單識別鍵，跨批改串接同一保單|
+|`policy_no`|`text`|是|保單號碼，供業務查找及排重|
+|`lock_version`|`bigint`|是|更新鎖版次，避免並行更新互相覆蓋|
 
 
 <a id="tbl-policy_roles"></a>
@@ -4459,12 +4274,12 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `policy_id` | `uuid` | 是 | 保單識別鍵，跨批改串接同一保單 |
-| `party_id` | `uuid` | 是 | 主體鍵，識別擔任角色的自然人或組織 |
-| `role_code` | `text` | 是 | 契約角色，區分要保人等不同身分 |
-| `effective_on` | `date` | 是 | 角色異動生效日，還原指定日期關係 |
-| `recorded_at` | `timestamptz` | 是 | 登錄時間，區分追溯異動與當時已知內容 |
-| `is_active` | `boolean` | 是 | 角色是否生效，記錄解除與恢復 |
+|`policy_id`|`uuid`|是|保單識別鍵，跨批改串接同一保單|
+|`party_id`|`uuid`|是|主體鍵，識別擔任角色的自然人或組織|
+|`role_code`|`text`|是|契約角色，區分要保人等不同身分|
+|`effective_on`|`date`|是|角色異動生效日，還原指定日期關係|
+|`recorded_at`|`timestamptz`|是|登錄時間，區分追溯異動與當時已知內容|
+|`is_active`|`boolean`|是|角色是否生效，記錄解除與恢復|
 
 - `(policy_id)` → [`policies` 保單](#tbl-policies)
 - `(party_id)` → [`parties` 主體](#tbl-parties)
@@ -4479,10 +4294,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `object_id` PK | `uuid` | 是 | 財物鍵 | 同一標的可跨保單或事故追蹤 |
-| `object_kind` UK | `text` | 是 | 財物類別 | 辨別車輛、建物、設備與貨物等 |
-| `object_ref` UK | `text` | 是 | 類別內的財物識別 | 以穩定來源鍵辨識不同物件 |
-| `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一件可識別的實體財物，避免以舊資料覆蓋新值 |
+|`object_id` PK|`uuid`|是|財物鍵|同一標的可跨保單或事故追蹤|
+|`object_kind` UK|`text`|是|財物類別|辨別車輛、建物、設備與貨物等|
+|`object_ref` UK|`text`|是|類別內的財物識別|以穩定來源鍵辨識不同物件|
+|`lock_version`|`bigint`|是|更新鎖版次，初值 1|偵測其他交易已修改一件可識別的實體財物，避免以舊資料覆蓋新值|
 
 <a id="tbl-insured_subjects"></a>
 
@@ -4494,8 +4309,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `subject_id` PK | `uuid` | 是 | 標的鍵 | 統一識別人、財物、審理單元、利益或群體 |
-| `subject_type` | `text` | 是 | 標的類別 | 指定唯一適用的子型並檢查歸屬 |
+|`subject_id` PK|`uuid`|是|標的鍵|統一識別人、財物、審理單元、利益或群體|
+|`subject_type`|`text`|是|標的類別|指定唯一適用的子型並檢查歸屬|
 
 <a id="tbl-subject_parties"></a>
 
@@ -4507,8 +4322,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `subject_id` PK FK | `uuid` | 是 | 標的鍵 | 讓保障指向該具名主體 |
-| `party_id` FK UK | `uuid` | 是 | 主體鍵 | 直接沿用既有自然人或組織，不複製身分 |
+|`subject_id` PK FK|`uuid`|是|標的鍵|讓保障指向該具名主體|
+|`party_id` FK UK|`uuid`|是|主體鍵|直接沿用既有自然人或組織，不複製身分|
 
 - `(subject_id)` → `insured_subjects(subject_id)`
 - `(party_id)` → `parties(party_id)`
@@ -4523,8 +4338,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `subject_id` PK FK | `uuid` | 是 | 標的鍵 | 為承保財物提供共用參照 |
-| `object_id` FK UK | `uuid` | 是 | 財物鍵 | 核對列明車輛、房屋或設備 |
+|`subject_id` PK FK|`uuid`|是|標的鍵|為承保財物提供共用參照|
+|`object_id` FK UK|`uuid`|是|財物鍵|核對列明車輛、房屋或設備|
 
 - `(subject_id)` → `insured_subjects(subject_id)`
 - `(object_id)` → `risk_objects(object_id)`
@@ -4539,9 +4354,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `subject_id` PK FK | `uuid` | 是 | 標的鍵 | 將審理單元與受損物分開 |
-| `party_id` FK UK | `uuid` | 是 | 賠償責任主體 | 指出法律責任歸屬的自然人或組織 |
-| `scope_ref` UK | `text` | 是 | 責任範圍參照 | 區分同一方不同場所、車輛或活動的法律責任 |
+|`subject_id` PK FK|`uuid`|是|標的鍵|將審理單元與受損物分開|
+|`party_id` FK UK|`uuid`|是|賠償責任主體|指出法律責任歸屬的自然人或組織|
+|`scope_ref` UK|`text`|是|責任範圍參照|區分同一方不同場所、車輛或活動的法律責任|
 
 - `(subject_id)` → `insured_subjects(subject_id)`
 - `(party_id)` → `parties(party_id)`
@@ -4556,9 +4371,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `subject_id` PK FK | `uuid` | 是 | 標的鍵 | 辨識可獨立承保的利益 |
-| `party_id` FK UK | `uuid` | 是 | 利益持有人 | 辨認利益歸屬 |
-| `interest_ref` UK | `text` | 是 | 利益參照 | 區分同一持有人的不同營業利益 |
+|`subject_id` PK FK|`uuid`|是|標的鍵|辨識可獨立承保的利益|
+|`party_id` FK UK|`uuid`|是|利益持有人|辨認利益歸屬|
+|`interest_ref` UK|`text`|是|利益參照|區分同一持有人的不同營業利益|
 
 - `(subject_id)` → `insured_subjects(subject_id)`
 - `(party_id)` → `parties(party_id)`
@@ -4573,8 +4388,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `subject_id` PK FK | `uuid` | 是 | 標的鍵 | 承保時無須預建成員名單 |
-| `rule_ref` UK | `text` | 是 | 資格規則版本鍵 | 回查適用的乘客、員工或眷屬定義 |
+|`subject_id` PK FK|`uuid`|是|標的鍵|承保時無須預建成員名單|
+|`rule_ref` UK|`text`|是|資格規則版本鍵|回查適用的乘客、員工或眷屬定義|
 
 - `(subject_id)` → `insured_subjects(subject_id)`
 
@@ -4592,12 +4407,12 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `coverage_id` | `uuid` | 是 | 承保項目鍵，跨期追蹤同一投保項目 |
-| `policy_id` | `uuid` | 是 | 保單識別鍵，跨批改串接同一保單 |
-| `coverage_scope` | `text` | 是 | 承保範圍，判斷是否另查團險資格 |
-| `coverage_no` | `text` | 是 | 保單內承保項次，區別重複投保的同商品 |
-| `component_kind` | `text` | 是 | 契約組成類型，區分主約、附約及批單 |
-| `product_ref` | `text` | 是 | 商品參照，用於查詢投保商品 |
+|`coverage_id`|`uuid`|是|承保項目鍵，跨期追蹤同一投保項目|
+|`policy_id`|`uuid`|是|保單識別鍵，跨批改串接同一保單|
+|`coverage_scope`|`text`|是|承保範圍，判斷是否另查團險資格|
+|`coverage_no`|`text`|是|保單內承保項次，區別重複投保的同商品|
+|`component_kind`|`text`|是|契約組成類型，區分主約、附約及批單|
+|`product_ref`|`text`|是|商品參照，用於查詢投保商品|
 
 - `(policy_id)` → [`policies` 保單](#tbl-policies)
 
@@ -4611,8 +4426,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `coverage_id` PK FK | `uuid` | 是 | 承保項目鍵 | 同一標的可適用多個保障 |
-| `subject_id` PK FK | `uuid` | 是 | 標的鍵 | 同一保障可同時承保多個標的 |
+|`coverage_id` PK FK|`uuid`|是|承保項目鍵|同一標的可適用多個保障|
+|`subject_id` PK FK|`uuid`|是|標的鍵|同一保障可同時承保多個標的|
 
 - `(coverage_id)` → `policy_coverages(coverage_id)`
 - `(subject_id)` → `insured_subjects(subject_id)`
@@ -4627,9 +4442,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `coverage_id` PK FK | `uuid` | 是 | 承保項目鍵 | 識別新增條件的契約項次 |
-| `related_coverage_id` PK FK | `uuid` | 是 | 被作用項次 | 一條款可修改多個險種 |
-| `relation_code` PK | `text` | 是 | 關係種類 | 區分依附與修改 |
+|`coverage_id` PK FK|`uuid`|是|承保項目鍵|識別新增條件的契約項次|
+|`related_coverage_id` PK FK|`uuid`|是|被作用項次|一條款可修改多個險種|
+|`relation_code` PK|`text`|是|關係種類|區分依附與修改|
 
 - `(coverage_id)` → `policy_coverages(coverage_id)`
 - `(related_coverage_id)` → `policy_coverages(coverage_id)`
@@ -4644,11 +4459,11 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `effective_time` | `time` | 否 | 日內生效時間，整日適用時留空 |
-| `coverage_id` | `uuid` | 是 | 承保項目鍵 |
-| `effective_on` | `date` | 是 | 契約當地生效日 |
-| `recorded_at` | `timestamptz` | 是 | 異動登錄時間 |
-| `status_code` | `text` | 是 | 有效、停效或終止 |
+|`effective_time`|`time`|否|日內生效時間，整日適用時留空|
+|`coverage_id`|`uuid`|是|承保項目鍵|
+|`effective_on`|`date`|是|契約當地生效日|
+|`recorded_at`|`timestamptz`|是|異動登錄時間|
+|`status_code`|`text`|是|有效、停效或終止|
 
 - `(coverage_id)` → [`policy_coverages` 承保項目](#tbl-policy_coverages)
 
@@ -4662,8 +4477,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `benefit_code` PK | `text` | 是 | 給付種類碼 | 讓不同商品相同類型可彙整 |
-| `benefit_name` | `text` | 是 | 顯示名稱 | 讓審查員辨讀給付種類 |
+|`benefit_code` PK|`text`|是|給付種類碼|讓不同商品相同類型可彙整|
+|`benefit_name`|`text`|是|顯示名稱|讓審查員辨讀給付種類|
 
 <a id="tbl-coverage_benefits"></a>
 
@@ -4675,11 +4490,11 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `clause_id` | `uuid` | 是 | 條款識別鍵，串接不同版次 |
-| `coverage_id` | `uuid` | 是 | 承保項目鍵，跨期追蹤同一投保項目 |
-| `benefit_ref` | `text` | 是 | 給付項次，區分同種不同約定的給付 |
-| `benefit_code` | `text` | 是 | 給付種類，核對條款和實際投保項目 |
-| `expense_pool` | `text` | 否 | 費用池，實支實付共用費用時指定 |
+|`clause_id`|`uuid`|是|條款識別鍵，串接不同版次|
+|`coverage_id`|`uuid`|是|承保項目鍵，跨期追蹤同一投保項目|
+|`benefit_ref`|`text`|是|給付項次，區分同種不同約定的給付|
+|`benefit_code`|`text`|是|給付種類，核對條款和實際投保項目|
+|`expense_pool`|`text`|否|費用池，實支實付共用費用時指定|
 
 - `(clause_id)` → [`clauses` 保險條款](#tbl-clauses)
 - `(coverage_id)` → [`policy_coverages` 承保項目](#tbl-policy_coverages)
@@ -4695,9 +4510,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `coverage_id` PK FK | `uuid` | 是 | 承保項目鍵 | 界定被修改的契約項次 |
-| `benefit_ref` PK FK | `text` | 是 | 項次 | 同險種不同給付可受不同條款影響 |
-| `modifier_id` PK FK | `uuid` | 是 | 修改條款 | 只變更規則時不另開給付 |
+|`coverage_id` PK FK|`uuid`|是|承保項目鍵|界定被修改的契約項次|
+|`benefit_ref` PK FK|`text`|是|項次|同險種不同給付可受不同條款影響|
+|`modifier_id` PK FK|`uuid`|是|修改條款|只變更規則時不另開給付|
 
 - `(modifier_id)` → `policy_coverages(coverage_id)`
 - `(coverage_id, benefit_ref)` → `coverage_benefits(coverage_id, benefit_ref)`
@@ -4712,9 +4527,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `coverage_id` PK FK | `uuid` | 是 | 承保項目鍵 | 核對同一保障的給付及標的 |
-| `benefit_ref` PK FK | `text` | 是 | 項次 | 限定同險種不同給付的適用對象 |
-| `subject_id` PK FK | `uuid` | 是 | 標的鍵 | 明列承保對象，團體可用集合標的 |
+|`coverage_id` PK FK|`uuid`|是|承保項目鍵|核對同一保障的給付及標的|
+|`benefit_ref` PK FK|`text`|是|項次|限定同險種不同給付的適用對象|
+|`subject_id` PK FK|`uuid`|是|標的鍵|明列承保對象，團體可用集合標的|
 
 - `(coverage_id, subject_id)` → `coverage_subjects(coverage_id, subject_id)`
 - `(coverage_id, benefit_ref)` → `coverage_benefits(coverage_id, benefit_ref)`
@@ -4733,9 +4548,9 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `clause_id` | `uuid` | 是 | 條款識別鍵，串接不同版次 |
-| `clause_code` | `text` | 是 | 條款代碼，供條款目錄比對 |
-| `clause_name` | `text` | 是 | 條款名稱，供業務辨識 |
+|`clause_id`|`uuid`|是|條款識別鍵，串接不同版次|
+|`clause_code`|`text`|是|條款代碼，供條款目錄比對|
+|`clause_name`|`text`|是|條款名稱，供業務辨識|
 
 
 <a id="tbl-clause_versions"></a>
@@ -4748,10 +4563,10 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `clause_version_id` | `uuid` | 是 | 條款版本鍵，固定所依條文 |
-| `clause_id` | `uuid` | 是 | 條款識別鍵，串接不同版次 |
-| `version_code` | `text` | 是 | 條款版次，區別同條款的修訂 |
-| `document_id` | `uuid` | 是 | 條款原件鍵，回查完整條文 |
+|`clause_version_id`|`uuid`|是|條款版本鍵，固定所依條文|
+|`clause_id`|`uuid`|是|條款識別鍵，串接不同版次|
+|`version_code`|`text`|是|條款版次，區別同條款的修訂|
+|`document_id`|`uuid`|是|條款原件鍵，回查完整條文|
 
 - `(clause_id)` → [`clauses` 保險條款](#tbl-clauses)
 - `(document_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
@@ -4766,8 +4581,8 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `clause_version_id` | `uuid` | 是 | 條款版本鍵，固定所依條文 |
-| `benefit_code` | `text` | 是 | 給付種類，核對條款和實際投保項目 |
+|`clause_version_id`|`uuid`|是|條款版本鍵，固定所依條文|
+|`benefit_code`|`text`|是|給付種類，核對條款和實際投保項目|
 
 - `(clause_version_id)` → [`clause_versions` 保險條款版本](#tbl-clause_versions)
 - `(benefit_code)` → [`benefit_types` 給付種類](#tbl-benefit_types)
@@ -4782,13 +4597,13 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `coverage_clause_id` | `uuid` | 是 | 條款適用紀錄鍵，保留所採用版本與期間 |
-| `coverage_id` | `uuid` | 是 | 承保項目鍵，跨期追蹤同一投保項目 |
-| `clause_version_id` | `uuid` | 是 | 條款版本鍵，固定所依條文 |
-| `valid_from` | `date` | 是 | 生效起日，含當日 |
-| `valid_until` | `date` | 否 | 保障截止界線，不含當日，未定時留空 |
-| `recorded_at` | `timestamptz` | 是 | 登錄時間，區分追溯異動與當時已知內容 |
-| `evidence_id` | `uuid` | 是 | 約定憑據鍵，回查投保或批改原件 |
+|`coverage_clause_id`|`uuid`|是|條款適用紀錄鍵，保留所採用版本與期間|
+|`coverage_id`|`uuid`|是|承保項目鍵，跨期追蹤同一投保項目|
+|`clause_version_id`|`uuid`|是|條款版本鍵，固定所依條文|
+|`valid_from`|`date`|是|生效起日，含當日|
+|`valid_until`|`date`|否|保障截止界線，不含當日，未定時留空|
+|`recorded_at`|`timestamptz`|是|登錄時間，區分追溯異動與當時已知內容|
+|`evidence_id`|`uuid`|是|約定憑據鍵，回查投保或批改原件|
 
 - `(coverage_id)` → [`policy_coverages` 承保項目](#tbl-policy_coverages)
 - `(clause_version_id)` → [`clause_versions` 保險條款版本](#tbl-clause_versions)
@@ -4804,15 +4619,15 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `coverage_term_id` | `uuid` | 是 | 承保條件鍵，固定當期金額集合 |
-| `coverage_id` | `uuid` | 是 | 承保項目鍵，跨期追蹤同一投保項目 |
-| `clause_id` | `uuid` | 否 | 限定特定條款，留空時共用 |
-| `subject_id` | `uuid` | 否 | 限定特定承保對象，留空時適用全項 |
-| `benefit_ref` | `text` | 否 | 限定給付項次，留空時不限項次 |
-| `valid_from` | `date` | 是 | 生效起日，含當日 |
-| `valid_until` | `date` | 否 | 保障截止界線，不含當日，未定時留空 |
-| `recorded_at` | `timestamptz` | 是 | 登錄時間，區分追溯異動與當時已知內容 |
-| `evidence_id` | `uuid` | 是 | 約定憑據鍵，回查投保或批改原件 |
+|`coverage_term_id`|`uuid`|是|承保條件鍵，固定當期金額集合|
+|`coverage_id`|`uuid`|是|承保項目鍵，跨期追蹤同一投保項目|
+|`clause_id`|`uuid`|否|限定特定條款，留空時共用|
+|`subject_id`|`uuid`|否|限定特定承保對象，留空時適用全項|
+|`benefit_ref`|`text`|否|限定給付項次，留空時不限項次|
+|`valid_from`|`date`|是|生效起日，含當日|
+|`valid_until`|`date`|否|保障截止界線，不含當日，未定時留空|
+|`recorded_at`|`timestamptz`|是|登錄時間，區分追溯異動與當時已知內容|
+|`evidence_id`|`uuid`|是|約定憑據鍵，回查投保或批改原件|
 
 - `(coverage_id)` → [`policy_coverages` 承保項目](#tbl-policy_coverages)
 - `(clause_id)` → [`clauses` 保險條款](#tbl-clauses)
@@ -4831,10 +4646,10 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `coverage_term_id` | `uuid` | 是 | 承保條件鍵，固定當期金額集合 |
-| `amount_type` | `text` | 是 | 金額類別，區分保額、日額、限額或自負額 |
-| `amount` | `numeric(22,4)` | 是 | 約定金額，還原該期理算基礎 |
-| `currency_code` | `text` | 是 | 幣別，避免不同貨幣直接加總 |
+|`coverage_term_id`|`uuid`|是|承保條件鍵，固定當期金額集合|
+|`amount_type`|`text`|是|金額類別，區分保額、日額、限額或自負額|
+|`amount`|`numeric(22,4)`|是|約定金額，還原該期理算基礎|
+|`currency_code`|`text`|是|幣別，避免不同貨幣直接加總|
 
 - `(coverage_term_id)` → [`coverage_terms` 承保條件歷程](#tbl-coverage_terms)
 
@@ -4852,13 +4667,13 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `period_id` | `uuid` | 是 | 契約期間鍵 |
-| `policy_id` | `uuid` | 是 | 保單識別鍵 |
-| `anniversary_on` | `date` | 是 | 週年起算基準，批改時保留原基準 |
-| `valid_from` | `date` | 是 | 起日，含當日 |
-| `valid_until` | `date` | 否 | 迄日，不含當日 |
-| `recorded_at` | `timestamptz` | 是 | 登錄時間，還原當時已知內容 |
-| `evidence_id` | `uuid` | 是 | 來源憑據鍵，回查約定或查證原件 |
+|`period_id`|`uuid`|是|契約期間鍵|
+|`policy_id`|`uuid`|是|保單識別鍵|
+|`anniversary_on`|`date`|是|週年起算基準，批改時保留原基準|
+|`valid_from`|`date`|是|起日，含當日|
+|`valid_until`|`date`|否|迄日，不含當日|
+|`recorded_at`|`timestamptz`|是|登錄時間，還原當時已知內容|
+|`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
 
 - `(policy_id)` → [`policies` 保單](#tbl-policies)
 - `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
@@ -4873,14 +4688,14 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `span_id` | `uuid` | 是 | 承保期間鍵 |
-| `coverage_id` | `uuid` | 是 | 承保項目鍵，區分同商品的不同投保項次 |
-| `period_id` | `uuid` | 是 | 對應契約期間 |
-| `span_kind` | `text` | 是 | 區分首次承保、續保及展期 |
-| `valid_from` | `date` | 是 | 起日，含當日 |
-| `valid_until` | `date` | 否 | 迄日，不含當日 |
-| `recorded_at` | `timestamptz` | 是 | 登錄時間，還原當時已知內容 |
-| `evidence_id` | `uuid` | 是 | 來源憑據鍵，回查約定或查證原件 |
+|`span_id`|`uuid`|是|承保期間鍵|
+|`coverage_id`|`uuid`|是|承保項目鍵，區分同商品的不同投保項次|
+|`period_id`|`uuid`|是|對應契約期間|
+|`span_kind`|`text`|是|區分首次承保、續保及展期|
+|`valid_from`|`date`|是|起日，含當日|
+|`valid_until`|`date`|否|迄日，不含當日|
+|`recorded_at`|`timestamptz`|是|登錄時間，還原當時已知內容|
+|`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
 
 - `(coverage_id)` → [`policy_coverages` 承保項目](#tbl-policy_coverages)
 - `(period_id)` → [`policy_periods` 保險契約期間](#tbl-policy_periods)
@@ -4896,14 +4711,14 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `schedule_id` | `uuid` | 是 | 繳費約定鍵 |
-| `coverage_id` | `uuid` | 是 | 承保項目鍵，區分同商品的不同投保項次 |
-| `payment_until` | `date` | 否 | 繳費期滿界線，區分繳費中與期滿 |
-| `payment_mode` | `text` | 是 | 繳費方式，含減額繳清 |
-| `valid_from` | `date` | 是 | 起日，含當日 |
-| `valid_until` | `date` | 否 | 迄日，不含當日 |
-| `recorded_at` | `timestamptz` | 是 | 登錄時間，還原當時已知內容 |
-| `evidence_id` | `uuid` | 是 | 來源憑據鍵，回查約定或查證原件 |
+|`schedule_id`|`uuid`|是|繳費約定鍵|
+|`coverage_id`|`uuid`|是|承保項目鍵，區分同商品的不同投保項次|
+|`payment_until`|`date`|否|繳費期滿界線，區分繳費中與期滿|
+|`payment_mode`|`text`|是|繳費方式，含減額繳清|
+|`valid_from`|`date`|是|起日，含當日|
+|`valid_until`|`date`|否|迄日，不含當日|
+|`recorded_at`|`timestamptz`|是|登錄時間，還原當時已知內容|
+|`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
 
 - `(coverage_id)` → [`policy_coverages` 承保項目](#tbl-policy_coverages)
 - `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
@@ -4918,14 +4733,14 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `value_id` | `uuid` | 是 | 契約價值紀錄鍵 |
-| `coverage_id` | `uuid` | 是 | 承保項目鍵，區分同商品的不同投保項次 |
-| `value_kind` | `text` | 是 | 區分年繳保費總和、標準費率及準備金 |
-| `as_of_on` | `date` | 是 | 價值評估基準日 |
-| `recorded_at` | `timestamptz` | 是 | 登錄時點，保留更正歷程 |
-| `quantity` | `numeric(22,4)` | 是 | 適用價值或費率 |
-| `unit_code` | `text` | 是 | 幣別或比率單位 |
-| `evidence_id` | `uuid` | 是 | 來源憑據鍵，回查約定或查證原件 |
+|`value_id`|`uuid`|是|契約價值紀錄鍵|
+|`coverage_id`|`uuid`|是|承保項目鍵，區分同商品的不同投保項次|
+|`value_kind`|`text`|是|區分年繳保費總和、標準費率及準備金|
+|`as_of_on`|`date`|是|價值評估基準日|
+|`recorded_at`|`timestamptz`|是|登錄時點，保留更正歷程|
+|`quantity`|`numeric(22,4)`|是|適用價值或費率|
+|`unit_code`|`text`|是|幣別或比率單位|
+|`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
 
 - `(coverage_id)` → [`policy_coverages` 承保項目](#tbl-policy_coverages)
 - `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
@@ -4940,13 +4755,13 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `coverage_id` | `uuid` | 是 | 承保項目鍵 |
-| `subject_id` | `uuid` | 是 | 承保對象鍵，允許個別終止 |
-| `effective_on` | `date` | 是 | 契約當地生效日 |
-| `effective_time` | `time` | 否 | 已知時記錄日內生效時間 |
-| `recorded_at` | `timestamptz` | 是 | 異動登錄時點 |
-| `status_code` | `text` | 是 | 有效、停效或終止 |
-| `evidence_id` | `uuid` | 是 | 來源憑據鍵，回查約定或查證原件 |
+|`coverage_id`|`uuid`|是|承保項目鍵|
+|`subject_id`|`uuid`|是|承保對象鍵，允許個別終止|
+|`effective_on`|`date`|是|契約當地生效日|
+|`effective_time`|`time`|否|已知時記錄日內生效時間|
+|`recorded_at`|`timestamptz`|是|異動登錄時點|
+|`status_code`|`text`|是|有效、停效或終止|
+|`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
 
 - `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
 - `(coverage_id, subject_id)` → [`coverage_subjects` 承保對象](#tbl-coverage_subjects)
@@ -4965,8 +4780,8 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `plan_id` | `uuid` | 是 | 給付計畫鍵 |
-| `plan_code` | `text` | 是 | 商品目錄內唯一計畫代碼 |
+|`plan_id`|`uuid`|是|給付計畫鍵|
+|`plan_code`|`text`|是|商品目錄內唯一計畫代碼|
 
 
 <a id="tbl-benefit_plan_versions"></a>
@@ -4979,10 +4794,10 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `plan_version_id` | `uuid` | 是 | 計畫版本鍵 |
-| `plan_id` | `uuid` | 是 | 給付計畫鍵 |
-| `version_code` | `text` | 是 | 同一計畫的修訂版次 |
-| `evidence_id` | `uuid` | 是 | 來源憑據鍵，回查約定或查證原件 |
+|`plan_version_id`|`uuid`|是|計畫版本鍵|
+|`plan_id`|`uuid`|是|給付計畫鍵|
+|`version_code`|`text`|是|同一計畫的修訂版次|
+|`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
 
 - `(plan_id)` → [`benefit_plans` 給付計畫](#tbl-benefit_plans)
 - `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
@@ -4997,11 +4812,11 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `plan_version_id` | `uuid` | 是 | 計畫版本鍵 |
-| `scope_code` | `text` | 是 | 全計畫或特定給付範圍 |
-| `term_code` | `text` | 是 | 條件代碼，區別限額、自負額與比例 |
-| `quantity` | `numeric(22,4)` | 是 | 約定數值 |
-| `unit_code` | `text` | 是 | 幣別、次數、日數或比例單位 |
+|`plan_version_id`|`uuid`|是|計畫版本鍵|
+|`scope_code`|`text`|是|全計畫或特定給付範圍|
+|`term_code`|`text`|是|條件代碼，區別限額、自負額與比例|
+|`quantity`|`numeric(22,4)`|是|約定數值|
+|`unit_code`|`text`|是|幣別、次數、日數或比例單位|
 
 - `(plan_version_id)` → [`benefit_plan_versions` 給付計畫版本](#tbl-benefit_plan_versions)
 
@@ -5015,9 +4830,9 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `coverage_term_id` | `uuid` | 是 | 承保條件鍵，決定適用範圍及效期 |
-| `plan_version_id` | `uuid` | 是 | 實際選用計畫版本 |
-| `units` | `numeric(22,4)` | 是 | 投保單位數，供按單位給付換算 |
+|`coverage_term_id`|`uuid`|是|承保條件鍵，決定適用範圍及效期|
+|`plan_version_id`|`uuid`|是|實際選用計畫版本|
+|`units`|`numeric(22,4)`|是|投保單位數，供按單位給付換算|
 
 - `(coverage_term_id)` → [`coverage_terms` 承保條件歷程](#tbl-coverage_terms)
 - `(plan_version_id)` → [`benefit_plan_versions` 給付計畫版本](#tbl-benefit_plan_versions)
@@ -5036,9 +4851,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `coverage_id` PK FK | `uuid` | 是 | 承保項目鍵 | 定位承保項目與適用條款 |
-| `unit_id` PK FK | `uuid` | 是 | 承保單位 | 限定哪些單位的成員可適用 |
-| `plan_ref` | `text` | 是 | 單位方案參照 | 同一保障按單位選用對應給付方案與保額規則 |
+|`coverage_id` PK FK|`uuid`|是|承保項目鍵|定位承保項目與適用條款|
+|`unit_id` PK FK|`uuid`|是|承保單位|限定哪些單位的成員可適用|
+|`plan_ref`|`text`|是|單位方案參照|同一保障按單位選用對應給付方案與保額規則|
 
 - `(coverage_id)` → `policy_coverages(coverage_id)`
 - `(unit_id)` → `organization_units(unit_id)`
@@ -5053,13 +4868,13 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `enrollment_id` PK | `uuid` | 是 | 加保版本鍵 | 固定引用核賠時採認的投保名冊 |
-| `coverage_id` FK UK | `uuid` | 是 | 承保項目鍵 | 區分同人不同主附約的保障期間 |
-| `insured_id` FK UK | `uuid` | 是 | 被保險人 | 區別實際被保險人與提供資格的員工 |
-| `member_id` FK UK | `uuid` | 是 | 資格成員 | 眷屬可經由另一位成員取得資格 |
-| `valid_from` UK | `date` | 是 | 加保日 | 確定保障起點 |
-| `recorded_at` UK | `timestamptz` | 是 | 登錄時間 | 區分追溯加退保與原先認知 |
-| `valid_until` | `date` | 否 | 退保首日 | 核對保障是否已終止 |
+|`enrollment_id` PK|`uuid`|是|加保版本鍵|固定引用核賠時採認的投保名冊|
+|`coverage_id` FK UK|`uuid`|是|承保項目鍵|區分同人不同主附約的保障期間|
+|`insured_id` FK UK|`uuid`|是|被保險人|區別實際被保險人與提供資格的員工|
+|`member_id` FK UK|`uuid`|是|資格成員|眷屬可經由另一位成員取得資格|
+|`valid_from` UK|`date`|是|加保日|確定保障起點|
+|`recorded_at` UK|`timestamptz`|是|登錄時間|區分追溯加退保與原先認知|
+|`valid_until`|`date`|否|退保首日|核對保障是否已終止|
 
 - `(coverage_id)` → `policy_coverages(coverage_id)`
 - `(insured_id)` → `persons(party_id)`
@@ -5075,8 +4890,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `enrollment_id` PK FK | `uuid` | 是 | 加保版本鍵 | 分開原名冊與更正名冊的佐證 |
-| `evidence_id` PK FK | `uuid` | 是 | 憑據鍵 | 同一份名冊可供多位成員引用 |
+|`enrollment_id` PK FK|`uuid`|是|加保版本鍵|分開原名冊與更正名冊的佐證|
+|`evidence_id` PK FK|`uuid`|是|憑據鍵|同一份名冊可供多位成員引用|
 
 - `(enrollment_id)` → `group_enrollments(enrollment_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
@@ -5091,8 +4906,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `run_id` PK FK | `uuid` | 是 | 理算版本鍵 | 無有效名冊時仍可作成有據拒賠 |
-| `reason` | `text` | 是 | 排除依據 | 區分查無資格與資料不足 |
+|`run_id` PK FK|`uuid`|是|理算版本鍵|無有效名冊時仍可作成有據拒賠|
+|`reason`|`text`|是|排除依據|區分查無資格與資料不足|
 
 - `(run_id)` → `claim_calculations(run_id)`
 
@@ -5106,9 +4921,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `plan_ref` PK | `text` | 是 | 方案版本 | 區分單位及職等適用方案 |
-| `coverage_id` PK FK | `uuid` | 是 | 承保項目鍵 | 限定該方案使用的實際投保項次 |
-| `benefit_ref` PK FK | `text` | 是 | 給付項次 | 辨別同方案內的保障差異 |
+|`plan_ref` PK|`text`|是|方案版本|區分單位及職等適用方案|
+|`coverage_id` PK FK|`uuid`|是|承保項目鍵|限定該方案使用的實際投保項次|
+|`benefit_ref` PK FK|`text`|是|給付項次|辨別同方案內的保障差異|
 
 - `(coverage_id, benefit_ref)` → `coverage_benefits(coverage_id, benefit_ref)`
 
@@ -5126,13 +4941,13 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `rule_version_id` PK | `uuid` | 是 | 規則版本鍵 | 定位公式與條款的確切版本 |
-| `rule_code` UK | `text` | 是 | 規則碼 | 區分不同契約判斷及理算方式 |
-| `version_code` UK | `text` | 是 | 規則版次 | 同一規則可有追溯修訂 |
-| `valid_from` | `date` | 是 | 生效首日 | 按事故事實或到期日選版 |
-| `valid_until` | `date` | 否 | 失效首日 | 界定舊制截止點 |
-| `recorded_at` | `timestamptz` | 是 | 登錄時點 | 重演時排除事後發布的版本 |
-| `artifact_ref` | `text` | 是 | 規則原件參照 | 回查不可變公式、取整及限額條件 |
+|`rule_version_id` PK|`uuid`|是|規則版本鍵|定位公式與條款的確切版本|
+|`rule_code` UK|`text`|是|規則碼|區分不同契約判斷及理算方式|
+|`version_code` UK|`text`|是|規則版次|同一規則可有追溯修訂|
+|`valid_from`|`date`|是|生效首日|按事故事實或到期日選版|
+|`valid_until`|`date`|否|失效首日|界定舊制截止點|
+|`recorded_at`|`timestamptz`|是|登錄時點|重演時排除事後發布的版本|
+|`artifact_ref`|`text`|是|規則原件參照|回查不可變公式、取整及限額條件|
 
 <a id="tbl-benefit_rules"></a>
 
@@ -5144,10 +4959,10 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `coverage_id` | `uuid` | 是 | 承保項目鍵，跨期追蹤同一投保項目 |
-| `benefit_ref` | `text` | 是 | 給付項次，區分同種不同約定的給付 |
-| `rule_version_id` | `uuid` | 是 | 理算規則版本鍵，對應該次適用的規則包 |
-| `clause_version_id` | `uuid` | 是 | 條款版本鍵，固定所依條文 |
+|`coverage_id`|`uuid`|是|承保項目鍵，跨期追蹤同一投保項目|
+|`benefit_ref`|`text`|是|給付項次，區分同種不同約定的給付|
+|`rule_version_id`|`uuid`|是|理算規則版本鍵，對應該次適用的規則包|
+|`clause_version_id`|`uuid`|是|條款版本鍵，固定所依條文|
 
 - `(rule_version_id)` → [`calculation_rule_versions` 理算規則版本](#tbl-calculation_rule_versions)
 - `(coverage_id, benefit_ref)` → [`coverage_benefits` 保險給付項目](#tbl-coverage_benefits)
@@ -5163,8 +4978,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `rule_version_id` PK FK | `uuid` | 是 | 版本鍵 | 將計算內容與適用條款比對 |
-| `modifier_id` PK FK | `uuid` | 是 | 條款鍵 | 同一包可組合多個修改 |
+|`rule_version_id` PK FK|`uuid`|是|版本鍵|將計算內容與適用條款比對|
+|`modifier_id` PK FK|`uuid`|是|條款鍵|同一包可組合多個修改|
 
 - `(rule_version_id)` → `calculation_rule_versions(rule_version_id)`
 - `(modifier_id)` → `policy_coverages(coverage_id)`
@@ -5179,10 +4994,10 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `coverage_id` | `uuid` | 是 | 承保項目鍵，跨期追蹤同一投保項目 |
-| `benefit_ref` | `text` | 是 | 給付項次，區分同種不同約定的給付 |
-| `rule_version_id` | `uuid` | 是 | 理算規則版本鍵，對應該次適用的規則包 |
-| `criterion_ref` | `text` | 是 | 判準版本，區分條文修訂前後的認定 |
+|`coverage_id`|`uuid`|是|承保項目鍵，跨期追蹤同一投保項目|
+|`benefit_ref`|`text`|是|給付項次，區分同種不同約定的給付|
+|`rule_version_id`|`uuid`|是|理算規則版本鍵，對應該次適用的規則包|
+|`criterion_ref`|`text`|是|判準版本，區分條文修訂前後的認定|
 
 - `(coverage_id, benefit_ref, rule_version_id)` → [`benefit_rules` 保險給付規則](#tbl-benefit_rules)
 
@@ -5194,8 +5009,8 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `criterion_ref` | text | 是 | 不可變的條款判準版本 |
-| `result_code` | text | 是 | 分類或符合性代碼 |
+|`criterion_ref`|text|是|不可變的條款判準版本|
+|`result_code`|text|是|分類或符合性代碼|
 
 <a id="tbl-benefit_coordination_rules"></a>
 
@@ -5205,10 +5020,10 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `coverage_id` | uuid | 是 | 目標承保項目鍵 |
-| `benefit_ref` | text | 是 | 目標給付項次 |
-| `rule_version_id` | uuid | 是 | 對應條款的理算規則版本 |
-| `mode_code` | text | 是 | 指定差額、擇高、互斥或給付終止 |
+|`coverage_id`|uuid|是|目標承保項目鍵|
+|`benefit_ref`|text|是|目標給付項次|
+|`rule_version_id`|uuid|是|對應條款的理算規則版本|
+|`mode_code`|text|是|指定差額、擇高、互斥或給付終止|
 
 <a id="tbl-benefit_dependencies"></a>
 
@@ -5218,11 +5033,11 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `coverage_id` | uuid | 是 | 目標承保項目鍵 |
-| `benefit_ref` | text | 是 | 目標給付項次 |
-| `rule_version_id` | uuid | 是 | 對應條款的理算規則版本 |
-| `source_coverage_id` | uuid | 是 | 須查核的來源承保項目 |
-| `source_benefit_ref` | text | 是 | 須查核的來源給付項次 |
+|`coverage_id`|uuid|是|目標承保項目鍵|
+|`benefit_ref`|text|是|目標給付項次|
+|`rule_version_id`|uuid|是|對應條款的理算規則版本|
+|`source_coverage_id`|uuid|是|須查核的來源承保項目|
+|`source_benefit_ref`|text|是|須查核的來源給付項次|
 
 <a id="tbl-benefit_deadline_rules"></a>
 
@@ -5232,9 +5047,9 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `coverage_id` | uuid | 是 | 承保項目鍵 |
-| `benefit_ref` | text | 是 | 保障內給付項次 |
-| `rule_ref` | text | 是 | 含法域、適用日曆、利率表與捨入方式的不可變版本 |
+|`coverage_id`|uuid|是|承保項目鍵|
+|`benefit_ref`|text|是|保障內給付項次|
+|`rule_ref`|text|是|含法域、適用日曆、利率表與捨入方式的不可變版本|
 
 <a id="tbl-required_reviews"></a>
 
@@ -5246,8 +5061,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `rule_version_id` PK FK | `uuid` | 是 | 規則包 | 固定本版強制流程 |
-| `stage_code` PK | `text` | 是 | 關卡碼 | 對應審查歷程並要求完成 |
+|`rule_version_id` PK FK|`uuid`|是|規則包|固定本版強制流程|
+|`stage_code` PK|`text`|是|關卡碼|對應審查歷程並要求完成|
 
 - `(rule_version_id)` → `calculation_rule_versions(rule_version_id)`
 
@@ -5259,8 +5074,8 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `coverage_id` | uuid | 是 | 承保項目鍵 |
-| `benefit_ref` | text | 是 | 保障內給付項次 |
+|`coverage_id`|uuid|是|承保項目鍵|
+|`benefit_ref`|text|是|保障內給付項次|
 
 <a id="dict-7"></a>
 
@@ -5276,11 +5091,11 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `program_ref` PK | `text` | 是 | 規則版本 | 讓跨險種或跨契約共用同一額度制度 |
-| `scope_kind` | `text` | 是 | 歸屬種類 | 區分個人、標的、家庭、保單、團體或每次事故等 |
-| `unit_code` | `text` | 是 | 耗用單位 | 金額、日、次數或其他約定單位 |
-| `currency_code` | `text` | 否 | 幣別 | 金額額度限定相同理賠幣 |
-| `mode_code` | `text` | 是 | 核對方式 | NET |
+|`program_ref` PK|`text`|是|規則版本|讓跨險種或跨契約共用同一額度制度|
+|`scope_kind`|`text`|是|歸屬種類|區分個人、標的、家庭、保單、團體或每次事故等|
+|`unit_code`|`text`|是|耗用單位|金額、日、次數或其他約定單位|
+|`currency_code`|`text`|否|幣別|金額額度限定相同理賠幣|
+|`mode_code`|`text`|是|核對方式|NET|
 
 <a id="tbl-limit_scopes"></a>
 
@@ -5292,11 +5107,11 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `scope_ref` PK | `text` | 是 | 範圍鍵 | 同戶或同團體跨案件持續共用 |
-| `scope_kind` | `text` | 是 | 對象類別 | 驗證與額度制度相容 |
-| `party_id` FK | `uuid` | 否 | 對象 | 個人或組織時核實所屬 |
-| `incident_id` FK | `uuid` | 否 | 事故鍵 | 按事故共用時限定事件 |
-| `subject_id` FK | `uuid` | 否 | 標的鍵 | 限定實際承保物或人 |
+|`scope_ref` PK|`text`|是|範圍鍵|同戶或同團體跨案件持續共用|
+|`scope_kind`|`text`|是|對象類別|驗證與額度制度相容|
+|`party_id` FK|`uuid`|否|對象|個人或組織時核實所屬|
+|`incident_id` FK|`uuid`|否|事故鍵|按事故共用時限定事件|
+|`subject_id` FK|`uuid`|否|標的鍵|限定實際承保物或人|
 
 - `(party_id)` → `parties(party_id)`
 - `(incident_id)` → `incidents(incident_id)`
@@ -5312,12 +5127,12 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `account_ref` PK | `text` | 是 | 額度交易帳號 | 讓歷次耗用有固定歸屬 |
-| `program_ref` FK UK | `text` | 是 | 制度鍵 | 決定耗用單位及核對方式 |
-| `scope_ref` FK UK | `text` | 是 | 範圍鍵 | 防止多位團員互扣 |
-| `valid_from` UK | `date` | 是 | 起日 | 辨別年度或條款週期 |
-| `valid_until` | `date` | 是 | 迄日不含 | 隔離續期重置 |
-| `ceiling` | `numeric(22,4)` | 是 | 上限 | 按制度單位檢查總耗用 |
+|`account_ref` PK|`text`|是|額度交易帳號|讓歷次耗用有固定歸屬|
+|`program_ref` FK UK|`text`|是|制度鍵|決定耗用單位及核對方式|
+|`scope_ref` FK UK|`text`|是|範圍鍵|防止多位團員互扣|
+|`valid_from` UK|`date`|是|起日|辨別年度或條款週期|
+|`valid_until`|`date`|是|迄日不含|隔離續期重置|
+|`ceiling`|`numeric(22,4)`|是|上限|按制度單位檢查總耗用|
 
 - `(program_ref)` → `limit_programs(program_ref)`
 - `(scope_ref)` → `limit_scopes(scope_ref)`
@@ -5332,9 +5147,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `coverage_id` PK FK | `uuid` | 是 | 承保項目鍵 | 區分險種 |
-| `benefit_ref` PK FK | `text` | 是 | 項次 | 不同給付可共同受限 |
-| `program_ref` PK FK | `text` | 是 | 制度鍵 | 一次給付可同受多種限制 |
+|`coverage_id` PK FK|`uuid`|是|承保項目鍵|區分險種|
+|`benefit_ref` PK FK|`text`|是|項次|不同給付可共同受限|
+|`program_ref` PK FK|`text`|是|制度鍵|一次給付可同受多種限制|
 
 - `(program_ref)` → `limit_programs(program_ref)`
 - `(coverage_id, benefit_ref)` → `coverage_benefits(coverage_id, benefit_ref)`
@@ -5353,9 +5168,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `submission_id` PK | `uuid` | 是 | 送件鍵 | 串起同一份申請的所有項目 |
-| `received_at` | `timestamptz` | 是 | 收件時間 | 確定處理期限起點 |
-| `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一份收到的申請，避免以舊資料覆蓋新值 |
+|`submission_id` PK|`uuid`|是|送件鍵|串起同一份申請的所有項目|
+|`received_at`|`timestamptz`|是|收件時間|確定處理期限起點|
+|`lock_version`|`bigint`|是|更新鎖版次，初值 1|偵測其他交易已修改一份收到的申請，避免以舊資料覆蓋新值|
 
 <a id="tbl-submission_items"></a>
 
@@ -5367,10 +5182,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `item_id` PK | `uuid` | 是 | 理賠請求項目鍵 | 同類給付可分次或分人提出 |
-| `submission_id` FK | `uuid` | 是 | 送件鍵 | 還原原件包含哪些項目 |
-| `request_code` | `text` | 否 | 申請分類 | 原件僅敘述事故時可待查，不推定契約項目 |
-| `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一份申請中的一項給付請求，避免以舊資料覆蓋新值 |
+|`item_id` PK|`uuid`|是|理賠請求項目鍵|同類給付可分次或分人提出|
+|`submission_id` FK|`uuid`|是|送件鍵|還原原件包含哪些項目|
+|`request_code`|`text`|否|申請分類|原件僅敘述事故時可待查，不推定契約項目|
+|`lock_version`|`bigint`|是|更新鎖版次，初值 1|偵測其他交易已修改一份申請中的一項給付請求，避免以舊資料覆蓋新值|
 
 - `(submission_id)` → `claim_submissions(submission_id)`
 
@@ -5384,9 +5199,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `item_id` PK FK | `uuid` | 是 | 理賠請求項目鍵 | 同一送件各項當事人可不同 |
-| `party_id` PK FK | `uuid` | 是 | 當事人 | 確認實際申請或代理主體 |
-| `role_code` PK | `text` | 是 | 申請角色 | 區分申請人、代理人等法律身分 |
+|`item_id` PK FK|`uuid`|是|理賠請求項目鍵|同一送件各項當事人可不同|
+|`party_id` PK FK|`uuid`|是|當事人|確認實際申請或代理主體|
+|`role_code` PK|`text`|是|申請角色|區分申請人、代理人等法律身分|
 
 - `(item_id)` → `submission_items(item_id)`
 - `(party_id)` → `parties(party_id)`
@@ -5401,8 +5216,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `item_id` PK FK | `uuid` | 是 | 理賠請求項目鍵 | 同份送件中只有部分項目可能附有此件 |
-| `evidence_id` PK FK | `uuid` | 是 | 憑據鍵 | 申請人檢附的原件 |
+|`item_id` PK FK|`uuid`|是|理賠請求項目鍵|同份送件中只有部分項目可能附有此件|
+|`evidence_id` PK FK|`uuid`|是|憑據鍵|申請人檢附的原件|
 
 - `(item_id)` → `submission_items(item_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
@@ -5417,10 +5232,10 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `claim_id` | `uuid` | 是 | 案件鍵，同張保單可多次受理 |
-| `policy_id` | `uuid` | 是 | 保單識別鍵，跨批改串接同一保單 |
-| `currency_code` | `text` | 是 | 幣別，避免不同貨幣直接加總 |
-| `lock_version` | `bigint` | 是 | 更新鎖版次，避免並行更新互相覆蓋 |
+|`claim_id`|`uuid`|是|案件鍵，同張保單可多次受理|
+|`policy_id`|`uuid`|是|保單識別鍵，跨批改串接同一保單|
+|`currency_code`|`text`|是|幣別，避免不同貨幣直接加總|
+|`lock_version`|`bigint`|是|更新鎖版次，避免並行更新互相覆蓋|
 
 - `(policy_id)` → [`policies` 保單](#tbl-policies)
 
@@ -5434,9 +5249,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `claim_id` PK FK | `uuid` | 是 | 案件鍵 | 允許同一請求分送不同保單 |
-| `item_id` PK FK | `uuid` | 是 | 理賠請求項目鍵 | 未開始比對前即可找出漏件 |
-| `assigned_at` | `timestamptz` | 是 | 分派時間 | 界定待辦與比對的先後 |
+|`claim_id` PK FK|`uuid`|是|案件鍵|允許同一請求分送不同保單|
+|`item_id` PK FK|`uuid`|是|理賠請求項目鍵|未開始比對前即可找出漏件|
+|`assigned_at`|`timestamptz`|是|分派時間|界定待辦與比對的先後|
 
 - `(claim_id)` → `policy_claims(claim_id)`
 - `(item_id)` → `submission_items(item_id)`
@@ -5451,9 +5266,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `claim_id` PK FK | `uuid` | 是 | 原案 | 保留撤轉前來源 |
-| `related_id` PK FK | `uuid` | 是 | 目的案 | 分拆、合併或批改後重開後追溯 |
-| `link_code` | `text` | 是 | 關係 | 辨別拆、併及接續 |
+|`claim_id` PK FK|`uuid`|是|原案|保留撤轉前來源|
+|`related_id` PK FK|`uuid`|是|目的案|分拆、合併或批改後重開後追溯|
+|`link_code`|`text`|是|關係|辨別拆、併及接續|
 
 - `(claim_id)` → `policy_claims(claim_id)`
 - `(related_id)` → `policy_claims(claim_id)`
@@ -5468,9 +5283,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `claim_id` PK FK | `uuid` | 是 | 案件鍵 | 不同案件可採用不同覆核 |
-| `identity_entry_id` PK FK | `uuid` | 是 | 申報鍵 | 定位同號候選的原始申報 |
-| `reviewed_at` PK FK | `timestamptz` | 是 | 覆核時點 | 固定實際使用的身分查證版本 |
+|`claim_id` PK FK|`uuid`|是|案件鍵|不同案件可採用不同覆核|
+|`identity_entry_id` PK FK|`uuid`|是|申報鍵|定位同號候選的原始申報|
+|`reviewed_at` PK FK|`timestamptz`|是|覆核時點|固定實際使用的身分查證版本|
 
 - `(claim_id)` → `policy_claims(claim_id)`
 - `(identity_entry_id, reviewed_at)` → `identity_reviews(identity_entry_id, reviewed_at)`
@@ -5485,8 +5300,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `claim_id` PK FK | `uuid` | 是 | 案件鍵 | 限定保單 |
-| `subject_id` PK FK | `uuid` | 是 | 標的鍵 | 找出已投保卻未建立審理單元的給付 |
+|`claim_id` PK FK|`uuid`|是|案件鍵|限定保單|
+|`subject_id` PK FK|`uuid`|是|標的鍵|找出已投保卻未建立審理單元的給付|
 
 - `(claim_id)` → `policy_claims(claim_id)`
 - `(subject_id)` → `insured_subjects(subject_id)`
@@ -5501,12 +5316,12 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `claim_id` PK FK | `uuid` | 是 | 管理對象 | 隔離各自的生命週期 |
-| `event_no` PK | `integer` | 是 | 事件序號 | 按提交順序還原狀態 |
-| `state_code` | `text` | 是 | 轉入狀態 | 記錄當次處理結果 |
-| `occurred_at` | `timestamptz` | 是 | 發生時間 | 核對處理時限 |
-| `actor_ref` | `text` | 是 | 執行者 | 追溯轉換責任 |
-| `reason` | `text` | 否 | 原因 | 撤回、拒絕、重啟或失敗時說明依據 |
+|`claim_id` PK FK|`uuid`|是|管理對象|隔離各自的生命週期|
+|`event_no` PK|`integer`|是|事件序號|按提交順序還原狀態|
+|`state_code`|`text`|是|轉入狀態|記錄當次處理結果|
+|`occurred_at`|`timestamptz`|是|發生時間|核對處理時限|
+|`actor_ref`|`text`|是|執行者|追溯轉換責任|
+|`reason`|`text`|否|原因|撤回、拒絕、重啟或失敗時說明依據|
 
 - `(claim_id)` → `policy_claims(claim_id)`
 
@@ -5524,9 +5339,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `incident_id` PK | `uuid` | 是 | 事故鍵 | 同日同地仍可發生不同事故 |
-| `reported_on_date` | `date` | 是 | 首報所載事件日 | 判斷適用的承保期間 |
-| `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一次可涉及多人及多項財物的事故，避免以舊資料覆蓋新值 |
+|`incident_id` PK|`uuid`|是|事故鍵|同日同地仍可發生不同事故|
+|`reported_on_date`|`date`|是|首報所載事件日|判斷適用的承保期間|
+|`lock_version`|`bigint`|是|更新鎖版次，初值 1|偵測其他交易已修改一次可涉及多人及多項財物的事故，避免以舊資料覆蓋新值|
 
 <a id="tbl-incident_parties"></a>
 
@@ -5538,10 +5353,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `incident_party_id` PK | `uuid` | 是 | 事故關係人鍵 | 讓醫療、身故及損失精確指向事件內的特定主體 |
-| `incident_id` FK UK | `uuid` | 是 | 事故鍵 | 同一次事故可涉及多位當事人 |
-| `party_id` FK UK | `uuid` | 是 | 主體鍵 | 允許自然人及組織以同一鍵參與 |
-| `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一個主體參與一次事故，避免以舊資料覆蓋新值 |
+|`incident_party_id` PK|`uuid`|是|事故關係人鍵|讓醫療、身故及損失精確指向事件內的特定主體|
+|`incident_id` FK UK|`uuid`|是|事故鍵|同一次事故可涉及多位當事人|
+|`party_id` FK UK|`uuid`|是|主體鍵|允許自然人及組織以同一鍵參與|
+|`lock_version`|`bigint`|是|更新鎖版次，初值 1|偵測其他交易已修改一個主體參與一次事故，避免以舊資料覆蓋新值|
 
 - `(incident_id)` → `incidents(incident_id)`
 - `(party_id)` → `parties(party_id)`
@@ -5556,8 +5371,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `incident_party_id` PK FK | `uuid` | 是 | 事故關係人鍵 | 限定角色所屬的事故及主體 |
-| `role_code` PK | `text` | 是 | 事故角色 | 區分車主、駕駛、受害人、責任方及其他身分 |
+|`incident_party_id` PK FK|`uuid`|是|事故關係人鍵|限定角色所屬的事故及主體|
+|`role_code` PK|`text`|是|事故角色|區分車主、駕駛、受害人、責任方及其他身分|
 
 - `(incident_party_id)` → `incident_parties(incident_party_id)`
 
@@ -5571,8 +5386,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `incident_id` PK FK | `uuid` | 是 | 事故鍵 | 同一事件可並列多種性質 |
-| `category_code` PK | `text` | 是 | 性質碼 | 辨別身故、受傷等客觀事件 |
+|`incident_id` PK FK|`uuid`|是|事故鍵|同一事件可並列多種性質|
+|`category_code` PK|`text`|是|性質碼|辨別身故、受傷等客觀事件|
 
 - `(incident_id)` → `incidents(incident_id)`
 
@@ -5586,8 +5401,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `incident_id` PK FK | `uuid` | 是 | 事故鍵 | 容許多項成因並存 |
-| `cause_code` PK | `text` | 是 | 成因碼 | 分辨同一事故的疾病及外因 |
+|`incident_id` PK FK|`uuid`|是|事故鍵|容許多項成因並存|
+|`cause_code` PK|`text`|是|成因碼|分辨同一事故的疾病及外因|
 
 - `(incident_id)` → `incidents(incident_id)`
 
@@ -5601,8 +5416,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `item_id` PK FK | `uuid` | 是 | 理賠請求項目鍵 | 一項給付可引用多起事實 |
-| `incident_id` PK FK | `uuid` | 是 | 事故鍵 | 一次事故可用於多項請求 |
+|`item_id` PK FK|`uuid`|是|理賠請求項目鍵|一項給付可引用多起事實|
+|`incident_id` PK FK|`uuid`|是|事故鍵|一次事故可用於多項請求|
 
 - `(item_id)` → `submission_items(item_id)`
 - `(incident_id)` → `incidents(incident_id)`
@@ -5617,8 +5432,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `prior_id` PK FK | `uuid` | 是 | 先行事件 | 定位原傷害或失蹤事件 |
-| `subsequent_id` PK FK | `uuid` | 是 | 後續事件 | 連到後續失能或身故 |
+|`prior_id` PK FK|`uuid`|是|先行事件|定位原傷害或失蹤事件|
+|`subsequent_id` PK FK|`uuid`|是|後續事件|連到後續失能或身故|
 
 - `(prior_id)` → `incidents(incident_id)`
 - `(subsequent_id)` → `incidents(incident_id)`
@@ -5633,10 +5448,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `revision_id` PK | `uuid` | 是 | 認定鍵 | 鎖定理算當時採信的版本 |
-| `incident_id` FK UK | `uuid` | 是 | 事件鍵 | 串起同一事件所有更正 |
-| `effective_on` | `date` | 是 | 事實發生日 | 界定當時應適用的契約 |
-| `recorded_at` UK | `timestamptz` | 是 | 入庫時點 | 排除當時尚未知悉的更正 |
+|`revision_id` PK|`uuid`|是|認定鍵|鎖定理算當時採信的版本|
+|`incident_id` FK UK|`uuid`|是|事件鍵|串起同一事件所有更正|
+|`effective_on`|`date`|是|事實發生日|界定當時應適用的契約|
+|`recorded_at` UK|`timestamptz`|是|入庫時點|排除當時尚未知悉的更正|
 
 - `(incident_id)` → `incidents(incident_id)`
 
@@ -5650,8 +5465,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `revision_id` PK FK | `uuid` | 是 | 版本鍵 | 更正時不改寫舊原因 |
-| `cause_code` PK | `text` | 是 | 原因碼 | 同一版可有多因 |
+|`revision_id` PK FK|`uuid`|是|版本鍵|更正時不改寫舊原因|
+|`cause_code` PK|`text`|是|原因碼|同一版可有多因|
 
 - `(revision_id)` → `incident_revisions(revision_id)`
 
@@ -5665,8 +5480,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `revision_id` PK FK | `uuid` | 是 | 認定鍵 | 鎖定該次判斷 |
-| `evidence_id` PK FK | `uuid` | 是 | 原件鍵 | 同版可採多份來源 |
+|`revision_id` PK FK|`uuid`|是|認定鍵|鎖定該次判斷|
+|`evidence_id` PK FK|`uuid`|是|原件鍵|同版可採多份來源|
 
 - `(revision_id)` → `incident_revisions(revision_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
@@ -5685,12 +5500,12 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `claim_id` PK FK | `uuid` | 是 | 案件鍵 | 分案後各自展開 |
-| `coverage_id` PK FK | `uuid` | 是 | 承保項目鍵 | 同名項目可屬不同附約 |
-| `benefit_ref` PK FK | `text` | 是 | 給付項次 | 明確指定給付條款 |
-| `subject_id` PK FK | `uuid` | 是 | 標的鍵 | 區分受保對象 |
-| `occurrence_ref` PK | `text` | 是 | 條款定義的發生鍵 | 依事故、住院、手術、損失、請求人或期別穩定編碼 |
-| `basis_id` FK | `uuid` | 是 | 事實清單原件 | 回查分組依據及完整候選 |
+|`claim_id` PK FK|`uuid`|是|案件鍵|分案後各自展開|
+|`coverage_id` PK FK|`uuid`|是|承保項目鍵|同名項目可屬不同附約|
+|`benefit_ref` PK FK|`text`|是|給付項次|明確指定給付條款|
+|`subject_id` PK FK|`uuid`|是|標的鍵|區分受保對象|
+|`occurrence_ref` PK|`text`|是|條款定義的發生鍵|依事故、住院、手術、損失、請求人或期別穩定編碼|
+|`basis_id` FK|`uuid`|是|事實清單原件|回查分組依據及完整候選|
 
 - `(claim_id)` → `policy_claims(claim_id)`
 - `(basis_id)` → `evidence_records(evidence_id)`
@@ -5706,13 +5521,13 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `review_unit_id` PK | `uuid` | 是 | 審理單元鍵 | 同一保障可分事件審定 |
-| `claim_id` FK UK | `uuid` | 是 | 案件鍵 | 回查適用契約及幣別 |
-| `coverage_id` FK UK | `uuid` | 是 | 承保項目鍵 | 與標的鍵合併參照保障承保清單 |
-| `subject_id` FK UK | `uuid` | 是 | 適用標的 | 同一保障內定位本次請求審理的標的 |
-| `benefit_ref` FK UK | `text` | 是 | 契約給付項次 | 同險種逐項審理且排除未投保項目 |
-| `occurrence_ref` FK UK | `text` | 是 | 發生鍵 | 每一應審事實至多建立一次審理單元 |
-| `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一案中一個可獨立核定的審理單元，避免以舊資料覆蓋新值 |
+|`review_unit_id` PK|`uuid`|是|審理單元鍵|同一保障可分事件審定|
+|`claim_id` FK UK|`uuid`|是|案件鍵|回查適用契約及幣別|
+|`coverage_id` FK UK|`uuid`|是|承保項目鍵|與標的鍵合併參照保障承保清單|
+|`subject_id` FK UK|`uuid`|是|適用標的|同一保障內定位本次請求審理的標的|
+|`benefit_ref` FK UK|`text`|是|契約給付項次|同險種逐項審理且排除未投保項目|
+|`occurrence_ref` FK UK|`text`|是|發生鍵|每一應審事實至多建立一次審理單元|
+|`lock_version`|`bigint`|是|更新鎖版次，初值 1|偵測其他交易已修改一案中一個可獨立核定的審理單元，避免以舊資料覆蓋新值|
 
 - `(claim_id)` → `policy_claims(claim_id)`
 - `(claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref)` → `benefit_occurrences(claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref)`
@@ -5727,8 +5542,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `item_id` PK FK | `uuid` | 是 | 理賠請求項目鍵 | 可分送多張保單 |
-| `review_unit_id` PK FK | `uuid` | 是 | 審理單元鍵 | 允許多個請求合併審查 |
+|`item_id` PK FK|`uuid`|是|理賠請求項目鍵|可分送多張保單|
+|`review_unit_id` PK FK|`uuid`|是|審理單元鍵|允許多個請求合併審查|
 
 - `(item_id)` → `submission_items(item_id)`
 - `(review_unit_id)` → `claim_review_units(review_unit_id)`
@@ -5743,8 +5558,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `review_unit_id` PK FK | `uuid` | 是 | 審理單元鍵 | 按保障分辨同一人的不同請求 |
-| `party_id` FK | `uuid` | 是 | 主張人 | 權利待查時也能受理，與核定受益人分開 |
+|`review_unit_id` PK FK|`uuid`|是|審理單元鍵|按保障分辨同一人的不同請求|
+|`party_id` FK|`uuid`|是|主張人|權利待查時也能受理，與核定受益人分開|
 
 - `(review_unit_id)` → `claim_review_units(review_unit_id)`
 - `(party_id)` → `parties(party_id)`
@@ -5759,8 +5574,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `review_unit_id` PK FK | `uuid` | 是 | 審理單元鍵 | 同一申請拆案後精確選用事件 |
-| `incident_id` PK FK | `uuid` | 是 | 事件鍵 | 防止由整份送件誤推所有事件 |
+|`review_unit_id` PK FK|`uuid`|是|審理單元鍵|同一申請拆案後精確選用事件|
+|`incident_id` PK FK|`uuid`|是|事件鍵|防止由整份送件誤推所有事件|
 
 - `(review_unit_id)` → `claim_review_units(review_unit_id)`
 - `(incident_id)` → `incidents(incident_id)`
@@ -5773,8 +5588,8 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `review_unit_id` | uuid | 是 | 審理單元鍵 |
-| `incident_party_id` | uuid | 是 | 就醫者及事故 |
+|`review_unit_id`|uuid|是|審理單元鍵|
+|`incident_party_id`|uuid|是|就醫者及事故|
 
 <a id="tbl-benefit_due_events"></a>
 
@@ -5786,10 +5601,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `review_unit_id` PK FK | `uuid` | 是 | 審理單元鍵 | 定位不依賴事故的契約給付 |
-| `due_on` | `date` | 是 | 約定到期日 | 核對滿期、生存或年金起領資格 |
-| `party_id` FK | `uuid` | 是 | 契約對象 | 確定到期條件應查核的人 |
-| `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一個審理單元依約到期的給付基準，避免以舊資料覆蓋新值 |
+|`review_unit_id` PK FK|`uuid`|是|審理單元鍵|定位不依賴事故的契約給付|
+|`due_on`|`date`|是|約定到期日|核對滿期、生存或年金起領資格|
+|`party_id` FK|`uuid`|是|契約對象|確定到期條件應查核的人|
+|`lock_version`|`bigint`|是|更新鎖版次，初值 1|偵測其他交易已修改一個審理單元依約到期的給付基準，避免以舊資料覆蓋新值|
 
 - `(review_unit_id)` → `claim_review_units(review_unit_id)`
 - `(party_id)` → `parties(party_id)`
@@ -5804,11 +5619,11 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `claim_id` PK FK | `uuid` | 是 | 案件鍵 | 同案收件、審查與核決可由不同單位處理 |
-| `duty_code` PK | `text` | 是 | 職責 | 分開受理、理賠與核決的各自流轉 |
-| `effective_at` PK | `timestamptz` | 是 | 生效時刻 | 精確區分同日轉派 |
-| `recorded_at` PK | `timestamptz` | 是 | 記錄時刻 | 還原當時可見的派案資訊 |
-| `unit_id` FK | `uuid` | 否 | 承辦單位 | 明確記下轉派去向，撤派時留空 |
+|`claim_id` PK FK|`uuid`|是|案件鍵|同案收件、審查與核決可由不同單位處理|
+|`duty_code` PK|`text`|是|職責|分開受理、理賠與核決的各自流轉|
+|`effective_at` PK|`timestamptz`|是|生效時刻|精確區分同日轉派|
+|`recorded_at` PK|`timestamptz`|是|記錄時刻|還原當時可見的派案資訊|
+|`unit_id` FK|`uuid`|否|承辦單位|明確記下轉派去向，撤派時留空|
 
 - `(claim_id)` → `policy_claims(claim_id)`
 - `(unit_id)` → `organization_units(unit_id)`
@@ -5823,13 +5638,13 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `review_unit_id` PK FK | `uuid` | 是 | 審理單元鍵 | 隔離各自的生命週期 |
-| `event_no` PK | `integer` | 是 | 事件序號 | 按提交順序還原狀態 |
-| `state_code` | `text` | 是 | 轉入狀態 | 記錄當次處理結果 |
-| `occurred_at` | `timestamptz` | 是 | 發生時間 | 核對處理時限 |
-| `actor_ref` | `text` | 是 | 執行者 | 追溯轉換責任 |
-| `reason` | `text` | 否 | 原因 | 撤回、拒絕、重啟或失敗時說明依據 |
-| `reopen_kind` | `text` | 否 | 重開目的 | 重開必填，ADMIN 行政處理或 REASSESS 本金重審 |
+|`review_unit_id` PK FK|`uuid`|是|審理單元鍵|隔離各自的生命週期|
+|`event_no` PK|`integer`|是|事件序號|按提交順序還原狀態|
+|`state_code`|`text`|是|轉入狀態|記錄當次處理結果|
+|`occurred_at`|`timestamptz`|是|發生時間|核對處理時限|
+|`actor_ref`|`text`|是|執行者|追溯轉換責任|
+|`reason`|`text`|否|原因|撤回、拒絕、重啟或失敗時說明依據|
+|`reopen_kind`|`text`|否|重開目的|重開必填，ADMIN 行政處理或 REASSESS 本金重審|
 
 - `(review_unit_id)` → `claim_review_units(review_unit_id)`
 
@@ -5843,10 +5658,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `review_unit_id` PK FK | `uuid` | 是 | 審理單元鍵 | 區分同保障的團員與事故 |
-| `program_ref` PK FK | `text` | 是 | 制度鍵 | 同一審理單元可同時有個人及家庭上限 |
-| `scope_ref` FK | `text` | 是 | 實際範圍 | 每制度只選一組適用帳戶 |
-| `evidence_id` FK | `uuid` | 是 | 資格原件 | 證明團體、家庭等集合成員 |
+|`review_unit_id` PK FK|`uuid`|是|審理單元鍵|區分同保障的團員與事故|
+|`program_ref` PK FK|`text`|是|制度鍵|同一審理單元可同時有個人及家庭上限|
+|`scope_ref` FK|`text`|是|實際範圍|每制度只選一組適用帳戶|
+|`evidence_id` FK|`uuid`|是|資格原件|證明團體、家庭等集合成員|
 
 - `(review_unit_id)` → `claim_review_units(review_unit_id)`
 - `(program_ref)` → `limit_programs(program_ref)`
@@ -5867,12 +5682,12 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `claim_id` PK FK | `uuid` | 是 | 案件鍵 | 同一請求可送多份保單 |
-| `item_id` PK FK | `uuid` | 是 | 理賠請求項目 | 未承保仍可保留處理結果 |
-| `assessed_at` PK | `timestamptz` | 是 | 評估時間 | 追加更正並取最新結果 |
-| `result_code` | `text` | 是 | 比對結論 | 待查、命中、未保、期間外、對象不符或重複 |
-| `reviewer_ref` | `text` | 是 | 審理人 | 追溯無審理單元時的判斷 |
-| `reason` | `text` | 否 | 說明 | 保留排除理由 |
+|`claim_id` PK FK|`uuid`|是|案件鍵|同一請求可送多份保單|
+|`item_id` PK FK|`uuid`|是|理賠請求項目|未承保仍可保留處理結果|
+|`assessed_at` PK|`timestamptz`|是|評估時間|追加更正並取最新結果|
+|`result_code`|`text`|是|比對結論|待查、命中、未保、期間外、對象不符或重複|
+|`reviewer_ref`|`text`|是|審理人|追溯無審理單元時的判斷|
+|`reason`|`text`|否|說明|保留排除理由|
 
 - `(claim_id)` → `policy_claims(claim_id)`
 - `(item_id)` → `submission_items(item_id)`
@@ -5887,11 +5702,11 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `review_unit_id` PK FK | `uuid` | 是 | 審理單元鍵 | 限定所適用的契約與保障 |
-| `party_id` FK | `uuid` | 是 | 實際成員 | 從未具名群體定位本次受查者 |
-| `covered_from` | `date` | 否 | 加保生效日 | 按期間判斷時提供，按事件判斷可空 |
-| `covered_until` | `date` | 否 | 退保生效日 | 限制保障終點，尚未退保可空 |
-| `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一個群體審理單元實際查核的成員資格，避免以舊資料覆蓋新值 |
+|`review_unit_id` PK FK|`uuid`|是|審理單元鍵|限定所適用的契約與保障|
+|`party_id` FK|`uuid`|是|實際成員|從未具名群體定位本次受查者|
+|`covered_from`|`date`|否|加保生效日|按期間判斷時提供，按事件判斷可空|
+|`covered_until`|`date`|否|退保生效日|限制保障終點，尚未退保可空|
+|`lock_version`|`bigint`|是|更新鎖版次，初值 1|偵測其他交易已修改一個群體審理單元實際查核的成員資格，避免以舊資料覆蓋新值|
 
 - `(review_unit_id)` → `claim_review_units(review_unit_id)`
 - `(party_id)` → `parties(party_id)`
@@ -5906,8 +5721,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `review_unit_id` PK FK | `uuid` | 是 | 審理單元鍵 | 確認受查成員與適用保障 |
-| `evidence_id` PK FK | `uuid` | 是 | 憑據鍵 | 該成員的投保或資格證明 |
+|`review_unit_id` PK FK|`uuid`|是|審理單元鍵|確認受查成員與適用保障|
+|`evidence_id` PK FK|`uuid`|是|憑據鍵|該成員的投保或資格證明|
 
 - `(review_unit_id)` → `member_eligibility(review_unit_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
@@ -5922,12 +5737,18 @@ erDiagram
 
 理賠應備文件，審理單元的一項文件要求
 
+僅新增。PK `(requirement_id)`UK `(review_unit_id, requirement_ref)`
+
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `requirement_id` | uuid | 是 | 追溯同一項要求 |
-| `review_unit_id` | uuid | 是 | 審理單元鍵 |
-| `requirement_ref` | text | 是 | 在審理單元內識別需求與補件輪次 |
-| `requested_at` | timestamptz | 是 | 確定本次補件何時提出 |
+|`requirement_id`|`uuid`|是|追溯同一項要求|
+|`review_unit_id`|`uuid`|是|審理單元鍵|
+|`requirement_ref`|`text`|是|在審理單元內識別需求與補件輪次|
+|`requested_at`|`timestamptz`|是|確定本次補件何時提出|
+|`beneficiary_id`|`uuid`|否|權利人鍵，留空代表全項共用|
+
+- `(beneficiary_id)` → [`parties` 主體](#tbl-parties)
+- `(review_unit_id)` → [`claim_review_units` 理賠審理單元](#tbl-claim_review_units)
 
 <a id="tbl-requirement_assessments"></a>
 
@@ -5937,11 +5758,11 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `finding_id` | uuid | 是 | 串接該次文件判斷的依據 |
-| `requirement_id` | uuid | 是 | 追溯同一項要求 |
-| `assessed_at` | timestamptz | 是 | 按時間取得當時有效認定 |
-| `result_code` | text | 是 | 欠缺、滿足、替代或免附 |
-| `reviewer_ref` | text | 是 | 誰處理這次審查 |
+|`finding_id`|uuid|是|串接該次文件判斷的依據|
+|`requirement_id`|uuid|是|追溯同一項要求|
+|`assessed_at`|timestamptz|是|按時間取得當時有效認定|
+|`result_code`|text|是|欠缺、滿足、替代或免附|
+|`reviewer_ref`|text|是|誰處理這次審查|
 
 <a id="tbl-requirement_evidence"></a>
 
@@ -5951,8 +5772,8 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `finding_id` | uuid | 是 | 串接該次文件判斷的依據 |
-| `evidence_id` | uuid | 是 | 連回不可變原件或判斷紀錄 |
+|`finding_id`|uuid|是|串接該次文件判斷的依據|
+|`evidence_id`|uuid|是|連回不可變原件或判斷紀錄|
 
 <a id="tbl-completeness_assessments"></a>
 
@@ -5960,13 +5781,19 @@ erDiagram
 
 理賠文件齊備認定，一個審理單元的一次判斷
 
+僅新增。PK `(completeness_id)`UK `(review_unit_id, assessed_at)`
+
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `completeness_id` | uuid | 是 | 固定期限引用的齊備快照 |
-| `review_unit_id` | uuid | 是 | 審理單元鍵 |
-| `assessed_at` | timestamptz | 是 | 按時間取得當時有效認定 |
-| `complete_on` | date, | 否 | 視為齊備之日，空值表示尚未齊備 |
-| `assessor_ref` | text | 是 | 認定人或規則服務 |
+|`completeness_id`|`uuid`|是|固定期限引用的齊備快照|
+|`review_unit_id`|`uuid`|是|審理單元鍵|
+|`assessed_at`|`timestamptz`|是|按時間取得當時有效認定|
+|`complete_on`|`date`|否|視為齊備之日，空值表示尚未齊備|
+|`assessor_ref`|`text`|是|認定人或規則服務|
+|`beneficiary_id`|`uuid`|否|權利人鍵，留空代表全項共用|
+
+- `(beneficiary_id)` → [`parties` 主體](#tbl-parties)
+- `(review_unit_id)` → [`claim_review_units` 理賠審理單元](#tbl-claim_review_units)
 
 <a id="tbl-claim_deadlines"></a>
 
@@ -5976,14 +5803,14 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `deadline_id` | uuid | 是 | 固定計息採用的期限版本 |
-| `completeness_id` | uuid | 是 | 固定期限引用的齊備快照 |
-| `rule_ref` | text | 是 | 不可變的期限與利率規則版本 |
-| `purpose` | text | 是 | 區分審查期限及給付期限 |
-| `due_on` | date | 是 | 到期日，可在核定前預警 |
-| `starts_on` | date | 是 | 計息或審查逾期起日 |
-| `assessed_at` | timestamptz | 是 | 按時間取得當時有效認定 |
-| `assessor_ref` | text | 是 | 認定人或規則服務 |
+|`deadline_id`|uuid|是|固定計息採用的期限版本|
+|`completeness_id`|uuid|是|固定期限引用的齊備快照|
+|`rule_ref`|text|是|不可變的期限與利率規則版本|
+|`purpose`|text|是|區分審查期限及給付期限|
+|`due_on`|date|是|到期日，可在核定前預警|
+|`starts_on`|date|是|計息或審查逾期起日|
+|`assessed_at`|timestamptz|是|按時間取得當時有效認定|
+|`assessor_ref`|text|是|認定人或規則服務|
 
 <a id="tbl-deadline_evidence"></a>
 
@@ -5993,8 +5820,8 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `deadline_id` | uuid | 是 | 適用的期限版本 |
-| `evidence_id` | uuid | 是 | 憑據版本，保留原件來源 |
+|`deadline_id`|uuid|是|適用的期限版本|
+|`evidence_id`|uuid|是|憑據版本，保留原件來源|
 
 <a id="dict-13"></a>
 
@@ -6010,8 +5837,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `category_code` PK | `text` | 是 | 準備金分類 | 區分修復、醫療、查勘及訴訟等 |
-| `cost_type` | `text` | 是 | 成本性質 | 分列賠款與處理費 |
+|`category_code` PK|`text`|是|準備金分類|區分修復、醫療、查勘及訴訟等|
+|`cost_type`|`text`|是|成本性質|分列賠款與處理費|
 
 <a id="tbl-claim_reserve_lines"></a>
 
@@ -6023,9 +5850,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `reserve_line_id` PK | `uuid` | 是 | 準備金明細鍵 | 使多次過帳只引用同一分類 |
-| `review_unit_id` FK UK | `uuid` | 是 | 審理單元鍵 | 區別不同審理單元的獨立餘額 |
-| `category_code` FK UK | `text` | 是 | 成本分類 | 依用途分別估列與沖正 |
+|`reserve_line_id` PK|`uuid`|是|準備金明細鍵|使多次過帳只引用同一分類|
+|`review_unit_id` FK UK|`uuid`|是|審理單元鍵|區別不同審理單元的獨立餘額|
+|`category_code` FK UK|`text`|是|成本分類|依用途分別估列與沖正|
 
 - `(review_unit_id)` → `claim_review_units(review_unit_id)`
 - `(category_code)` → `reserve_categories(category_code)`
@@ -6040,10 +5867,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `posting_ref` PK | `text` | 是 | 過帳鍵 | 防止同筆異動重複入帳 |
-| `reserve_line_id` FK | `uuid` | 是 | 準備金明細鍵 | 將過帳限定在一個審理單元與用途內 |
-| `posted_on` | `date` | 是 | 入帳日 | 還原各結帳日餘額 |
-| `delta_amount` | `numeric(22,4)` | 是 | 增減金額 | 區分提列與釋放 |
+|`posting_ref` PK|`text`|是|過帳鍵|防止同筆異動重複入帳|
+|`reserve_line_id` FK|`uuid`|是|準備金明細鍵|將過帳限定在一個審理單元與用途內|
+|`posted_on`|`date`|是|入帳日|還原各結帳日餘額|
+|`delta_amount`|`numeric(22,4)`|是|增減金額|區分提列與釋放|
 
 - `(reserve_line_id)` → `claim_reserve_lines(reserve_line_id)`
 
@@ -6057,8 +5884,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `original_ref` PK FK | `text` | 是 | 原過帳鍵 | 避免同一筆遭重複沖正 |
-| `reversing_ref` FK UK | `text` | 是 | 對沖過帳鍵 | 定位反向金額所在的實際過帳 |
+|`original_ref` PK FK|`text`|是|原過帳鍵|避免同一筆遭重複沖正|
+|`reversing_ref` FK UK|`text`|是|對沖過帳鍵|定位反向金額所在的實際過帳|
 
 - `(original_ref)` → `reserve_movements(posting_ref)`
 - `(reversing_ref)` → `reserve_movements(posting_ref)`
@@ -6077,9 +5904,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `incident_party_id` PK FK | `uuid` | 是 | 身故當事人 | 定位特定死者及其死亡事件 |
-| `checked_at` PK | `timestamptz` | 是 | 查證時點 | 區分通報、確認及日後撤銷 |
-| `finding_code` | `text` | 是 | 查證結果 | 分辨未確認、死亡證明、宣告死亡與撤銷 |
+|`incident_party_id` PK FK|`uuid`|是|身故當事人|定位特定死者及其死亡事件|
+|`checked_at` PK|`timestamptz`|是|查證時點|區分通報、確認及日後撤銷|
+|`finding_code`|`text`|是|查證結果|分辨未確認、死亡證明、宣告死亡與撤銷|
 
 - `(incident_party_id)` → `incident_parties(incident_party_id)`
 
@@ -6093,9 +5920,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `incident_party_id` PK FK | `uuid` | 是 | 身故當事人 | 避免將同一事故不同人的文件混用 |
-| `checked_at` PK FK | `timestamptz` | 是 | 查證時點 | 隔離初次通報與後續確認所採用的版本 |
-| `evidence_id` PK FK | `uuid` | 是 | 憑據鍵 | 當次查證實際引用的證明或通報 |
+|`incident_party_id` PK FK|`uuid`|是|身故當事人|避免將同一事故不同人的文件混用|
+|`checked_at` PK FK|`timestamptz`|是|查證時點|隔離初次通報與後續確認所採用的版本|
+|`evidence_id` PK FK|`uuid`|是|憑據鍵|當次查證實際引用的證明或通報|
 
 - `(evidence_id)` → `evidence_records(evidence_id)`
 - `(incident_party_id, checked_at)` → `death_findings(incident_party_id, checked_at)`
@@ -6110,11 +5937,11 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `finding_id` PK | `uuid` | 是 | 認定鍵 | 同一事件可多次複查或按多項標準判定 |
-| `incident_party_id` FK | `uuid` | 是 | 事件鍵 | 取得失能或照護對象 |
-| `criterion_ref` | `text` | 是 | 版本化判準 | 區分失能項別、工作能力與照護條件 |
-| `result_code` | `text` | 是 | 認定結果 | 記錄等級或是否符合該判準 |
-| `effective_on` | `date` | 是 | 狀態生效日 | 界定失能固定或照護起算時點 |
+|`finding_id` PK|`uuid`|是|認定鍵|同一事件可多次複查或按多項標準判定|
+|`incident_party_id` FK|`uuid`|是|事件鍵|取得失能或照護對象|
+|`criterion_ref`|`text`|是|版本化判準|區分失能項別、工作能力與照護條件|
+|`result_code`|`text`|是|認定結果|記錄等級或是否符合該判準|
+|`effective_on`|`date`|是|狀態生效日|界定失能固定或照護起算時點|
 
 - `(incident_party_id)` → `incident_parties(incident_party_id)`
 
@@ -6128,8 +5955,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `finding_id` PK FK | `uuid` | 是 | 認定鍵 | 分開保存各次複評的採信依據 |
-| `evidence_id` PK FK | `uuid` | 是 | 憑據鍵 | 判定失能或照護狀態的依據 |
+|`finding_id` PK FK|`uuid`|是|認定鍵|分開保存各次複評的採信依據|
+|`evidence_id` PK FK|`uuid`|是|憑據鍵|判定失能或照護狀態的依據|
 
 - `(finding_id)` → `functional_findings(finding_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
@@ -6144,10 +5971,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `check_id` PK | `uuid` | 是 | 查核鍵 | 同日可有多份查證與更正 |
-| `party_id` FK | `uuid` | 是 | 查核對象 | 區分被保險人與年金受領人 |
-| `as_of_date` | `date` | 是 | 生存基準日 | 核對滿期、生存金或年金到期條件 |
-| `result_code` | `text` | 是 | 查核結論 | 未能證實時禁止視為生存 |
+|`check_id` PK|`uuid`|是|查核鍵|同日可有多份查證與更正|
+|`party_id` FK|`uuid`|是|查核對象|區分被保險人與年金受領人|
+|`as_of_date`|`date`|是|生存基準日|核對滿期、生存金或年金到期條件|
+|`result_code`|`text`|是|查核結論|未能證實時禁止視為生存|
 
 - `(party_id)` → `persons(party_id)`
 
@@ -6161,8 +5988,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `check_id` PK FK | `uuid` | 是 | 查核鍵 | 區別不同期次採用的生存證明 |
-| `evidence_id` PK FK | `uuid` | 是 | 憑據鍵 | 認定生存狀態的憑據 |
+|`check_id` PK FK|`uuid`|是|查核鍵|區別不同期次採用的生存證明|
+|`evidence_id` PK FK|`uuid`|是|憑據鍵|認定生存狀態的憑據|
 
 - `(check_id)` → `survival_checks(check_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
@@ -6181,13 +6008,13 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `encounter_id` PK | `uuid` | 是 | 就醫鍵 | 區分同一事故的多次就醫 |
-| `incident_party_id` FK | `uuid` | 是 | 事故鍵 | 定位該次就醫的原因事件 |
-| `encounter_type` | `text` | 是 | 就醫類別 | 分辨住院、急診、門診或其他情境 |
-| `facility_ref` | `text` | 否 | 院所參照 | 需核實院所資格時連到院所名錄 |
-| `started_on` | `date` | 是 | 就醫起日 | 判斷起算日 |
-| `ended_on` | `date` | 否 | 就醫迄日 | 計算已結束的期間，在院或待證時留空 |
-| `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一次實際就醫，避免以舊資料覆蓋新值 |
+|`encounter_id` PK|`uuid`|是|就醫鍵|區分同一事故的多次就醫|
+|`incident_party_id` FK|`uuid`|是|事故鍵|定位該次就醫的原因事件|
+|`encounter_type`|`text`|是|就醫類別|分辨住院、急診、門診或其他情境|
+|`facility_ref`|`text`|否|院所參照|需核實院所資格時連到院所名錄|
+|`started_on`|`date`|是|就醫起日|判斷起算日|
+|`ended_on`|`date`|否|就醫迄日|計算已結束的期間，在院或待證時留空|
+|`lock_version`|`bigint`|是|更新鎖版次，初值 1|偵測其他交易已修改一次實際就醫，避免以舊資料覆蓋新值|
 
 - `(incident_party_id)` → `incident_parties(incident_party_id)`
 
@@ -6201,11 +6028,11 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `encounter_id` PK FK | `uuid` | 是 | 住院鍵 | 限制在同一入院期間內分段 |
-| `started_at` PK | `timestamptz` | 是 | 入房時間 | 區分同日多次轉房 |
-| `ended_at` | `timestamptz` | 否 | 離房時間 | 界定該類病房適用區間，進行中留空 |
-| `ward_code` | `text` | 是 | 病房類別 | 依契約判斷適用費率 |
-| `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一次住院內有精確時間證據的一段病房使用，避免以舊資料覆蓋新值 |
+|`encounter_id` PK FK|`uuid`|是|住院鍵|限制在同一入院期間內分段|
+|`started_at` PK|`timestamptz`|是|入房時間|區分同日多次轉房|
+|`ended_at`|`timestamptz`|否|離房時間|界定該類病房適用區間，進行中留空|
+|`ward_code`|`text`|是|病房類別|依契約判斷適用費率|
+|`lock_version`|`bigint`|是|更新鎖版次，初值 1|偵測其他交易已修改一次住院內有精確時間證據的一段病房使用，避免以舊資料覆蓋新值|
 
 - `(encounter_id)` → `medical_encounters(encounter_id)`
 
@@ -6219,8 +6046,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `item_id` PK FK | `uuid` | 是 | 理賠請求項目鍵 | 同一事件可分次請領 |
-| `encounter_id` PK FK | `uuid` | 是 | 住院鍵 | 排除同事件內未申請的其他住院 |
+|`item_id` PK FK|`uuid`|是|理賠請求項目鍵|同一事件可分次請領|
+|`encounter_id` PK FK|`uuid`|是|住院鍵|排除同事件內未申請的其他住院|
 
 - `(item_id)` → `submission_items(item_id)`
 - `(encounter_id)` → `medical_encounters(encounter_id)`
@@ -6235,9 +6062,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `incident_party_id` PK FK | `uuid` | 是 | 事故鍵 | 指明診斷屬於哪一事件 |
-| `diagnosis_code` PK | `text` | 是 | 診斷碼 | 對照條款承保疾病 |
-| `confirmed_on` PK | `date` | 是 | 確診日 | 核對等待期及判定首次確診 |
+|`incident_party_id` PK FK|`uuid`|是|事故鍵|指明診斷屬於哪一事件|
+|`diagnosis_code` PK|`text`|是|診斷碼|對照條款承保疾病|
+|`confirmed_on` PK|`date`|是|確診日|核對等待期及判定首次確診|
 
 - `(incident_party_id)` → `incident_parties(incident_party_id)`
 
@@ -6251,10 +6078,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `incident_party_id` PK FK | `uuid` | 是 | 事故關係人鍵 | 同一事件可能有多名傷者 |
-| `diagnosis_code` PK FK | `text` | 是 | 診斷碼 | 限定文件支持的疾病項目 |
-| `confirmed_on` PK FK | `date` | 是 | 確診日 | 區分同一疾病不同日期的診斷 |
-| `evidence_id` PK FK | `uuid` | 是 | 憑據鍵 | 支持該項確診的診斷書或檢驗報告 |
+|`incident_party_id` PK FK|`uuid`|是|事故關係人鍵|同一事件可能有多名傷者|
+|`diagnosis_code` PK FK|`text`|是|診斷碼|限定文件支持的疾病項目|
+|`confirmed_on` PK FK|`date`|是|確診日|區分同一疾病不同日期的診斷|
+|`evidence_id` PK FK|`uuid`|是|憑據鍵|支持該項確診的診斷書或檢驗報告|
 
 - `(evidence_id)` → `evidence_records(evidence_id)`
 - `(incident_party_id, diagnosis_code, confirmed_on)` → `diagnoses(incident_party_id, diagnosis_code, confirmed_on)`
@@ -6267,13 +6094,13 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `fact_version_id` | uuid | 是 | 固定當時採信的診斷版本 |
-| `fact_ref` | text | 是 | 同一診斷歷次更正共用來源鍵 |
-| `incident_party_id` | uuid | 是 | 定位事故關係人 |
-| `diagnosis_code` | text | 是 | 回查當時醫療診斷 |
-| `confirmed_on` | date | 是 | 定位確診日期 |
-| `recorded_at` | timestamptz | 是 | 限制可採用的知悉時點 |
-| `state_code` | text | 是 | 區分有效聲明與撤回 |
+|`fact_version_id`|uuid|是|固定當時採信的診斷版本|
+|`fact_ref`|text|是|同一診斷歷次更正共用來源鍵|
+|`incident_party_id`|uuid|是|定位事故關係人|
+|`diagnosis_code`|text|是|回查當時醫療診斷|
+|`confirmed_on`|date|是|定位確診日期|
+|`recorded_at`|timestamptz|是|限制可採用的知悉時點|
+|`state_code`|text|是|區分有效聲明與撤回|
 
 <a id="tbl-diagnosis_sources"></a>
 
@@ -6283,8 +6110,8 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `fact_version_id` | uuid | 是 | 固定當時採信的診斷版本 |
-| `evidence_id` | uuid | 是 | 連回不可變原件或判斷紀錄 |
+|`fact_version_id`|uuid|是|固定當時採信的診斷版本|
+|`evidence_id`|uuid|是|連回不可變原件或判斷紀錄|
 
 <a id="tbl-procedures"></a>
 
@@ -6296,11 +6123,11 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `procedure_id` PK | `uuid` | 是 | 處置鍵 | 同日同術式可重複實施 |
-| `incident_party_id` FK | `uuid` | 是 | 事故鍵 | 連到受術者及事件 |
-| `procedure_code` | `text` | 是 | 處置碼 | 查對適用手術給付 |
-| `performed_on` | `date` | 是 | 實施日 | 判斷保障期間及同日給付限制 |
-| `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一次實際處置或手術，避免以舊資料覆蓋新值 |
+|`procedure_id` PK|`uuid`|是|處置鍵|同日同術式可重複實施|
+|`incident_party_id` FK|`uuid`|是|事故鍵|連到受術者及事件|
+|`procedure_code`|`text`|是|處置碼|查對適用手術給付|
+|`performed_on`|`date`|是|實施日|判斷保障期間及同日給付限制|
+|`lock_version`|`bigint`|是|更新鎖版次，初值 1|偵測其他交易已修改一次實際處置或手術，避免以舊資料覆蓋新值|
 
 - `(incident_party_id)` → `incident_parties(incident_party_id)`
 
@@ -6314,10 +6141,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `assessment_id` PK | `uuid` | 是 | 評估鍵 | 同日重測仍需區別 |
-| `incident_party_id` FK | `uuid` | 是 | 事故鍵 | 確認被評估人及事件 |
-| `assessed_on` | `date` | 是 | 評估日 | 判斷結果適用時點 |
-| `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一次臨床評估，避免以舊資料覆蓋新值 |
+|`assessment_id` PK|`uuid`|是|評估鍵|同日重測仍需區別|
+|`incident_party_id` FK|`uuid`|是|事故鍵|確認被評估人及事件|
+|`assessed_on`|`date`|是|評估日|判斷結果適用時點|
+|`lock_version`|`bigint`|是|更新鎖版次，初值 1|偵測其他交易已修改一次臨床評估，避免以舊資料覆蓋新值|
 
 - `(incident_party_id)` → `incident_parties(incident_party_id)`
 
@@ -6331,9 +6158,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `instrument_code` PK | `text` | 是 | 量表碼 | 辨別採用哪一套量表 |
-| `version_code` PK | `text` | 是 | 版次 | 避免不同計分規則混用 |
-| `metric_code` PK | `text` | 是 | 指標碼 | 區分各分項與報告總分 |
+|`instrument_code` PK|`text`|是|量表碼|辨別採用哪一套量表|
+|`version_code` PK|`text`|是|版次|避免不同計分規則混用|
+|`metric_code` PK|`text`|是|指標碼|區分各分項與報告總分|
 
 <a id="tbl-assessment_results"></a>
 
@@ -6345,12 +6172,12 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `assessment_id` PK FK | `uuid` | 是 | 評估鍵 | 同次評估可有多項量測 |
-| `instrument_code` PK FK | `text` | 是 | 量表碼 | 同一次評估可使用不同量表 |
-| `version_code` PK FK | `text` | 是 | 版次 | 指向當時適用的計分版本 |
-| `metric_code` PK FK | `text` | 是 | 指標碼 | 辨認這筆數值對應的量測項目 |
-| `measured_value` | `numeric(16,6)` | 是 | 實測數值 | 保留報告所載分數供核定 |
-| `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一次評估的一項量測結果，避免以舊資料覆蓋新值 |
+|`assessment_id` PK FK|`uuid`|是|評估鍵|同次評估可有多項量測|
+|`instrument_code` PK FK|`text`|是|量表碼|同一次評估可使用不同量表|
+|`version_code` PK FK|`text`|是|版次|指向當時適用的計分版本|
+|`metric_code` PK FK|`text`|是|指標碼|辨認這筆數值對應的量測項目|
+|`measured_value`|`numeric(16,6)`|是|實測數值|保留報告所載分數供核定|
+|`lock_version`|`bigint`|是|更新鎖版次，初值 1|偵測其他交易已修改一次評估的一項量測結果，避免以舊資料覆蓋新值|
 
 - `(assessment_id)` → `assessments(assessment_id)`
 - `(instrument_code, version_code, metric_code)` → `assessment_metrics(instrument_code, version_code, metric_code)`
@@ -6369,10 +6196,10 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `revision_id` | `uuid` | 是 | 事故修訂鍵 |
-| `started_at` | `timestamptz` | 是 | 發生時點或已知下界 |
-| `ended_at` | `timestamptz` | 否 | 發生上界，確切單一時點留空 |
-| `zone_name` | `text` | 是 | 來源所在地時區，重建當地日期 |
+|`revision_id`|`uuid`|是|事故修訂鍵|
+|`started_at`|`timestamptz`|是|發生時點或已知下界|
+|`ended_at`|`timestamptz`|否|發生上界，確切單一時點留空|
+|`zone_name`|`text`|是|來源所在地時區，重建當地日期|
 
 - `(revision_id)` → [`incident_revisions` 事故版本](#tbl-incident_revisions)
 
@@ -6386,9 +6213,9 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `session_id` | `uuid` | 是 | 同次診療識別鍵 |
-| `encounter_id` | `uuid` | 是 | 對應實際就醫 |
-| `session_no` | `int4` | 是 | 同次就醫內的場次序號 |
+|`session_id`|`uuid`|是|同次診療識別鍵|
+|`encounter_id`|`uuid`|是|對應實際就醫|
+|`session_no`|`int4`|是|同次就醫內的場次序號|
 
 - `(encounter_id)` → [`medical_encounters` 就醫紀錄](#tbl-medical_encounters)
 
@@ -6402,8 +6229,8 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `procedure_id` | `uuid` | 是 | 處置鍵，定位每次實際處置 |
-| `session_id` | `uuid` | 是 | 由場次回查就醫 |
+|`procedure_id`|`uuid`|是|處置鍵，定位每次實際處置|
+|`session_id`|`uuid`|是|由場次回查就醫|
 
 - `(procedure_id)` → [`procedures` 手術及處置](#tbl-procedures)
 - `(session_id)` → [`procedure_sessions` 診療場次](#tbl-procedure_sessions)
@@ -6418,9 +6245,9 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `procedure_id` | `uuid` | 是 | 處置鍵 |
-| `site_code` | `text` | 是 | 解剖部位代碼 |
-| `side_code` | `text` | 是 | 側別代碼，未知與不適用分列 |
+|`procedure_id`|`uuid`|是|處置鍵|
+|`site_code`|`text`|是|解剖部位代碼|
+|`side_code`|`text`|是|側別代碼，未知與不適用分列|
 
 - `(procedure_id)` → [`procedures` 手術及處置](#tbl-procedures)
 
@@ -6438,10 +6265,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `receipt_ref` PK | `text` | 是 | 憑證鍵 | 跨次申請核對同一張收據 |
-| `incident_party_id` FK | `uuid` | 是 | 事故鍵 | 驗證費用屬於哪次事故 |
-| `currency_code` | `text` | 是 | 收據幣別 | 界定原始費用的貨幣 |
-| `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一張醫療費用憑證，避免以舊資料覆蓋新值 |
+|`receipt_ref` PK|`text`|是|憑證鍵|跨次申請核對同一張收據|
+|`incident_party_id` FK|`uuid`|是|事故鍵|驗證費用屬於哪次事故|
+|`currency_code`|`text`|是|收據幣別|界定原始費用的貨幣|
+|`lock_version`|`bigint`|是|更新鎖版次，初值 1|偵測其他交易已修改一張醫療費用憑證，避免以舊資料覆蓋新值|
 
 - `(incident_party_id)` → `incident_parties(incident_party_id)`
 
@@ -6455,12 +6282,12 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `receipt_ref` PK FK | `text` | 是 | 憑證鍵 | 重建同一張收據的費用 |
-| `line_no` PK | `integer` | 是 | 原件行號 | 同類費用可出現多次 |
-| `reported_care_code` | `text` | 否 | 原件就醫分類 | 保留來源申報，跨類別或未標示可留空 |
-| `expense_code` | `text` | 是 | 費用碼 | 判斷可賠範圍 |
-| `self_paid` | `numeric(22,4)` | 是 | 實付額 | 界定實支實付核算基礎 |
-| `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一張收據的一行費用，避免以舊資料覆蓋新值 |
+|`receipt_ref` PK FK|`text`|是|憑證鍵|重建同一張收據的費用|
+|`line_no` PK|`integer`|是|原件行號|同類費用可出現多次|
+|`reported_care_code`|`text`|否|原件就醫分類|保留來源申報，跨類別或未標示可留空|
+|`expense_code`|`text`|是|費用碼|判斷可賠範圍|
+|`self_paid`|`numeric(22,4)`|是|實付額|界定實支實付核算基礎|
+|`lock_version`|`bigint`|是|更新鎖版次，初值 1|偵測其他交易已修改一張收據的一行費用，避免以舊資料覆蓋新值|
 
 - `(receipt_ref)` → `medical_receipts(receipt_ref)`
 
@@ -6474,9 +6301,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `receipt_ref` PK FK | `text` | 是 | 收據鍵 | 連同原件行號識別費用 |
-| `line_no` PK FK | `integer` | 是 | 原件行號 | 避免把同張其他費用一併採用 |
-| `encounter_id` PK FK | `uuid` | 是 | 就醫鍵 | 容許一行跨次或同次多行 |
+|`receipt_ref` PK FK|`text`|是|收據鍵|連同原件行號識別費用|
+|`line_no` PK FK|`integer`|是|原件行號|避免把同張其他費用一併採用|
+|`encounter_id` PK FK|`uuid`|是|就醫鍵|容許一行跨次或同次多行|
 
 - `(encounter_id)` → `medical_encounters(encounter_id)`
 - `(receipt_ref, line_no)` → `receipt_lines(receipt_ref, line_no)`
@@ -6491,9 +6318,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `item_id` PK FK | `uuid` | 是 | 理賠請求項目鍵 | 同張收據可分別申請住院與門診 |
-| `receipt_ref` PK FK | `text` | 是 | 憑證鍵 | 指明原始收據 |
-| `line_no` PK FK | `integer` | 是 | 原件行號 | 限制本項採用的費用範圍 |
+|`item_id` PK FK|`uuid`|是|理賠請求項目鍵|同張收據可分別申請住院與門診|
+|`receipt_ref` PK FK|`text`|是|憑證鍵|指明原始收據|
+|`line_no` PK FK|`integer`|是|原件行號|限制本項採用的費用範圍|
 
 - `(item_id)` → `submission_items(item_id)`
 - `(receipt_ref, line_no)` → `receipt_lines(receipt_ref, line_no)`
@@ -6508,10 +6335,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `receipt_ref` PK FK | `text` | 是 | 原收據鍵 | 追溯原件 |
-| `line_no` PK FK | `integer` | 是 | 行號 | 分攤總和不得超出原行 |
-| `encounter_id` PK FK | `uuid` | 是 | 就醫鍵 | 指定本次費用歸屬 |
-| `amount` | `numeric(22,4)` | 是 | 原幣金額 | 部分申請時保留分項依據 |
+|`receipt_ref` PK FK|`text`|是|原收據鍵|追溯原件|
+|`line_no` PK FK|`integer`|是|行號|分攤總和不得超出原行|
+|`encounter_id` PK FK|`uuid`|是|就醫鍵|指定本次費用歸屬|
+|`amount`|`numeric(22,4)`|是|原幣金額|部分申請時保留分項依據|
 
 - `(receipt_ref, line_no, encounter_id)` → `receipt_line_encounters(receipt_ref, line_no, encounter_id)`
 
@@ -6529,11 +6356,11 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `loss_id` PK | `uuid` | 是 | 損失鍵 | 同人同物同類損失可分多項查勘 |
-| `incident_party_id` FK | `uuid` | 是 | 受損當事人 | 串聯同次事故的自然人或組織 |
-| `object_id` FK | `uuid` | 否 | 受損財物 | 財損必填，人傷或純經濟損失可無實體標的 |
-| `loss_kind` | `text` | 是 | 損失種類 | 區分財物損害、人傷與其他經濟損失 |
-| `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一名事故關係人主張的一項損失，避免以舊資料覆蓋新值 |
+|`loss_id` PK|`uuid`|是|損失鍵|同人同物同類損失可分多項查勘|
+|`incident_party_id` FK|`uuid`|是|受損當事人|串聯同次事故的自然人或組織|
+|`object_id` FK|`uuid`|否|受損財物|財損必填，人傷或純經濟損失可無實體標的|
+|`loss_kind`|`text`|是|損失種類|區分財物損害、人傷與其他經濟損失|
+|`lock_version`|`bigint`|是|更新鎖版次，初值 1|偵測其他交易已修改一名事故關係人主張的一項損失，避免以舊資料覆蓋新值|
 
 - `(incident_party_id)` → `incident_parties(incident_party_id)`
 - `(object_id)` → `risk_objects(object_id)`
@@ -6548,8 +6375,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `item_id` PK FK | `uuid` | 是 | 項目鍵 | 同份送件可分人傷及財損提出 |
-| `loss_id` PK FK | `uuid` | 是 | 損失鍵 | 同一損失可涉及多種保障 |
+|`item_id` PK FK|`uuid`|是|項目鍵|同份送件可分人傷及財損提出|
+|`loss_id` PK FK|`uuid`|是|損失鍵|同一損失可涉及多種保障|
 
 - `(item_id)` → `submission_items(item_id)`
 - `(loss_id)` → `losses(loss_id)`
@@ -6564,8 +6391,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `review_unit_id` PK FK | `uuid` | 是 | 審理單元鍵 | 一案內不同保障分別審定 |
-| `loss_id` PK FK | `uuid` | 是 | 損失鍵 | 只載入該項審理單元涵蓋的損害 |
+|`review_unit_id` PK FK|`uuid`|是|審理單元鍵|一案內不同保障分別審定|
+|`loss_id` PK FK|`uuid`|是|損失鍵|只載入該項審理單元涵蓋的損害|
 
 - `(review_unit_id)` → `claim_review_units(review_unit_id)`
 - `(loss_id)` → `losses(loss_id)`
@@ -6580,9 +6407,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `decision_id` PK FK | `uuid` | 是 | 理賠決定鍵 | 區別原理賠決定與重估所見憑據 |
-| `loss_id` PK FK | `uuid` | 是 | 損失鍵 | 區分同案不同標的之估價與照片 |
-| `evidence_id` PK FK | `uuid` | 是 | 憑據鍵 | 該次定損採用的查勘報告、照片或發票 |
+|`decision_id` PK FK|`uuid`|是|理賠決定鍵|區別原理賠決定與重估所見憑據|
+|`loss_id` PK FK|`uuid`|是|損失鍵|區分同案不同標的之估價與照片|
+|`evidence_id` PK FK|`uuid`|是|憑據鍵|該次定損採用的查勘報告、照片或發票|
 
 - `(evidence_id)` → `evidence_records(evidence_id)`
 - `(decision_id, loss_id)` → `decision_losses(decision_id, loss_id)`
@@ -6597,10 +6424,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `decision_id` PK FK | `uuid` | 是 | 理賠決定鍵 | 對應該次裁決 |
-| `loss_id` PK FK | `uuid` | 是 | 損失鍵 | 各項損失的責任分攤可能不同 |
-| `party_id` PK FK | `uuid` | 是 | 責任方 | 可為自然人或組織 |
-| `share_ratio` | `numeric(16,6)` | 是 | 認定責任比例 | 記錄分攤依據，無法由賠款倒推 |
+|`decision_id` PK FK|`uuid`|是|理賠決定鍵|對應該次裁決|
+|`loss_id` PK FK|`uuid`|是|損失鍵|各項損失的責任分攤可能不同|
+|`party_id` PK FK|`uuid`|是|責任方|可為自然人或組織|
+|`share_ratio`|`numeric(16,6)`|是|認定責任比例|記錄分攤依據，無法由賠款倒推|
 
 - `(party_id)` → `parties(party_id)`
 - `(decision_id, loss_id)` → `decision_losses(decision_id, loss_id)`
@@ -6617,10 +6444,10 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `assessment_case_id` | uuid | 是 | 跨次認定共用的標的鍵 |
-| `review_unit_id` | uuid | 是 | 限定同一給付及事由 |
-| `criterion_ref` | text | 是 | 固定適用判準版本 |
-| `assessment_ref` | text | 是 | 區別同判準下不同病灶、部位或評估對象 |
+|`assessment_case_id`|uuid|是|跨次認定共用的標的鍵|
+|`review_unit_id`|uuid|是|限定同一給付及事由|
+|`criterion_ref`|text|是|固定適用判準版本|
+|`assessment_ref`|text|是|區別同判準下不同病灶、部位或評估對象|
 
 <a id="tbl-benefit_eligibility_assessments"></a>
 
@@ -6630,12 +6457,12 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `determination_id` | uuid | 是 | 區分同日甚至同時的判斷 |
-| `assessment_case_id` | uuid | 是 | 回查標的及判準 |
-| `effective_on` | date | 是 | 此次結果適用起日，可與初次確診日不同 |
-| `result_code` | text | 是 | 由判準結果字典限定的本次結論 |
-| `assessed_at` | timestamptz | 是 | 記錄何時作成判斷，控制理算可知範圍 |
-| `assessor_ref` | text | 是 | 追溯審查者或規則引擎 |
+|`determination_id`|uuid|是|區分同日甚至同時的判斷|
+|`assessment_case_id`|uuid|是|回查標的及判準|
+|`effective_on`|date|是|此次結果適用起日，可與初次確診日不同|
+|`result_code`|text|是|由判準結果字典限定的本次結論|
+|`assessed_at`|timestamptz|是|記錄何時作成判斷，控制理算可知範圍|
+|`assessor_ref`|text|是|追溯審查者或規則引擎|
 
 <a id="tbl-assessment_relations"></a>
 
@@ -6645,10 +6472,10 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `previous_id` | uuid | 是 | 原認定鍵，保留歷史依據 |
-| `replacement_id` | uuid | 是 | 後次認定鍵，關係類型決定是否推翻原認定 |
-| `relation_type` | text | 是 | 區分演變、更正、維持、撤銷、重評及比較 |
-| `reason` | text | 是 | 說明判斷變更或比較理由 |
+|`previous_id`|uuid|是|原認定鍵，保留歷史依據|
+|`replacement_id`|uuid|是|後次認定鍵，關係類型決定是否推翻原認定|
+|`relation_type`|text|是|區分演變、更正、維持、撤銷、重評及比較|
+|`reason`|text|是|說明判斷變更或比較理由|
 
 <a id="tbl-assessment_evidence"></a>
 
@@ -6658,8 +6485,8 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `determination_id` | uuid | 是 | 引用認定版本 |
-| `evidence_id` | uuid | 是 | 憑據版本，保留原件來源 |
+|`determination_id`|uuid|是|引用認定版本|
+|`evidence_id`|uuid|是|憑據版本，保留原件來源|
 
 <a id="tbl-assessment_diagnoses"></a>
 
@@ -6669,8 +6496,8 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `determination_id` | uuid | 是 | 引用條款認定 |
-| `fact_version_id` | uuid | 是 | 固定當時採信的診斷版本 |
+|`determination_id`|uuid|是|引用條款認定|
+|`fact_version_id`|uuid|是|固定當時採信的診斷版本|
 
 <a id="tbl-assessment_procedures"></a>
 
@@ -6680,8 +6507,8 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `determination_id` | uuid | 是 | 引用認定版本 |
-| `procedure_id` | uuid | 是 | 區分同次事故多次手術 |
+|`determination_id`|uuid|是|引用認定版本|
+|`procedure_id`|uuid|是|區分同次事故多次手術|
 
 <a id="tbl-assessment_observations"></a>
 
@@ -6691,11 +6518,11 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `determination_id` | uuid | 是 | 引用認定版本 |
-| `assessment_id` | uuid | 是 | 原量測紀錄 |
-| `instrument_code` | text | 是 | 量表 |
-| `version_code` | text | 是 | 量表版本 |
-| `metric_code` | text | 是 | 量測項目 |
+|`determination_id`|uuid|是|引用認定版本|
+|`assessment_id`|uuid|是|原量測紀錄|
+|`instrument_code`|text|是|量表|
+|`version_code`|text|是|量表版本|
+|`metric_code`|text|是|量測項目|
 
 <a id="dict-18a"></a>
 
@@ -6711,13 +6538,13 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `event_group_id` | `uuid` | 是 | 本次分組鍵 |
-| `clause_version_id` | `uuid` | 是 | 適用條款版本 |
-| `purpose` | `text` | 是 | 分組目的，區別事故、住院或自負額 |
-| `window_start` | `timestamptz` | 否 | 時間窗起點，僅計時條件需要 |
-| `window_end` | `timestamptz` | 否 | 時間窗終點，與起點成對 |
-| `determined_at` | `timestamptz` | 是 | 作成分組的時點 |
-| `evidence_id` | `uuid` | 是 | 來源憑據鍵，回查約定或查證原件 |
+|`event_group_id`|`uuid`|是|本次分組鍵|
+|`clause_version_id`|`uuid`|是|適用條款版本|
+|`purpose`|`text`|是|分組目的，區別事故、住院或自負額|
+|`window_start`|`timestamptz`|否|時間窗起點，僅計時條件需要|
+|`window_end`|`timestamptz`|否|時間窗終點，與起點成對|
+|`determined_at`|`timestamptz`|是|作成分組的時點|
+|`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
 
 - `(clause_version_id)` → [`clause_versions` 保險條款版本](#tbl-clause_versions)
 - `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
@@ -6732,8 +6559,8 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `event_group_id` | `uuid` | 是 | 給付事件認定群組鍵 |
-| `encounter_id` | `uuid` | 是 | 固定納入的就醫紀錄 |
+|`event_group_id`|`uuid`|是|給付事件認定群組鍵|
+|`encounter_id`|`uuid`|是|固定納入的就醫紀錄|
 
 - `(event_group_id)` → [`benefit_event_groups` 給付事件認定群組](#tbl-benefit_event_groups)
 - `(encounter_id)` → [`medical_encounters` 就醫紀錄](#tbl-medical_encounters)
@@ -6748,8 +6575,8 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `event_group_id` | `uuid` | 是 | 給付事件認定群組鍵 |
-| `revision_id` | `uuid` | 是 | 固定納入的事故紀錄 |
+|`event_group_id`|`uuid`|是|給付事件認定群組鍵|
+|`revision_id`|`uuid`|是|固定納入的事故紀錄|
 
 - `(event_group_id)` → [`benefit_event_groups` 給付事件認定群組](#tbl-benefit_event_groups)
 - `(revision_id)` → [`incident_revisions` 事故版本](#tbl-incident_revisions)
@@ -6764,8 +6591,8 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `event_group_id` | `uuid` | 是 | 給付事件認定群組鍵 |
-| `procedure_id` | `uuid` | 是 | 固定納入的處置紀錄 |
+|`event_group_id`|`uuid`|是|給付事件認定群組鍵|
+|`procedure_id`|`uuid`|是|固定納入的處置紀錄|
 
 - `(event_group_id)` → [`benefit_event_groups` 給付事件認定群組](#tbl-benefit_event_groups)
 - `(procedure_id)` → [`procedures` 手術及處置](#tbl-procedures)
@@ -6780,15 +6607,15 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `interval_id` | `uuid` | 是 | 資格認定區段鍵 |
-| `determination_id` | `uuid` | 是 | 所依條款認定 |
-| `purpose` | `text` | 是 | 等待、免責或持續資格 |
-| `threshold_on` | `date` | 否 | 條款計算的屆滿日 |
-| `result_code` | `text` | 是 | 持續、未滿期或中斷 |
-| `valid_from` | `date` | 是 | 起日，含當日 |
-| `valid_until` | `date` | 否 | 迄日，不含當日 |
-| `recorded_at` | `timestamptz` | 是 | 登錄時間，還原當時已知內容 |
-| `evidence_id` | `uuid` | 是 | 來源憑據鍵，回查約定或查證原件 |
+|`interval_id`|`uuid`|是|資格認定區段鍵|
+|`determination_id`|`uuid`|是|所依條款認定|
+|`purpose`|`text`|是|等待、免責或持續資格|
+|`threshold_on`|`date`|否|條款計算的屆滿日|
+|`result_code`|`text`|是|持續、未滿期或中斷|
+|`valid_from`|`date`|是|起日，含當日|
+|`valid_until`|`date`|否|迄日，不含當日|
+|`recorded_at`|`timestamptz`|是|登錄時間，還原當時已知內容|
+|`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
 
 - `(determination_id)` → [`benefit_eligibility_assessments` 保險給付要件認定](#tbl-benefit_eligibility_assessments)
 - `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
@@ -6807,9 +6634,9 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `scope_id` | `uuid` | 是 | 互斥判斷鍵 |
-| `scope_ref` | `text` | 是 | 由契約、對象、事件及條款目的確定的穩定參照 |
-| `evidence_id` | `uuid` | 是 | 來源憑據鍵，回查約定或查證原件 |
+|`scope_id`|`uuid`|是|互斥判斷鍵|
+|`scope_ref`|`text`|是|由契約、對象、事件及條款目的確定的穩定參照|
+|`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
 
 - `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
 
@@ -6823,9 +6650,9 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `scope_id` | `uuid` | 是 | 互斥範圍鍵 |
-| `review_unit_id` | `uuid` | 是 | 屬於選項的審理單元 |
-| `option_code` | `text` | 是 | 同一選項可共同核給的項次分組 |
+|`scope_id`|`uuid`|是|互斥範圍鍵|
+|`review_unit_id`|`uuid`|是|屬於選項的審理單元|
+|`option_code`|`text`|是|同一選項可共同核給的項次分組|
 
 - `(scope_id)` → [`election_scopes` 互斥給付範圍](#tbl-election_scopes)
 - `(review_unit_id)` → [`claim_review_units` 理賠審理單元](#tbl-claim_review_units)
@@ -6840,13 +6667,13 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `election_id` | `uuid` | 是 | 選擇版本鍵 |
-| `scope_id` | `uuid` | 是 | 互斥範圍鍵 |
-| `actor_id` | `uuid` | 是 | 選擇者或條款裁定機構 |
-| `principal_id` | `uuid` | 否 | 選擇權人，純條款互斥可省略 |
-| `chosen_option` | `text` | 否 | 有效選項，撤回時留空 |
-| `chosen_at` | `timestamptz` | 是 | 選擇或撤回作成時間 |
-| `evidence_id` | `uuid` | 是 | 來源憑據鍵，回查約定或查證原件 |
+|`election_id`|`uuid`|是|選擇版本鍵|
+|`scope_id`|`uuid`|是|互斥範圍鍵|
+|`actor_id`|`uuid`|是|選擇者或條款裁定機構|
+|`principal_id`|`uuid`|否|選擇權人，純條款互斥可省略|
+|`chosen_option`|`text`|否|有效選項，撤回時留空|
+|`chosen_at`|`timestamptz`|是|選擇或撤回作成時間|
+|`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
 
 - `(scope_id)` → [`election_scopes` 互斥給付範圍](#tbl-election_scopes)
 - `(actor_id)` → [`parties` 主體](#tbl-parties)
@@ -6867,16 +6694,16 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `other_id` | `uuid` | 是 | 他保查證版本鍵 |
-| `insurer_id` | `uuid` | 是 | 承保機構主體鍵 |
-| `contract_ref` | `text` | 是 | 來源契約及承保項次參照 |
-| `local_coverage_id` | `uuid` | 否 | 同公司其他契約的內部承保鍵 |
-| `insured_id` | `uuid` | 是 | 受保或權益主體 |
-| `applied_at` | `timestamptz` | 否 | 已查明的要保時間，未知留空 |
-| `insured_amount` | `numeric(22,4)` | 否 | 查明的承保金額 |
-| `currency_code` | `text` | 是 | 原契約幣別 |
-| `recorded_at` | `timestamptz` | 是 | 查證登錄時間 |
-| `evidence_id` | `uuid` | 是 | 來源憑據鍵，回查約定或查證原件 |
+|`other_id`|`uuid`|是|他保查證版本鍵|
+|`insurer_id`|`uuid`|是|承保機構主體鍵|
+|`contract_ref`|`text`|是|來源契約及承保項次參照|
+|`local_coverage_id`|`uuid`|否|同公司其他契約的內部承保鍵|
+|`insured_id`|`uuid`|是|受保或權益主體|
+|`applied_at`|`timestamptz`|否|已查明的要保時間，未知留空|
+|`insured_amount`|`numeric(22,4)`|否|查明的承保金額|
+|`currency_code`|`text`|是|原契約幣別|
+|`recorded_at`|`timestamptz`|是|查證登錄時間|
+|`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
 
 - `(insurer_id)` → [`organizations` 組織](#tbl-organizations)
 - `(local_coverage_id)` → [`policy_coverages` 承保項目](#tbl-policy_coverages)
@@ -6889,18 +6716,19 @@ erDiagram
 
 依原件記錄其他保單及實際給付。順位、收據及分攤金額可逐筆回查。
 
-僅新增。PK `(payment_id)`UK `(other_id, source_ref, recorded_at)`
+僅新增。PK `(payment_id)`UK `(external_event_id, recorded_at)`
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `payment_id` | `uuid` | 是 | 給付通報版本鍵 |
-| `other_id` | `uuid` | 是 | 他保查證鍵 |
-| `source_ref` | `text` | 是 | 同一來源給付的穩定參照 |
-| `paid_amount` | `numeric(22,4)` | 是 | 原幣給付，撤銷版為零 |
-| `recorded_at` | `timestamptz` | 是 | 本版登錄時間 |
-| `proof_kind` | `text` | 是 | 正本、副本或法定例外等類型 |
+|`payment_id`|`uuid`|是|給付通報版本鍵|
+|`other_id`|`uuid`|是|他保查證鍵|
+|`external_event_id`|`uuid`|是|固定付款事件鍵，更正不換鍵|
+|`paid_amount`|`numeric(22,4)`|是|原幣給付，撤銷版為零|
+|`recorded_at`|`timestamptz`|是|本版登錄時間|
+|`proof_kind`|`text`|是|正本、副本或法定例外等類型|
 
 - `(other_id)` → [`other_insurance_coverages` 其他保險承保資料](#tbl-other_insurance_coverages)
+- `(external_event_id)` → [`external_payment_events` 他保付款事件](#tbl-external_payment_events)
 
 <a id="tbl-other_payment_evidence"></a>
 
@@ -6912,8 +6740,8 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `payment_id` | `uuid` | 是 | 他保給付通報鍵 |
-| `evidence_id` | `uuid` | 是 | 來源憑據鍵，回查約定或查證原件 |
+|`payment_id`|`uuid`|是|他保給付通報鍵|
+|`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
 
 - `(payment_id)` → [`other_insurance_payments` 其他保險給付紀錄](#tbl-other_insurance_payments)
 - `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
@@ -6928,13 +6756,32 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `payment_id` | `uuid` | 是 | 他保給付通報鍵 |
-| `receipt_ref` | `text` | 是 | 收據參照 |
-| `line_no` | `int4` | 是 | 收據行次 |
-| `amount` | `numeric(22,4)` | 是 | 分攤至該費用行的原幣金額 |
+|`payment_id`|`uuid`|是|他保給付通報鍵|
+|`receipt_ref`|`text`|是|收據參照|
+|`line_no`|`int4`|是|收據行次|
+|`amount`|`numeric(22,4)`|是|分攤至該費用行的原幣金額|
 
 - `(payment_id)` → [`other_insurance_payments` 其他保險給付紀錄](#tbl-other_insurance_payments)
 - `(receipt_ref, line_no)` → [`receipt_lines` 收據明細](#tbl-receipt_lines)
+
+<a id="dict-18d"></a>
+
+### 18d　他保付款事件
+
+<a id="tbl-external_payment_events"></a>
+
+#### `external_payment_events`　他保付款事件
+
+同一外部付款的通報、更正及撤銷共用一個事件鍵，獨立於他保契約查證版本。
+
+僅新增。PK `(external_event_id)`UK `(issuer_ref, source_ref)`
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+|`external_event_id`|`uuid`|是|跨版本固定付款事件鍵|
+|`issuer_ref`|`text`|是|來源系統識別，區隔不同通報者|
+|`source_ref`|`text`|是|該來源內固定的原始付款識別|
+
 
 <a id="dict-19"></a>
 
@@ -6950,14 +6797,14 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `run_id` PK | `uuid` | 是 | 理算版本鍵 | 重算另建並保留舊結果 |
-| `review_unit_id` FK | `uuid` | 是 | 審理單元鍵 | 核對適用保障及理賠幣別 |
-| `rule_version_id` FK | `uuid` | 是 | 規則版本鍵 | 定位此次使用的規則包 |
-| `basis_on` | `date` | 是 | 規則適用基準日 | 明示選版基準，可能採復效或到期日 |
-| `knowledge_at` | `timestamptz` | 是 | 資料截止時點 | 支援依歷史認知重算 |
-| `calculated_at` | `timestamptz` | 是 | 實算時點 | 區分事後重演與當時執行 |
-| `snapshot_id` FK | `uuid` | 是 | 不可變採用事實包 | 還原當時實際日期、資料內容、選項與外部版本 |
-| `prepared_by` | `text` | 是 | 經辦人 | 驗證與覆核人員分工 |
+|`run_id` PK|`uuid`|是|理算版本鍵|重算另建並保留舊結果|
+|`review_unit_id` FK|`uuid`|是|審理單元鍵|核對適用保障及理賠幣別|
+|`rule_version_id` FK|`uuid`|是|規則版本鍵|定位此次使用的規則包|
+|`basis_on`|`date`|是|規則適用基準日|明示選版基準，可能採復效或到期日|
+|`knowledge_at`|`timestamptz`|是|資料截止時點|支援依歷史認知重算|
+|`calculated_at`|`timestamptz`|是|實算時點|區分事後重演與當時執行|
+|`snapshot_id` FK|`uuid`|是|不可變採用事實包|還原當時實際日期、資料內容、選項與外部版本|
+|`prepared_by`|`text`|是|經辦人|驗證與覆核人員分工|
 
 - `(review_unit_id)` → `claim_review_units(review_unit_id)`
 - `(rule_version_id)` → `calculation_rule_versions(rule_version_id)`
@@ -6973,10 +6820,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `run_id` PK FK | `uuid` | 是 | 理算版本鍵 | 同一審理單元可因更正重算 |
-| `purpose` PK | `text` | 是 | 用途 | 保障、團險及其他非額度判斷 |
-| `basis_on` PK | `date` | 是 | 日期 | 同一用途允許多個歸屬日 |
-| `evidence_id` FK | `uuid` | 是 | 日期依據 | 核對當時可取得的事實 |
+|`run_id` PK FK|`uuid`|是|理算版本鍵|同一審理單元可因更正重算|
+|`purpose` PK|`text`|是|用途|保障、團險及其他非額度判斷|
+|`basis_on` PK|`date`|是|日期|同一用途允許多個歸屬日|
+|`evidence_id` FK|`uuid`|是|日期依據|核對當時可取得的事實|
 
 - `(run_id)` → `claim_calculations(run_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
@@ -6991,8 +6838,8 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `run_id` | `uuid` | 是 | 理算版本鍵，固定本次採用集合 |
-| `coverage_term_id` | `uuid` | 是 | 承保條件鍵，固定當期金額集合 |
+|`run_id`|`uuid`|是|理算版本鍵，固定本次採用集合|
+|`coverage_term_id`|`uuid`|是|承保條件鍵，固定當期金額集合|
 
 - `(run_id)` → [`claim_calculations` 理賠理算](#tbl-claim_calculations)
 - `(coverage_term_id)` → [`coverage_terms` 承保條件歷程](#tbl-coverage_terms)
@@ -7007,8 +6854,8 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `run_id` | `uuid` | 是 | 理算版本鍵，固定本次採用集合 |
-| `coverage_clause_id` | `uuid` | 是 | 條款適用紀錄鍵，保留所採用版本與期間 |
+|`run_id`|`uuid`|是|理算版本鍵，固定本次採用集合|
+|`coverage_clause_id`|`uuid`|是|條款適用紀錄鍵，保留所採用版本與期間|
 
 - `(run_id)` → [`claim_calculations` 理賠理算](#tbl-claim_calculations)
 - `(coverage_clause_id)` → [`coverage_clauses` 承保項目適用條款](#tbl-coverage_clauses)
@@ -7023,10 +6870,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `run_id` PK FK | `uuid` | 是 | 理算版本鍵 | 凍結採用時點 |
-| `modifier_id` PK FK | `uuid` | 是 | 條款鍵 | 逐條核對適用關係 |
-| `result_code` | `text` | 是 | 結論 | 區別採用及排除 |
-| `reason` | `text` | 否 | 取捨原因 | 記錄停效或優先條款 |
+|`run_id` PK FK|`uuid`|是|理算版本鍵|凍結採用時點|
+|`modifier_id` PK FK|`uuid`|是|條款鍵|逐條核對適用關係|
+|`result_code`|`text`|是|結論|區別採用及排除|
+|`reason`|`text`|否|取捨原因|記錄停效或優先條款|
 
 - `(run_id)` → `claim_calculations(run_id)`
 - `(modifier_id)` → `policy_coverages(coverage_id)`
@@ -7041,9 +6888,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `run_id` PK FK | `uuid` | 是 | 理算版本鍵 | 由理算取得審理單元、基準日與資料截止時間 |
-| `assignment_id` FK | `uuid` | 是 | 任職版本鍵 | 明確指定兼任時採用的單位 |
-| `enrollment_id` FK | `uuid` | 是 | 加保版本鍵 | 鎖定本人或眷屬的保障期間 |
+|`run_id` PK FK|`uuid`|是|理算版本鍵|由理算取得審理單元、基準日與資料截止時間|
+|`assignment_id` FK|`uuid`|是|任職版本鍵|明確指定兼任時採用的單位|
+|`enrollment_id` FK|`uuid`|是|加保版本鍵|鎖定本人或眷屬的保障期間|
 
 - `(run_id)` → `claim_calculations(run_id)`
 - `(assignment_id)` → `party_assignments(assignment_id)`
@@ -7059,9 +6906,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `run_id` PK FK | `uuid` | 是 | 理算版本鍵 | 排除他次採用的不同結果 |
-| `identity_entry_id` PK FK | `uuid` | 是 | 申報鍵 | 定位身分查證來源 |
-| `reviewed_at` PK FK | `timestamptz` | 是 | 裁定時間 | 鎖定同號覆核版本 |
+|`run_id` PK FK|`uuid`|是|理算版本鍵|排除他次採用的不同結果|
+|`identity_entry_id` PK FK|`uuid`|是|申報鍵|定位身分查證來源|
+|`reviewed_at` PK FK|`timestamptz`|是|裁定時間|鎖定同號覆核版本|
 
 - `(run_id)` → `claim_calculations(run_id)`
 - `(identity_entry_id, reviewed_at)` → `identity_reviews(identity_entry_id, reviewed_at)`
@@ -7076,8 +6923,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `run_id` PK FK | `uuid` | 是 | 理算版本鍵 | 重算可採不同版本 |
-| `revision_id` PK FK | `uuid` | 是 | 事件認定鍵 | 日後更正不改當時採用的日期 |
+|`run_id` PK FK|`uuid`|是|理算版本鍵|重算可採不同版本|
+|`revision_id` PK FK|`uuid`|是|事件認定鍵|日後更正不改當時採用的日期|
 
 - `(run_id)` → `claim_calculations(run_id)`
 - `(revision_id)` → `incident_revisions(revision_id)`
@@ -7092,8 +6939,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `run_id` PK FK | `uuid` | 是 | 理算版本鍵 | 保留各次計算使用的憑據集合 |
-| `evidence_id` PK FK | `uuid` | 是 | 憑據鍵 | 定位當時原件版本 |
+|`run_id` PK FK|`uuid`|是|理算版本鍵|保留各次計算使用的憑據集合|
+|`evidence_id` PK FK|`uuid`|是|憑據鍵|定位當時原件版本|
 
 - `(run_id)` → `claim_calculations(run_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
@@ -7106,9 +6953,9 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `basis_role` | text | 是 | 區分本次、前次、基準與比較 |
-| `run_id` | uuid | 是 | 定位本次理算 |
-| `determination_id` | uuid | 是 | 固定理算實際採用的認定 |
+|`basis_role`|text|是|區分本次、前次、基準與比較|
+|`run_id`|uuid|是|定位本次理算|
+|`determination_id`|uuid|是|固定理算實際採用的認定|
 
 <a id="dict-19a"></a>
 
@@ -7124,10 +6971,10 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `run_id` | `uuid` | 是 | 理算版本鍵，固定採用依據 |
-| `basis_at` | `timestamptz` | 是 | 條款指定的精確效力判斷時點 |
-| `zone_name` | `text` | 是 | 契約當地時區 |
-| `evidence_id` | `uuid` | 是 | 來源憑據鍵，回查約定或查證原件 |
+|`run_id`|`uuid`|是|理算版本鍵，固定採用依據|
+|`basis_at`|`timestamptz`|是|條款指定的精確效力判斷時點|
+|`zone_name`|`text`|是|契約當地時區|
+|`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
 
 - `(run_id)` → [`claim_calculations` 理賠理算](#tbl-claim_calculations)
 - `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
@@ -7142,9 +6989,9 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `run_id` | `uuid` | 是 | 理算版本鍵，固定採用依據 |
-| `span_id` | `uuid` | 是 | 對應承保期間及契約週年 |
-| `schedule_id` | `uuid` | 否 | 繳費條件影響給付時指定 |
+|`run_id`|`uuid`|是|理算版本鍵，固定採用依據|
+|`span_id`|`uuid`|是|對應承保期間及契約週年|
+|`schedule_id`|`uuid`|否|繳費條件影響給付時指定|
 
 - `(run_id)` → [`claim_calculations` 理賠理算](#tbl-claim_calculations)
 - `(span_id)` → [`coverage_periods` 承保期間](#tbl-coverage_periods)
@@ -7160,8 +7007,8 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `run_id` | `uuid` | 是 | 理算版本鍵，固定採用依據 |
-| `value_id` | `uuid` | 是 | 固定當次採用的契約價值鍵 |
+|`run_id`|`uuid`|是|理算版本鍵，固定採用依據|
+|`value_id`|`uuid`|是|固定當次採用的契約價值鍵|
 
 - `(run_id)` → [`claim_calculations` 理賠理算](#tbl-claim_calculations)
 - `(value_id)` → [`contract_value_records` 契約價值紀錄](#tbl-contract_value_records)
@@ -7176,8 +7023,8 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `run_id` | `uuid` | 是 | 理算版本鍵，固定採用依據 |
-| `event_group_id` | `uuid` | 是 | 固定當次採用的事件分組鍵 |
+|`run_id`|`uuid`|是|理算版本鍵，固定採用依據|
+|`event_group_id`|`uuid`|是|固定當次採用的事件分組鍵|
 
 - `(run_id)` → [`claim_calculations` 理賠理算](#tbl-claim_calculations)
 - `(event_group_id)` → [`benefit_event_groups` 給付事件認定群組](#tbl-benefit_event_groups)
@@ -7192,8 +7039,8 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `run_id` | `uuid` | 是 | 理算版本鍵，固定採用依據 |
-| `interval_id` | `uuid` | 是 | 固定當次採用的持續資格鍵 |
+|`run_id`|`uuid`|是|理算版本鍵，固定採用依據|
+|`interval_id`|`uuid`|是|固定當次採用的持續資格鍵|
 
 - `(run_id)` → [`claim_calculations` 理賠理算](#tbl-claim_calculations)
 - `(interval_id)` → [`qualification_intervals` 持續資格認定期間](#tbl-qualification_intervals)
@@ -7208,8 +7055,8 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `run_id` | `uuid` | 是 | 理算版本鍵，固定採用依據 |
-| `election_id` | `uuid` | 是 | 固定當次採用的給付選擇鍵 |
+|`run_id`|`uuid`|是|理算版本鍵，固定採用依據|
+|`election_id`|`uuid`|是|固定當次採用的給付選擇鍵|
 
 - `(run_id)` → [`claim_calculations` 理賠理算](#tbl-claim_calculations)
 - `(election_id)` → [`benefit_elections` 給付選擇歷程](#tbl-benefit_elections)
@@ -7228,11 +7075,11 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `run_id` PK FK | `uuid` | 是 | 理算版本鍵 | 與歷次重算隔離 |
-| `input_code` PK | `text` | 是 | 輸入項目 | 由規則定義日數、費率、限額或資格等語意與單位 |
-| `item_no` PK | `integer` | 是 | 同項次序 | 容納多次住院或多筆費用 |
-| `number_value` | `numeric(28,10)` | 否 | 數值 | 保存當次實際採用的精度 |
-| `code_value` | `text` | 否 | 類別值 | 記錄核定等級或資格類別 |
+|`run_id` PK FK|`uuid`|是|理算版本鍵|與歷次重算隔離|
+|`input_code` PK|`text`|是|輸入項目|由規則定義日數、費率、限額或資格等語意與單位|
+|`item_no` PK|`integer`|是|同項次序|容納多次住院或多筆費用|
+|`number_value`|`numeric(28,10)`|否|數值|保存當次實際採用的精度|
+|`code_value`|`text`|否|類別值|記錄核定等級或資格類別|
 
 - `(run_id)` → `claim_calculations(run_id)`
 
@@ -7246,10 +7093,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `run_id` PK FK | `uuid` | 是 | 理算版本鍵 | 定位輸入集合 |
-| `input_code` PK FK | `text` | 是 | 輸入碼 | 辨別工作能力、日數或其他輸入 |
-| `item_no` PK FK | `integer` | 是 | 次序 | 同一輸入可有多筆 |
-| `evidence_id` PK FK | `uuid` | 是 | 憑據鍵 | 同值可由多份原件佐證 |
+|`run_id` PK FK|`uuid`|是|理算版本鍵|定位輸入集合|
+|`input_code` PK FK|`text`|是|輸入碼|辨別工作能力、日數或其他輸入|
+|`item_no` PK FK|`integer`|是|次序|同一輸入可有多筆|
+|`evidence_id` PK FK|`uuid`|是|憑據鍵|同值可由多份原件佐證|
 
 - `(run_id, input_code, item_no)` → `calculation_inputs(run_id, input_code, item_no)`
 - `(run_id, evidence_id)` → `run_evidence(run_id, evidence_id)`
@@ -7264,10 +7111,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `run_id` PK FK | `uuid` | 是 | 理算版本鍵 | 限定該次計算 |
-| `line_no` PK | `integer` | 是 | 步驟序號 | 保留規則執行順序 |
-| `component_code` | `text` | 是 | 金額項目 | 辨識日額、加成、自負額及限額扣減 |
-| `amount` | `numeric(22,4)` | 是 | 理賠幣增減額 | 重現步驟的取整結果 |
+|`run_id` PK FK|`uuid`|是|理算版本鍵|限定該次計算|
+|`line_no` PK|`integer`|是|步驟序號|保留規則執行順序|
+|`component_code`|`text`|是|金額項目|辨識日額、加成、自負額及限額扣減|
+|`amount`|`numeric(22,4)`|是|理賠幣增減額|重現步驟的取整結果|
 
 - `(run_id)` → `claim_calculations(run_id)`
 
@@ -7279,9 +7126,9 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `run_id` | uuid | 是 | 需核對其他給付的理算 |
-| `source_decision_id` | uuid | 是 | 固定其他項目已封存的核定版本 |
-| `line_no` | integer | 否 | 有扣抵時追到負額理算行，純比較時留空 |
+|`run_id`|uuid|是|需核對其他給付的理算|
+|`source_decision_id`|uuid|是|固定其他項目已封存的核定版本|
+|`line_no`|integer|否|有扣抵時追到負額理算行，純比較時留空|
 
 <a id="tbl-calculation_adjustments"></a>
 
@@ -7293,11 +7140,11 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `run_id` PK FK | `uuid` | 是 | 理算版本鍵 | 限定人工修正適用的計算 |
-| `adjustment_no` PK | `integer` | 是 | 調整序號 | 同次理算可多次調整 |
-| `delta_amount` | `numeric(22,4)` | 是 | 理賠幣差額 | 保留規則原值並另計修正 |
-| `reason` | `text` | 是 | 修正理由 | 辨明偏離規則的原因 |
-| `actor_ref` | `text` | 是 | 經辦人 | 核對人工調整授權 |
+|`run_id` PK FK|`uuid`|是|理算版本鍵|限定人工修正適用的計算|
+|`adjustment_no` PK|`integer`|是|調整序號|同次理算可多次調整|
+|`delta_amount`|`numeric(22,4)`|是|理賠幣差額|保留規則原值並另計修正|
+|`reason`|`text`|是|修正理由|辨明偏離規則的原因|
+|`actor_ref`|`text`|是|經辦人|核對人工調整授權|
 
 - `(run_id)` → `claim_calculations(run_id)`
 
@@ -7311,11 +7158,11 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `run_id` PK FK | `uuid` | 是 | 理算版本鍵 | 區別不同給付與改判 |
-| `receipt_ref` PK FK | `text` | 是 | 收據鍵 | 追溯同一費用跨案使用 |
-| `line_no` PK FK | `integer` | 是 | 行號 | 一筆原始費用僅計一次 |
-| `encounter_id` PK FK | `uuid` | 是 | 就醫鍵 | 識別跨次收據的實際歸屬 |
-| `recognized` | `numeric(22,4)` | 是 | 認列原幣 | 核對分項可採用額 |
+|`run_id` PK FK|`uuid`|是|理算版本鍵|區別不同給付與改判|
+|`receipt_ref` PK FK|`text`|是|收據鍵|追溯同一費用跨案使用|
+|`line_no` PK FK|`integer`|是|行號|一筆原始費用僅計一次|
+|`encounter_id` PK FK|`uuid`|是|就醫鍵|識別跨次收據的實際歸屬|
+|`recognized`|`numeric(22,4)`|是|認列原幣|核對分項可採用額|
 
 - `(run_id)` → `claim_calculations(run_id)`
 - `(receipt_ref, line_no, encounter_id)` → `expense_splits(receipt_ref, line_no, encounter_id)`
@@ -7330,10 +7177,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `run_id` PK FK | `uuid` | 是 | 理算版本鍵 | 定位採認的時點、證據與規則 |
-| `valid_from` PK | `date` | 是 | 資格起日 | 區分同案多段停復付 |
-| `valid_until` | `date` | 否 | 資格迄日不含 | 限定本段效力，未結束留空 |
-| `state_code` | `text` | 是 | 資格結果 | 辨別全額、部分或停付 |
+|`run_id` PK FK|`uuid`|是|理算版本鍵|定位採認的時點、證據與規則|
+|`valid_from` PK|`date`|是|資格起日|區分同案多段停復付|
+|`valid_until`|`date`|否|資格迄日不含|限定本段效力，未結束留空|
+|`state_code`|`text`|是|資格結果|辨別全額、部分或停付|
 
 - `(run_id)` → `claim_calculations(run_id)`
 
@@ -7347,10 +7194,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `run_id` PK FK | `uuid` | 是 | 理算版本鍵 | 凍結核定前的額度依據 |
-| `account_ref` PK FK | `text` | 是 | 帳戶鍵 | 每項上限各自處理 |
-| `target_usage` | `numeric(22,4)` | 是 | 本版絕對占用量 | 前後版逐帳戶比對，跨期自動得出應移轉量 |
-| `basis_ref` | `text` | 是 | 計算依據 | 含零耗用也須有可重演憑據 |
+|`run_id` PK FK|`uuid`|是|理算版本鍵|凍結核定前的額度依據|
+|`account_ref` PK FK|`text`|是|帳戶鍵|每項上限各自處理|
+|`target_usage`|`numeric(22,4)`|是|本版絕對占用量|前後版逐帳戶比對，跨期自動得出應移轉量|
+|`basis_ref`|`text`|是|計算依據|含零耗用也須有可重演憑據|
 
 - `(run_id)` → `claim_calculations(run_id)`
 - `(account_ref)` → `limit_accounts(account_ref)`
@@ -7363,12 +7210,12 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `run_id` | uuid | 是 | 理算版本鍵 |
-| `program_ref` | text | 是 | 適用限額計畫 |
-| `basis_on` | date | 是 | 決定帳戶期間 |
-| `evidence_id` | uuid | 是 | 憑據版本，保留原件來源 |
-| `source_line` | text | 是 | 來源內明細識別 |
-| `usage_qty` | numeric(22,4) | 是 | 該明細按規則認列的用量 |
+|`run_id`|uuid|是|理算版本鍵|
+|`program_ref`|text|是|適用限額計畫|
+|`basis_on`|date|是|決定帳戶期間|
+|`evidence_id`|uuid|是|憑據版本，保留原件來源|
+|`source_line`|text|是|來源內明細識別|
+|`usage_qty`|numeric(22,4)|是|該明細按規則認列的用量|
 
 <a id="dict-20a"></a>
 
@@ -7384,10 +7231,12 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `run_id` | `uuid` | 是 | 理算版本鍵，固定採用依據 |
-| `payment_id` | `uuid` | 是 | 他保給付通報鍵 |
-| `recognized` | `numeric(22,4)` | 是 | 換算案件幣別後實際納入的金額 |
+|`run_id`|`uuid`|是|理算版本鍵，固定採用依據|
+|`payment_id`|`uuid`|是|他保給付通報鍵|
+|`recognized`|`numeric(22,4)`|是|換算案件幣別後實際納入的金額|
+|`exchange_evidence_id`|`uuid`|否|異幣換算憑據，同幣時留空|
 
+- `(exchange_evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
 - `(run_id)` → [`claim_calculations` 理賠理算](#tbl-claim_calculations)
 - `(payment_id)` → [`other_insurance_payments` 其他保險給付紀錄](#tbl-other_insurance_payments)
 
@@ -7401,12 +7250,12 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `run_id` | `uuid` | 是 | 理算版本鍵，固定採用依據 |
-| `other_id` | `uuid` | 是 | 參與分攤的契約版本鍵 |
-| `priority_no` | `int4` | 是 | 要保順位，相同或無法區分時可同順位 |
-| `share_amount` | `numeric(22,4)` | 是 | 案件幣別分攤責任 |
-| `refund_amount` | `numeric(22,4)` | 否 | 應退還的超額保費 |
-| `evidence_id` | `uuid` | 是 | 來源憑據鍵，回查約定或查證原件 |
+|`run_id`|`uuid`|是|理算版本鍵，固定採用依據|
+|`other_id`|`uuid`|是|參與分攤的契約版本鍵|
+|`priority_no`|`int4`|是|要保順位，相同或無法區分時可同順位|
+|`share_amount`|`numeric(22,4)`|是|案件幣別分攤責任|
+|`refund_amount`|`numeric(22,4)`|否|應退還的超額保費|
+|`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
 
 - `(run_id)` → [`claim_calculations` 理賠理算](#tbl-claim_calculations)
 - `(other_id)` → [`other_insurance_coverages` 其他保險承保資料](#tbl-other_insurance_coverages)
@@ -7422,12 +7271,12 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `run_id` | `uuid` | 是 | 理算版本鍵，固定採用依據 |
-| `step_no` | `int4` | 是 | 運算順序 |
-| `operation_code` | `text` | 是 | 規則包定義的運算 |
-| `rounding_code` | `text` | 是 | 進位規則或不進位 |
-| `result_value` | `numeric(22,4)` | 是 | 步驟結果，供下游引用 |
-| `line_no` | `int4` | 否 | 計入總額時對應的理算行 |
+|`run_id`|`uuid`|是|理算版本鍵，固定採用依據|
+|`step_no`|`int4`|是|運算順序|
+|`operation_code`|`text`|是|規則包定義的運算|
+|`rounding_code`|`text`|是|進位規則或不進位|
+|`result_value`|`numeric(22,4)`|是|步驟結果，供下游引用|
+|`line_no`|`int4`|否|計入總額時對應的理算行|
 
 - `(run_id)` → [`claim_calculations` 理賠理算](#tbl-claim_calculations)
 - `(run_id, line_no)` → [`calculation_items` 理算明細](#tbl-calculation_items)
@@ -7442,10 +7291,10 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `run_id` | `uuid` | 是 | 理算版本鍵 |
-| `step_no` | `int4` | 是 | 引用結果的步驟 |
-| `operand_no` | `int4` | 是 | 輸入位置，保留非交換運算順序 |
-| `prior_step` | `int4` | 是 | 上游步驟，禁止循環 |
+|`run_id`|`uuid`|是|理算版本鍵|
+|`step_no`|`int4`|是|引用結果的步驟|
+|`operand_no`|`int4`|是|輸入位置，保留非交換運算順序|
+|`prior_step`|`int4`|是|上游步驟，禁止循環|
 
 - `(run_id, step_no)` → [`calculation_steps` 理算運算步驟](#tbl-calculation_steps)
 - `(run_id, prior_step)` → [`calculation_steps` 理算運算步驟](#tbl-calculation_steps)
@@ -7460,14 +7309,58 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `run_id` | `uuid` | 是 | 理算版本鍵 |
-| `step_no` | `int4` | 是 | 使用輸入的步驟 |
-| `operand_no` | `int4` | 是 | 本次運算的位置 |
-| `input_code` | `text` | 是 | 輸入項目代碼 |
-| `item_no` | `int4` | 是 | 輸入項次，回查憑據 |
+|`run_id`|`uuid`|是|理算版本鍵|
+|`step_no`|`int4`|是|使用輸入的步驟|
+|`operand_no`|`int4`|是|本次運算的位置|
+|`input_code`|`text`|是|輸入項目代碼|
+|`item_no`|`int4`|是|輸入項次，回查憑據|
 
 - `(run_id, step_no)` → [`calculation_steps` 理算運算步驟](#tbl-calculation_steps)
 - `(run_id, input_code, item_no)` → [`calculation_inputs` 理算輸入](#tbl-calculation_inputs)
+
+<a id="dict-20b"></a>
+
+### 20b　分段理算與契約更正
+
+<a id="tbl-calculation_segments"></a>
+
+#### `calculation_segments`　理算期間明細
+
+每段可另選契約年度、承保條件與計算步驟。追溯更正保留原件及各理算採用的處理方式。
+
+僅新增。PK `(run_id, step_no)`
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+|`run_id`|`uuid`|是|理算鍵|
+|`step_no`|`int4`|是|本段對應的計算步驟|
+|`span_id`|`uuid`|是|本段所屬承保期間|
+|`coverage_term_id`|`uuid`|是|分段採用的承保條件版本|
+|`from_on`|`date`|是|起算日，包含|
+|`until_on`|`date`|是|截止日，不包含|
+
+- `(span_id)` → [`coverage_periods` 承保期間](#tbl-coverage_periods)
+- `(coverage_term_id)` → [`coverage_terms` 承保條件歷程](#tbl-coverage_terms)
+- `(run_id, step_no)` → [`calculation_steps` 理算運算步驟](#tbl-calculation_steps)
+
+<a id="tbl-run_corrections"></a>
+
+#### `run_corrections`　理算採用更正
+
+每段可另選契約年度、承保條件與計算步驟。追溯更正保留原件及各理算採用的處理方式。
+
+僅新增。PK `(run_id, coverage_term_id, evidence_id)`
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+|`run_id`|`uuid`|是|理算版本鍵，固定採用依據|
+|`coverage_term_id`|`uuid`|是|更正涉及的承保條件|
+|`impact_code`|`text`|是|本項採用的處理，例如退費或調整保額|
+|`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
+
+- `(run_id)` → [`claim_calculations` 理賠理算](#tbl-claim_calculations)
+- `(coverage_term_id)` → [`coverage_terms` 承保條件歷程](#tbl-coverage_terms)
+- `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
 
 <a id="dict-21"></a>
 
@@ -7481,11 +7374,11 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `claim_id` | uuid | 是 | 所屬案件 |
-| `coverage_id` | uuid | 是 | 承保項目鍵 |
-| `benefit_ref` | text | 是 | 保障內給付項次 |
-| `procedure_id` | uuid | 是 | 待審手術 |
-| `evidence_id` | uuid | 是 | 憑據版本，保留原件來源 |
+|`claim_id`|uuid|是|所屬案件|
+|`coverage_id`|uuid|是|承保項目鍵|
+|`benefit_ref`|text|是|保障內給付項次|
+|`procedure_id`|uuid|是|待審手術|
+|`evidence_id`|uuid|是|憑據版本，保留原件來源|
 
 <a id="tbl-candidate_results"></a>
 
@@ -7495,14 +7388,14 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `claim_id` | uuid | 是 | 候選手術所屬案件 |
-| `coverage_id` | uuid | 是 | 承保項目鍵 |
-| `benefit_ref` | text | 是 | 保障內的項目 |
-| `procedure_id` | uuid | 是 | 定位原手術紀錄 |
-| `review_unit_id` | uuid, | 否 | 審理單元鍵 |
-| `reason` | text | 否 | 說明例外、取代或排除原因 |
-| `reviewed_at` | timestamptz | 是 | 區分重審並還原當時處理結果 |
-| `reviewer_ref` | text | 是 | 誰處理這次審查 |
+|`claim_id`|uuid|是|候選手術所屬案件|
+|`coverage_id`|uuid|是|承保項目鍵|
+|`benefit_ref`|text|是|保障內的項目|
+|`procedure_id`|uuid|是|定位原手術紀錄|
+|`review_unit_id`|uuid,|否|審理單元鍵|
+|`reason`|text|否|說明例外、取代或排除原因|
+|`reviewed_at`|timestamptz|是|區分重審並還原當時處理結果|
+|`reviewer_ref`|text|是|誰處理這次審查|
 
 <a id="tbl-run_reviews"></a>
 
@@ -7514,13 +7407,13 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `run_id` PK FK | `uuid` | 是 | 理算版本鍵 | 不同給付及重算分別授權 |
-| `step_no` PK | `integer` | 是 | 順序 | 退回後可重新送審 |
-| `stage_code` | `text` | 是 | 關卡 | 識別醫務、主管與高額審查 |
-| `actor_ref` | `text` | 是 | 執行人 | 供查核分工 |
-| `reviewed_at` | `timestamptz` | 是 | 審查時間 | 驗證在核定之前 |
-| `authority_ref` | `text` | 是 | 授權政策版本 | 回查額度及角色限制 |
-| `result_code` | `text` | 是 | 結果 | 區分授權及退回 |
+|`run_id` PK FK|`uuid`|是|理算版本鍵|不同給付及重算分別授權|
+|`step_no` PK|`integer`|是|順序|退回後可重新送審|
+|`stage_code`|`text`|是|關卡|識別醫務、主管與高額審查|
+|`actor_ref`|`text`|是|執行人|供查核分工|
+|`reviewed_at`|`timestamptz`|是|審查時間|驗證在核定之前|
+|`authority_ref`|`text`|是|授權政策版本|回查額度及角色限制|
+|`result_code`|`text`|是|結果|區分授權及退回|
 
 - `(run_id)` → `claim_calculations(run_id)`
 
@@ -7532,9 +7425,9 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `run_id` | uuid | 是 | 理算版本鍵 |
-| `outcome` | text | 是 | 保存原始建議結果 |
-| `evidence_id` | uuid | 是 | 連回不可變原件或判斷紀錄 |
+|`run_id`|uuid|是|理算版本鍵|
+|`outcome`|text|是|保存原始建議結果|
+|`evidence_id`|uuid|是|連回不可變原件或判斷紀錄|
 
 <a id="tbl-decision_exceptions"></a>
 
@@ -7544,11 +7437,11 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `run_id` | uuid | 是 | 理算版本鍵 |
-| `approved_code` | text | 是 | 經例外授權的最終決定 |
-| `authority_ref` | text | 是 | 回查核准人與權限 |
-| `reason` | text | 是 | 說明例外、取代或排除原因 |
-| `evidence_id` | uuid | 是 | 連回不可變原件或判斷紀錄 |
+|`run_id`|uuid|是|理算版本鍵|
+|`approved_code`|text|是|經例外授權的最終決定|
+|`authority_ref`|text|是|回查核准人與權限|
+|`reason`|text|是|說明例外、取代或排除原因|
+|`evidence_id`|uuid|是|連回不可變原件或判斷紀錄|
 
 <a id="dict-22"></a>
 
@@ -7564,14 +7457,14 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `decision_id` PK | `uuid` | 是 | 理賠決定鍵 | 讓各項採信依據與給付引用同一版本 |
-| `cash_entitlement` | `numeric(22,4)` | 否 | 裁定現金權利總額 | 改判以本次總額與前版相減，純豁免留空、撤銷現金權利填零 |
-| `prior_decision_id` FK | `uuid` | 否 | 前次核定鍵 | 串接同一審理單元被取代的裁定，首次留空 |
-| `run_id` FK UK | `uuid` | 是 | 理算版本鍵 | 回查該審理單元、輸入及條款版本 |
-| `decided_at` | `timestamptz` | 是 | 核定時間 | 區分改判並定位付款依據 |
-| `decision_code` | `text` | 是 | 裁定結果 | 區別核給、部分核給和拒賠 |
-| `reason` | `text` | 否 | 裁定理由 | 拒賠或部分核給時交代依據 |
-| `reviewer_ref` | `text` | 是 | 核定人 | 追溯核賠責任人 |
+|`decision_id` PK|`uuid`|是|理賠決定鍵|讓各項採信依據與給付引用同一版本|
+|`cash_entitlement`|`numeric(22,4)`|否|裁定現金權利總額|改判以本次總額與前版相減，純豁免留空、撤銷現金權利填零|
+|`prior_decision_id` FK|`uuid`|否|前次核定鍵|串接同一審理單元被取代的裁定，首次留空|
+|`run_id` FK UK|`uuid`|是|理算版本鍵|回查該審理單元、輸入及條款版本|
+|`decided_at`|`timestamptz`|是|核定時間|區分改判並定位付款依據|
+|`decision_code`|`text`|是|裁定結果|區別核給、部分核給和拒賠|
+|`reason`|`text`|否|裁定理由|拒賠或部分核給時交代依據|
+|`reviewer_ref`|`text`|是|核定人|追溯核賠責任人|
 
 - `(run_id)` → `claim_calculations(run_id)`
 - `(prior_decision_id)` → `claim_decisions(decision_id)`
@@ -7586,10 +7479,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `decision_id` PK FK | `uuid` | 是 | 理賠決定鍵 | 留存特定核定版本直接引用的證明 |
-| `evidence_id` PK FK | `uuid` | 是 | 憑據鍵 | 裁定直接援引的其他憑據 |
-| `weight_code` | `text` | 是 | 採信結果 | 同份原件在不同項目可有不同結論 |
-| `reason` | `text` | 否 | 取捨原因 | 部分採信或排除時說明 |
+|`decision_id` PK FK|`uuid`|是|理賠決定鍵|留存特定核定版本直接引用的證明|
+|`evidence_id` PK FK|`uuid`|是|憑據鍵|裁定直接援引的其他憑據|
+|`weight_code`|`text`|是|採信結果|同份原件在不同項目可有不同結論|
+|`reason`|`text`|否|取捨原因|部分採信或排除時說明|
 
 - `(decision_id)` → `claim_decisions(decision_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
@@ -7604,9 +7497,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `decision_id` PK FK | `uuid` | 是 | 理賠決定鍵 | 保留當次身故金裁定依據 |
-| `incident_party_id` FK | `uuid` | 是 | 身故當事人 | 同一事故分開核定各人的身故 |
-| `checked_at` FK | `timestamptz` | 是 | 查證時點 | 鎖定所採用的查證結論 |
+|`decision_id` PK FK|`uuid`|是|理賠決定鍵|保留當次身故金裁定依據|
+|`incident_party_id` FK|`uuid`|是|身故當事人|同一事故分開核定各人的身故|
+|`checked_at` FK|`timestamptz`|是|查證時點|鎖定所採用的查證結論|
 
 - `(decision_id)` → `claim_decisions(decision_id)`
 - `(incident_party_id, checked_at)` → `death_findings(incident_party_id, checked_at)`
@@ -7621,10 +7514,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `decision_id` PK FK | `uuid` | 是 | 理賠決定鍵 | 區分各契約或改判對同一原因的認定 |
-| `incident_id` PK FK | `uuid` | 是 | 事件鍵 | 與成因碼共同指定事故事實 |
-| `cause_code` PK FK | `text` | 是 | 成因碼 | 一案可逐項審查多個原因 |
-| `finding_code` | `text` | 是 | 判斷結果 | 辨識近因、促成、排除或不採信 |
+|`decision_id` PK FK|`uuid`|是|理賠決定鍵|區分各契約或改判對同一原因的認定|
+|`incident_id` PK FK|`uuid`|是|事件鍵|與成因碼共同指定事故事實|
+|`cause_code` PK FK|`text`|是|成因碼|一案可逐項審查多個原因|
+|`finding_code`|`text`|是|判斷結果|辨識近因、促成、排除或不採信|
 
 - `(decision_id)` → `claim_decisions(decision_id)`
 - `(incident_id, cause_code)` → `incident_causes(incident_id, cause_code)`
@@ -7639,9 +7532,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `decision_id` PK FK | `uuid` | 是 | 理賠決定鍵 | 保留當次適用的判斷版本 |
-| `finding_id` PK FK | `uuid` | 是 | 認定鍵 | 區分前次失能與此次加重 |
-| `basis_role` | `text` | 是 | 採用方式 | 標明本次依據或既往扣除基準 |
+|`decision_id` PK FK|`uuid`|是|理賠決定鍵|保留當次適用的判斷版本|
+|`finding_id` PK FK|`uuid`|是|認定鍵|區分前次失能與此次加重|
+|`basis_role`|`text`|是|採用方式|標明本次依據或既往扣除基準|
 
 - `(decision_id)` → `claim_decisions(decision_id)`
 - `(finding_id)` → `functional_findings(finding_id)`
@@ -7656,8 +7549,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `decision_id` PK FK | `uuid` | 是 | 理賠決定鍵 | 保留核准或拒賠時的生存依據 |
-| `check_id` FK | `uuid` | 是 | 查核鍵 | 多次查核只引用本次採信的紀錄 |
+|`decision_id` PK FK|`uuid`|是|理賠決定鍵|保留核准或拒賠時的生存依據|
+|`check_id` FK|`uuid`|是|查核鍵|多次查核只引用本次採信的紀錄|
 
 - `(decision_id)` → `claim_decisions(decision_id)`
 - `(check_id)` → `survival_checks(check_id)`
@@ -7672,10 +7565,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `decision_id` PK FK | `uuid` | 是 | 理賠決定鍵 | 區分不同保障與改判版本 |
-| `loss_id` PK FK | `uuid` | 是 | 損失鍵 | 將核損結果精確指回受損主體與標的 |
-| `assessed_amount` | `numeric(22,4)` | 是 | 核損額 | 保留扣除自負額或責任分攤前的理賠幣損失 |
-| `liability_mode` | `text` | 否 | 歸責方式 | 分別處理比例與連帶責任 |
+|`decision_id` PK FK|`uuid`|是|理賠決定鍵|區分不同保障與改判版本|
+|`loss_id` PK FK|`uuid`|是|損失鍵|將核損結果精確指回受損主體與標的|
+|`assessed_amount`|`numeric(22,4)`|是|核損額|保留扣除自負額或責任分攤前的理賠幣損失|
+|`liability_mode`|`text`|否|歸責方式|分別處理比例與連帶責任|
 
 - `(decision_id)` → `claim_decisions(decision_id)`
 - `(loss_id)` → `losses(loss_id)`
@@ -7690,8 +7583,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `decision_id` PK FK | `uuid` | 是 | 理賠決定鍵 | 每一版只可封存一次 |
-| `sealed_at` | `timestamptz` | 是 | 封存時間 | 核對此後不可追加的界線 |
+|`decision_id` PK FK|`uuid`|是|理賠決定鍵|每一版只可封存一次|
+|`sealed_at`|`timestamptz`|是|封存時間|核對此後不可追加的界線|
 
 - `(decision_id)` → `claim_decisions(decision_id)`
 
@@ -7705,9 +7598,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `decision_id` PK FK | `uuid` | 是 | 理賠決定鍵 | 重核須重新通知 |
-| `recipient_id` PK FK | `uuid` | 是 | 對象 | 同次裁定可有多人 |
-| `evidence_id` PK FK | `uuid` | 是 | 送達或豁免證明 | 核對通知義務 |
+|`decision_id` PK FK|`uuid`|是|理賠決定鍵|重核須重新通知|
+|`recipient_id` PK FK|`uuid`|是|對象|同次裁定可有多人|
+|`evidence_id` PK FK|`uuid`|是|送達或豁免證明|核對通知義務|
 
 - `(decision_id)` → `claim_decisions(decision_id)`
 - `(recipient_id)` → `parties(party_id)`
@@ -7723,9 +7616,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `decision_id` PK FK | `uuid` | 是 | 理賠決定鍵 | 改判另記差額並防重 |
-| `account_ref` PK FK | `text` | 是 | 額度鍵 | 一次核定可同受數個上限約束 |
-| `delta_amount` | `numeric(22,4)` | 是 | 依制度單位的有號異動 | 正值耗用、負值釋放、零值明示本次無變動 |
+|`decision_id` PK FK|`uuid`|是|理賠決定鍵|改判另記差額並防重|
+|`account_ref` PK FK|`text`|是|額度鍵|一次核定可同受數個上限約束|
+|`delta_amount`|`numeric(22,4)`|是|依制度單位的有號異動|正值耗用、負值釋放、零值明示本次無變動|
 
 - `(decision_id)` → `claim_decisions(decision_id)`
 - `(account_ref)` → `limit_accounts(account_ref)`
@@ -7744,10 +7637,10 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `hold_id` | `uuid` | 是 | 保留識別鍵 |
-| `account_ref` | `text` | 是 | 共用限額帳戶 |
-| `entitlement_ref` | `text` | 是 | 尚未立案也可識別的應給付事由 |
-| `evidence_id` | `uuid` | 是 | 來源憑據鍵，回查約定或查證原件 |
+|`hold_id`|`uuid`|是|保留識別鍵|
+|`account_ref`|`text`|是|共用限額帳戶|
+|`entitlement_ref`|`text`|是|尚未立案也可識別的應給付事由|
+|`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
 
 - `(account_ref)` → [`limit_accounts` 限額帳戶](#tbl-limit_accounts)
 - `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
@@ -7762,12 +7655,12 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `hold_id` | `uuid` | 是 | 保留識別鍵 |
-| `recorded_at` | `timestamptz` | 是 | 本次狀態登錄時間 |
-| `state_code` | `text` | 是 | 預占、保留、釋放或轉正式占用 |
-| `held_qty` | `numeric(22,4)` | 是 | 本版仍占用數量，結束時為零 |
-| `decision_id` | `uuid` | 否 | 轉正式占用的核定鍵 |
-| `evidence_id` | `uuid` | 是 | 來源憑據鍵，回查約定或查證原件 |
+|`hold_id`|`uuid`|是|保留識別鍵|
+|`recorded_at`|`timestamptz`|是|本次狀態登錄時間|
+|`state_code`|`text`|是|預占、保留、釋放或轉正式占用|
+|`held_qty`|`numeric(22,4)`|是|本版仍占用數量，結束時為零|
+|`decision_id`|`uuid`|否|轉正式占用的核定鍵|
+|`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
 
 - `(hold_id)` → [`limit_holds` 額度預占與保留](#tbl-limit_holds)
 - `(decision_id)` → [`claim_decisions` 理賠決定](#tbl-claim_decisions)
@@ -7783,15 +7676,15 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `movement_id` | `uuid` | 是 | 保額過帳鍵 |
-| `coverage_term_id` | `uuid` | 是 | 原承保條件鍵 |
-| `amount_type` | `text` | 是 | 對應原約定金額類別 |
-| `movement_kind` | `text` | 是 | 耗用、恢復、調整或沖回 |
-| `delta_amount` | `numeric(22,4)` | 是 | 同原幣別的有號異動額 |
-| `effective_at` | `timestamptz` | 是 | 保額變動生效時點 |
-| `recorded_at` | `timestamptz` | 是 | 異動登錄時間 |
-| `decision_id` | `uuid` | 否 | 理賠造成的異動須連核定 |
-| `evidence_id` | `uuid` | 是 | 來源憑據鍵，回查約定或查證原件 |
+|`movement_id`|`uuid`|是|保額過帳鍵|
+|`coverage_term_id`|`uuid`|是|原承保條件鍵|
+|`amount_type`|`text`|是|對應原約定金額類別|
+|`movement_kind`|`text`|是|耗用、恢復、調整或沖回|
+|`delta_amount`|`numeric(22,4)`|是|同原幣別的有號異動額|
+|`effective_at`|`timestamptz`|是|保額變動生效時點|
+|`recorded_at`|`timestamptz`|是|異動登錄時間|
+|`decision_id`|`uuid`|否|理賠造成的異動須連核定|
+|`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
 
 - `(decision_id)` → [`claim_decisions` 理賠決定](#tbl-claim_decisions)
 - `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
@@ -7807,15 +7700,70 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `coverage_id` | `uuid` | 是 | 效力所屬承保項目 |
-| `effective_on` | `date` | 是 | 被引用的效力生效日 |
-| `recorded_at` | `timestamptz` | 是 | 固定該效力登錄版本 |
-| `decision_id` | `uuid` | 是 | 造成異動的決定 |
-| `evidence_id` | `uuid` | 是 | 來源憑據鍵，回查約定或查證原件 |
+|`coverage_id`|`uuid`|是|效力所屬承保項目|
+|`effective_on`|`date`|是|被引用的效力生效日|
+|`recorded_at`|`timestamptz`|是|固定該效力登錄版本|
+|`decision_id`|`uuid`|是|造成異動的決定|
+|`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
 
 - `(decision_id)` → [`claim_decisions` 理賠決定](#tbl-claim_decisions)
 - `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
 - `(coverage_id, effective_on, recorded_at)` → [`coverage_effectivity` 承保效力異動](#tbl-coverage_effectivity)
+
+<a id="dict-22b"></a>
+
+### 22b　受益權分配決定與封存
+
+<a id="tbl-allocation_decisions"></a>
+
+#### `allocation_decisions`　分配決定
+
+每次分配引用已封存核賠。分配可獨立更正，保留歷次權利人、期別和差額。
+
+僅新增。PK `(decision_id)`
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+|`decision_id`|`uuid`|是|分配決定鍵，與核賠鍵分屬不同關係|
+|`award_id`|`uuid`|是|已核定給付的理賠決定鍵|
+|`prior_decision_id`|`uuid`|否|前次分配鍵，首次留空|
+|`decided_at`|`timestamptz`|是|判定時間，控制先後與證據截點|
+|`reviewer_ref`|`text`|是|分配審核人，供覆核追蹤|
+|`reason_code`|`text`|是|首次分配、失權、權利移轉或改判等原因|
+
+- `(award_id)` → [`claim_decisions` 理賠決定](#tbl-claim_decisions)
+- `(prior_decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
+
+<a id="tbl-allocation_evidence"></a>
+
+#### `allocation_evidence`　分配決定憑據
+
+每次分配引用已封存核賠。分配可獨立更正，保留歷次權利人、期別和差額。
+
+僅新增。PK `(decision_id, evidence_id)`
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+|`decision_id`|`uuid`|是|分配決定鍵|
+|`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
+
+- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
+- `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
+
+<a id="tbl-allocation_seals"></a>
+
+#### `allocation_seals`　分配封存
+
+每次分配引用已封存核賠。分配可獨立更正，保留歷次權利人、期別和差額。
+
+僅新增。PK `(decision_id)`
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+|`decision_id`|`uuid`|是|完成逐人逐期核對的分配鍵|
+|`sealed_at`|`timestamptz`|是|封存時間，禁止事後追加明細|
+
+- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
 
 <a id="dict-23"></a>
 
@@ -7825,20 +7773,20 @@ erDiagram
 
 #### `beneficiary_findings`　給付權利人認定
 
-一次核定對一位候選權利人的認定
+一次分配對一位候選權利人的認定
 
-僅新增，保留原紀錄。PK `(decision_id, beneficiary_id)`
+僅新增。PK `(decision_id, beneficiary_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
-|---|---|---|---|---|
-| `decision_id` PK FK | `uuid` | 是 | 理賠決定鍵 | 改判時保留各版認定 |
-| `beneficiary_id` PK FK | `uuid` | 是 | 候選權利人 | 區別實際有權者與未獲分配者 |
-| `basis_code` | `text` | 是 | 取得權利依據 | 辨別指定、法定繼承或本人受領 |
-| `result_code` | `text` | 是 | 權利結論 | 保留有權、放棄與失格紀錄 |
-| `right_amount` | `numeric(22,4)` | 否 | 本版現金權利本金 | 逐人核對重新分配與追補，非現金或無權留空 |
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+|`decision_id`|`uuid`|是|分配決定鍵，透過分配主檔的 award_id 回查核賠|
+|`beneficiary_id`|`uuid`|是|候選權利人，區別實際有權者與未獲分配者|
+|`basis_code`|`text`|是|取得權利依據，辨別指定、法定繼承或本人受領|
+|`result_code`|`text`|是|權利結論，保留有權、放棄與失格紀錄|
+|`right_amount`|`numeric(22,4)`|否|本版現金權利本金，逐人核對重新分配與追補，非現金或無權留空|
 
-- `(decision_id)` → `claim_decisions(decision_id)`
-- `(beneficiary_id)` → `parties(party_id)`
+- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
+- `(beneficiary_id)` → [`parties` 主體](#tbl-parties)
 
 <a id="tbl-beneficiary_finding_evidence"></a>
 
@@ -7846,16 +7794,16 @@ erDiagram
 
 一筆權利認定引用的一份憑據
 
-僅新增，保留原紀錄。PK `(decision_id, beneficiary_id, evidence_id)`
+僅新增。PK `(decision_id, beneficiary_id, evidence_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
-|---|---|---|---|---|
-| `decision_id` PK FK | `uuid` | 是 | 理賠決定鍵 | 區分改判前後所採證明 |
-| `beneficiary_id` PK FK | `uuid` | 是 | 候選權利人 | 避免在不同繼承人間錯用文件 |
-| `evidence_id` PK FK | `uuid` | 是 | 憑據鍵 | 該權利人的指定、身分或放棄證明 |
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+|`decision_id`|`uuid`|是|分配決定鍵，透過分配主檔的 award_id 回查核賠|
+|`beneficiary_id`|`uuid`|是|候選權利人，避免在不同繼承人間錯用文件|
+|`evidence_id`|`uuid`|是|憑據鍵，該權利人的指定、身分或放棄證明|
 
-- `(evidence_id)` → `evidence_records(evidence_id)`
-- `(decision_id, beneficiary_id)` → `beneficiary_findings(decision_id, beneficiary_id)`
+- `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
+- `(decision_id, beneficiary_id)` → [`beneficiary_findings` 給付權利人認定](#tbl-beneficiary_findings)
 
 <a id="tbl-benefit_obligations"></a>
 
@@ -7865,9 +7813,9 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `obligation_id` | uuid | 是 | 給付義務鍵 |
-| `review_unit_id` | uuid | 是 | 審理單元鍵 |
-| `obligation_ref` | text | 是 | 審理單元內穩定的業務識別，同日可有多筆 |
+|`obligation_id`|uuid|是|給付義務鍵|
+|`review_unit_id`|uuid|是|審理單元鍵|
+|`obligation_ref`|text|是|審理單元內穩定的業務識別，同日可有多筆|
 
 <a id="tbl-period_rights"></a>
 
@@ -7875,28 +7823,35 @@ erDiagram
 
 本版每位受益人每項義務的完整本金
 
+僅新增。PK `(decision_id, beneficiary_id, obligation_id)`
+
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `decision_id` | uuid | 是 | 理賠決定鍵 |
-| `beneficiary_id` | uuid | 是 | 核對各受益人的權利份額 |
-| `obligation_id` | uuid | 是 | 給付義務鍵 |
-| `amount` | numeric(22,4) | 是 | 本筆理賠幣金額，用於逐筆平衡 |
+|`decision_id`|`uuid`|是|分配決定鍵，透過分配主檔的 award_id 回查核賠|
+|`beneficiary_id`|`uuid`|是|核對各受益人的權利份額|
+|`obligation_id`|`uuid`|是|給付義務鍵|
+|`amount`|`numeric(22,4)`|是|本筆理賠幣金額，用於逐筆平衡|
+
+- `(obligation_id)` → [`benefit_obligations` 保險給付義務](#tbl-benefit_obligations)
+- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
+- `(beneficiary_id)` → [`parties` 主體](#tbl-parties)
+- `(decision_id, beneficiary_id)` → [`beneficiary_findings` 給付權利人認定](#tbl-beneficiary_findings)
 
 <a id="tbl-awarded_benefits"></a>
 
 #### `awarded_benefits`　核定給付內容
 
-核定給付內容，一次理賠決定的一種履行方式
+分配給付內容，一次分配決定的一種履行方式
 
-僅新增，保留原紀錄。PK `(benefit_id)`　UK `(decision_id, benefit_kind)`
+僅新增。PK `(benefit_id)`UK `(decision_id, benefit_kind)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
-|---|---|---|---|---|
-| `benefit_id` PK | `uuid` | 是 | 給付鍵 | 連到現金期款或保費豁免 |
-| `decision_id` FK UK | `uuid` | 是 | 理賠決定鍵 | 改判時不覆寫舊義務 |
-| `benefit_kind` UK | `text` | 是 | 履行方式 | 決定是否產生現金支付 |
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+|`benefit_id`|`uuid`|是|給付鍵，連到現金期款或保費豁免|
+|`decision_id`|`uuid`|是|分配決定鍵，透過分配主檔的 award_id 回查核賠|
+|`benefit_kind`|`text`|是|履行方式，決定是否產生現金支付|
 
-- `(decision_id)` → `claim_decisions(decision_id)`
+- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
 
 <a id="tbl-premium_waivers"></a>
 
@@ -7908,10 +7863,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `benefit_id` PK FK | `uuid` | 是 | 給付鍵 | 回查適用保單及豁免條款 |
-| `premium_ref` PK | `text` | 是 | 保費項目 | 分辨主約及不同附約的免繳範圍 |
-| `starts_on` PK | `date` | 是 | 首個免繳日 | 界定豁免起點 |
-| `ends_before` | `date` | 否 | 恢復繳費日 | 限定免繳期間，無預定終點時留空 |
+|`benefit_id` PK FK|`uuid`|是|給付鍵|回查適用保單及豁免條款|
+|`premium_ref` PK|`text`|是|保費項目|分辨主約及不同附約的免繳範圍|
+|`starts_on` PK|`date`|是|首個免繳日|界定豁免起點|
+|`ends_before`|`date`|否|恢復繳費日|限定免繳期間，無預定終點時留空|
 
 - `(benefit_id)` → `awarded_benefits(benefit_id)`
 
@@ -7925,12 +7880,12 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `benefit_id` PK FK | `uuid` | 是 | 義務鍵 | 追溯原理賠決定 |
-| `premium_ref` PK FK | `text` | 是 | 費項 | 同次核定可含不同保費 |
-| `starts_on` PK FK | `date` | 是 | 原起日 | 區分原豁免期間 |
-| `effective_on` PK | `date` | 是 | 異動生效日 | 還原歷次停免或恢復 |
-| `state_code` | `text` | 是 | 履行狀態 | 區分執行、暫停、恢復或撤銷 |
-| `evidence_id` FK | `uuid` | 是 | 依據 | 核對保單端履行回報 |
+|`benefit_id` PK FK|`uuid`|是|義務鍵|追溯原理賠決定|
+|`premium_ref` PK FK|`text`|是|費項|同次核定可含不同保費|
+|`starts_on` PK FK|`date`|是|原起日|區分原豁免期間|
+|`effective_on` PK|`date`|是|異動生效日|還原歷次停免或恢復|
+|`state_code`|`text`|是|履行狀態|區分執行、暫停、恢復或撤銷|
+|`evidence_id` FK|`uuid`|是|依據|核對保單端履行回報|
 
 - `(evidence_id)` → `evidence_records(evidence_id)`
 - `(benefit_id, premium_ref, starts_on)` → `premium_waivers(benefit_id, premium_ref, starts_on)`
@@ -7945,12 +7900,12 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `trade_ref` PK | `text` | 是 | 成交識別 | 避免同筆成交重複列入給付 |
-| `decision_id` FK | `uuid` | 是 | 理賠決定鍵 | 歸屬該次投資型給付核算 |
-| `fund_ref` | `text` | 是 | 標的鍵 | 區別同一保單內多個基金 |
-| `valuation_on` | `date` | 是 | 評價日 | 核對適用價格日期 |
-| `units` | `numeric(16,6)` | 是 | 贖回單位 | 核對實際減少的持有部位 |
-| `proceeds` | `numeric(22,4)` | 是 | 理賠幣實際淨額 | 反映成交、換匯與費用後的入帳結果 |
+|`trade_ref` PK|`text`|是|成交識別|避免同筆成交重複列入給付|
+|`decision_id` FK|`uuid`|是|理賠決定鍵|歸屬該次投資型給付核算|
+|`fund_ref`|`text`|是|標的鍵|區別同一保單內多個基金|
+|`valuation_on`|`date`|是|評價日|核對適用價格日期|
+|`units`|`numeric(16,6)`|是|贖回單位|核對實際減少的持有部位|
+|`proceeds`|`numeric(22,4)`|是|理賠幣實際淨額|反映成交、換匯與費用後的入帳結果|
 
 - `(decision_id)` → `claim_decisions(decision_id)`
 
@@ -7968,11 +7923,11 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `interest_id` | `uuid` | 是 | 擔保權鍵 |
-| `subject_id` | `uuid` | 是 | 擔保標的鍵 |
-| `creditor_id` | `uuid` | 是 | 優先受償的債權人 |
-| `debtor_id` | `uuid` | 是 | 債務人鍵 |
-| `evidence_id` | `uuid` | 是 | 來源憑據鍵，回查約定或查證原件 |
+|`interest_id`|`uuid`|是|擔保權鍵|
+|`subject_id`|`uuid`|是|擔保標的鍵|
+|`creditor_id`|`uuid`|是|優先受償的債權人|
+|`debtor_id`|`uuid`|是|債務人鍵|
+|`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
 
 - `(subject_id)` → [`insured_subjects` 保險標的](#tbl-insured_subjects)
 - `(creditor_id)` → [`parties` 主體](#tbl-parties)
@@ -7983,20 +7938,20 @@ erDiagram
 
 #### `priority_settlements`　優先清償明細
 
-按擔保標的、債權及核定時未償額核對優先清償。
+按擔保標的、債權及分配時未償額核對優先清償。
 
 僅新增。PK `(decision_id, interest_id)`
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `decision_id` | `uuid` | 是 | 理賠決定鍵 |
-| `interest_id` | `uuid` | 是 | 擔保權鍵 |
-| `priority_no` | `int4` | 是 | 清償順位 |
-| `outstanding` | `numeric(22,4)` | 是 | 核定時查證未償額 |
-| `allocated` | `numeric(22,4)` | 是 | 案件幣別優先清償額 |
-| `evidence_id` | `uuid` | 是 | 來源憑據鍵，回查約定或查證原件 |
+|`decision_id`|`uuid`|是|分配決定鍵，透過分配主檔的 award_id 回查核賠|
+|`interest_id`|`uuid`|是|擔保權鍵|
+|`priority_no`|`int4`|是|清償順位|
+|`outstanding`|`numeric(22,4)`|是|核定時查證未償額|
+|`allocated`|`numeric(22,4)`|是|案件幣別優先清償額|
+|`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
 
-- `(decision_id)` → [`claim_decisions` 理賠決定](#tbl-claim_decisions)
+- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
 - `(interest_id)` → [`security_interests` 標的擔保權](#tbl-security_interests)
 - `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
 
@@ -8014,13 +7969,13 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `installment_id` PK | `uuid` | 是 | 應付鍵 | 同一期可分給多位權利人 |
-| `benefit_id` FK UK | `uuid` | 是 | 給付鍵 | 追溯本次現金給付依據 |
-| `installment_no` UK | `integer` | 是 | 期次 | 辨別同日到期的不同期款 |
-| `due_on` | `date` | 是 | 應付日 | 區分應付與實際付款日 |
-| `approved_amount` | `numeric(22,4)` | 是 | 本期核定額 | 核對權利人分配總額及未付義務 |
-| `entitlement_on` | `date` | 是 | 給付歸屬日 | 持續給付依歸屬日而非匯款日判斷資格 |
-| `obligation_id` | `uuid` | 是 | 給付義務鍵 | 區分同日義務及跨版改判 |
+|`installment_id` PK|`uuid`|是|應付鍵|同一期可分給多位權利人|
+|`benefit_id` FK UK|`uuid`|是|給付鍵|追溯本次現金給付依據|
+|`installment_no` UK|`integer`|是|期次|辨別同日到期的不同期款|
+|`due_on`|`date`|是|應付日|區分應付與實際付款日|
+|`approved_amount`|`numeric(22,4)`|是|本期核定額|核對權利人分配總額及未付義務|
+|`entitlement_on`|`date`|是|給付歸屬日|持續給付依歸屬日而非匯款日判斷資格|
+|`obligation_id`|`uuid`|是|給付義務鍵|區分同日義務及跨版改判|
 
 - `(benefit_id)` → `awarded_benefits(benefit_id)`
 
@@ -8034,8 +7989,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `installment_id` PK FK | `uuid` | 是 | 應付鍵 | 界定查證適用期次 |
-| `check_id` PK FK | `uuid` | 是 | 生存查核 | 按期確認生存年金受領資格 |
+|`installment_id` PK FK|`uuid`|是|應付鍵|界定查證適用期次|
+|`check_id` PK FK|`uuid`|是|生存查核|按期確認生存年金受領資格|
 
 - `(installment_id)` → `benefit_installments(installment_id)`
 - `(check_id)` → `survival_checks(check_id)`
@@ -8050,8 +8005,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `installment_id` PK FK | `uuid` | 是 | 應付鍵 | 定位當期查驗結果 |
-| `finding_id` PK FK | `uuid` | 是 | 功能認定 | 支持多項照護或工作能力查驗 |
+|`installment_id` PK FK|`uuid`|是|應付鍵|定位當期查驗結果|
+|`finding_id` PK FK|`uuid`|是|功能認定|支持多項照護或工作能力查驗|
 
 - `(installment_id)` → `benefit_installments(installment_id)`
 - `(finding_id)` → `functional_findings(finding_id)`
@@ -8066,10 +8021,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `installment_id` PK FK | `uuid` | 是 | 期款鍵 | 可單獨暫停一期 |
-| `event_no` PK | `integer` | 是 | 順序 | 保留停復付次序 |
-| `state_code` | `text` | 是 | 管制結果 | 暫停、恢復或取消 |
-| `evidence_id` FK | `uuid` | 是 | 依據 | 查核復工或撤銷事由 |
+|`installment_id` PK FK|`uuid`|是|期款鍵|可單獨暫停一期|
+|`event_no` PK|`integer`|是|順序|保留停復付次序|
+|`state_code`|`text`|是|管制結果|暫停、恢復或取消|
+|`evidence_id` FK|`uuid`|是|依據|查核復工或撤銷事由|
 
 - `(installment_id)` → `benefit_installments(installment_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
@@ -8084,10 +8039,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `allocation_id` PK | `uuid` | 是 | 權利人分配鍵 | 供扣款及分次支付引用 |
-| `installment_id` FK UK | `uuid` | 是 | 應付鍵 | 按期確認權利分配 |
-| `beneficiary_id` FK UK | `uuid` | 是 | 權利人 | 辨別保險金歸屬與代收 |
-| `principal` | `numeric(22,4)` | 是 | 分得本金 | 保存實際分配及尾差 |
+|`allocation_id` PK|`uuid`|是|權利人分配鍵|供扣款及分次支付引用|
+|`installment_id` FK UK|`uuid`|是|應付鍵|按期確認權利分配|
+|`beneficiary_id` FK UK|`uuid`|是|權利人|辨別保險金歸屬與代收|
+|`principal`|`numeric(22,4)`|是|分得本金|保存實際分配及尾差|
 
 - `(installment_id)` → `benefit_installments(installment_id)`
 - `(beneficiary_id)` → `parties(party_id)`
@@ -8102,10 +8057,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `allocation_id` PK FK | `uuid` | 是 | 權利人分配鍵 | 確定款項歸屬的權利人 |
-| `adjustment_ref` PK | `text` | 是 | 結算明細鍵 | 同一分配內定位多筆同類加減款及計算憑據 |
-| `adjustment_code` | `text` | 是 | 加減款類別 | 區分利息、稅費及抵銷等 |
-| `amount` | `numeric(22,4)` | 是 | 有號金額 | 加款為正、扣款為負，據以計算應付 |
+|`allocation_id` PK FK|`uuid`|是|權利人分配鍵|確定款項歸屬的權利人|
+|`adjustment_ref` PK|`text`|是|結算明細鍵|同一分配內定位多筆同類加減款及計算憑據|
+|`adjustment_code`|`text`|是|加減款類別|區分利息、稅費及抵銷等|
+|`amount`|`numeric(22,4)`|是|有號金額|加款為正、扣款為負，據以計算應付|
 
 - `(allocation_id)` → `benefit_allocations(allocation_id)`
 
@@ -8121,12 +8076,12 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `calculation_id` | uuid | 是 | 追蹤獨立試算與核定 |
-| `deadline_id` | uuid | 是 | 固定計息採用的期限版本 |
-| `allocation_id` | uuid | 是 | 權利人分配鍵 |
-| `until_on` | date | 是 | 試算截止日，不含當日 |
-| `calculated_at` | timestamptz | 是 | 固定試算知悉時點 |
-| `evidence_id` | uuid | 是 | 連回不可變原件或判斷紀錄 |
+|`calculation_id`|uuid|是|追蹤獨立試算與核定|
+|`deadline_id`|uuid|是|固定計息採用的期限版本|
+|`allocation_id`|uuid|是|權利人分配鍵|
+|`until_on`|date|是|試算截止日，不含當日|
+|`calculated_at`|timestamptz|是|固定試算知悉時點|
+|`evidence_id`|uuid|是|連回不可變原件或判斷紀錄|
 
 <a id="tbl-interest_suspensions"></a>
 
@@ -8136,11 +8091,11 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `calculation_id` | uuid | 是 | 計息試算版本 |
-| `from_on` | date | 是 | 區間首日含當日 |
-| `until_on` | date | 是 | 區間終點不含當日 |
-| `reason_code` | text | 是 | 停計依據 |
-| `evidence_id` | uuid | 是 | 憑據版本，保留原件來源 |
+|`calculation_id`|uuid|是|計息試算版本|
+|`from_on`|date|是|區間首日含當日|
+|`until_on`|date|是|區間終點不含當日|
+|`reason_code`|text|是|停計依據|
+|`evidence_id`|uuid|是|憑據版本，保留原件來源|
 
 <a id="tbl-interest_segments"></a>
 
@@ -8150,12 +8105,12 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `calculation_id` | uuid | 是 | 計息試算版本 |
-| `from_on` | date | 是 | 區間首日含當日 |
-| `until_on` | date | 是 | 區間終點不含當日 |
-| `principal` | numeric(22,4) | 是 | 該段未付計息本金 |
-| `annual_rate` | numeric(18,12) | 是 | 年利率比例值如0.05 |
-| `amount` | numeric(22,4) | 是 | 規則捨入後的本段利息 |
+|`calculation_id`|uuid|是|計息試算版本|
+|`from_on`|date|是|區間首日含當日|
+|`until_on`|date|是|區間終點不含當日|
+|`principal`|numeric(22,4)|是|該段未付計息本金|
+|`annual_rate`|numeric(18,12)|是|年利率比例值如0.05|
+|`amount`|numeric(22,4)|是|規則捨入後的本段利息|
 
 <a id="tbl-late_interest_decisions"></a>
 
@@ -8165,12 +8120,88 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `calculation_id` | uuid | 是 | 計息試算版本 |
-| `decided_at` | timestamptz | 是 | 核定先後順序 |
-| `reviewer_ref` | text | 是 | 核定人員 |
-| `amount` | numeric(22,4) | 是 | 核定後累計應計利息 |
-| `reason` | text | 否 | 調整或否決時必填 |
-| `authorization_ref` | text | 否 | 有差額才連結入帳授權 |
+|`calculation_id`|uuid|是|計息試算版本|
+|`decided_at`|timestamptz|是|核定先後順序|
+|`reviewer_ref`|text|是|核定人員|
+|`amount`|numeric(22,4)|是|核定後累計應計利息|
+|`reason`|text|否|調整或否決時必填|
+|`authorization_ref`|text|否|有差額才連結入帳授權|
+
+<a id="dict-25a"></a>
+
+### 25a　債權抵銷與付款前結算
+
+<a id="tbl-offset_debts"></a>
+
+#### `offset_debts`　可抵銷債權
+
+同一債權按來源共用額度。結算逐筆固定可付本金與利息，保留付款前的核准依據。
+
+僅新增。PK `(debt_id)`UK `(debt_ref)`
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+|`debt_id`|`uuid`|是|債權鍵，跨理賠項目共用|
+|`debtor_id`|`uuid`|是|債務人鍵，核對抵銷對象|
+|`debt_ref`|`text`|是|來源帳務系統唯一債權明細號，含來源及本金或利息分項|
+|`debt_kind`|`text`|是|借款本金、借款利息或欠繳保費等類別|
+|`currency_code`|`text`|是|債權計價幣別|
+|`amount`|`numeric(22,4)`|是|可抵銷原額上限|
+|`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
+
+- `(debtor_id)` → [`parties` 主體](#tbl-parties)
+- `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
+
+<a id="tbl-offset_applications"></a>
+
+#### `offset_applications`　債權抵銷明細
+
+同一債權按來源共用額度。結算逐筆固定可付本金與利息，保留付款前的核准依據。
+
+僅新增。PK `(allocation_id, adjustment_ref)`
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+|`allocation_id`|`uuid`|是|被扣抵的分配鍵|
+|`adjustment_ref`|`text`|是|已核准抵銷調整行，金額取自該行|
+|`debt_id`|`uuid`|是|實際清償的債權鍵|
+|`effective_on`|`date`|是|抵銷生效日，切分計息本金|
+
+- `(debt_id)` → [`offset_debts` 可抵銷債權](#tbl-offset_debts)
+- `(allocation_id, adjustment_ref)` → [`settlement_adjustments` 給付結算調整](#tbl-settlement_adjustments)
+
+<a id="tbl-settlements"></a>
+
+#### `settlements`　結算核准
+
+同一債權按來源共用額度。結算逐筆固定可付本金與利息，保留付款前的核准依據。
+
+僅新增。PK `(settlement_id)`
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+|`settlement_id`|`uuid`|是|一次核准批次鍵|
+|`approved_at`|`timestamptz`|是|結算核准時點|
+|`approver_ref`|`text`|是|核准人識別，追溯責任|
+
+
+<a id="tbl-settlement_items"></a>
+
+#### `settlement_items`　結算明細
+
+同一債權按來源共用額度。結算逐筆固定可付本金與利息，保留付款前的核准依據。
+
+僅新增。PK `(settlement_id, allocation_id)`
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+|`settlement_id`|`uuid`|是|結算批次鍵|
+|`allocation_id`|`uuid`|是|可支付的分配行|
+|`principal_open`|`numeric(22,4)`|是|核准時未付本金快照，含已核准扣項|
+|`interest_open`|`numeric(22,4)`|是|核准時未付利息快照，獨立於本金|
+
+- `(settlement_id)` → [`settlements` 結算核准](#tbl-settlements)
+- `(allocation_id)` → [`benefit_allocations` 給付權利人分配明細](#tbl-benefit_allocations)
 
 <a id="dict-26"></a>
 
@@ -8186,14 +8217,14 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `authorization_ref` PK | `text` | 是 | 授權交易鍵 | 避免重用同一次授權 |
-| `allocation_id` FK | `uuid` | 是 | 權利人分配鍵 | 不能挪用到其他人 |
-| `adjustment_code` | `text` | 是 | 項目 | 區分利息、稅費與抵銷 |
-| `amount` | `numeric(22,4)` | 是 | 核准有號額 | 限制方向與實際入帳額 |
-| `approver_ref` | `text` | 是 | 授權人 | 由外部授權政策核實 |
-| `evidence_id` FK | `uuid` | 是 | 計算證明 | 回查法源、利率及排除期間 |
-| `accrual_from` | `date` | 否 | 起息日 | 利息適用區間首日 |
-| `accrual_until` | `date` | 否 | 止息首日 | 不含當日 |
+|`authorization_ref` PK|`text`|是|授權交易鍵|避免重用同一次授權|
+|`allocation_id` FK|`uuid`|是|權利人分配鍵|不能挪用到其他人|
+|`adjustment_code`|`text`|是|項目|區分利息、稅費與抵銷|
+|`amount`|`numeric(22,4)`|是|核准有號額|限制方向與實際入帳額|
+|`approver_ref`|`text`|是|授權人|由外部授權政策核實|
+|`evidence_id` FK|`uuid`|是|計算證明|回查法源、利率及排除期間|
+|`accrual_from`|`date`|否|起息日|利息適用區間首日|
+|`accrual_until`|`date`|否|止息首日|不含當日|
 
 - `(allocation_id)` → `benefit_allocations(allocation_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
@@ -8208,10 +8239,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `instruction_id` PK FK | `uuid` | 是 | 指令鍵 | 僅跨幣須提供 |
-| `rate` | `numeric(16,6)` | 是 | 匯率 | 一單位理賠幣換得的實付幣 |
-| `rounding_scale` | `integer` | 是 | 小數位 | 重算換匯尾差 |
-| `evidence_id` FK | `uuid` | 是 | 匯兌證明 | 查核報價與成交 |
+|`instruction_id` PK FK|`uuid`|是|指令鍵|僅跨幣須提供|
+|`rate`|`numeric(16,6)`|是|匯率|一單位理賠幣換得的實付幣|
+|`rounding_scale`|`integer`|是|小數位|重算換匯尾差|
+|`evidence_id` FK|`uuid`|是|匯兌證明|查核報價與成交|
 
 - `(instruction_id)` → `payment_instructions(instruction_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
@@ -8226,11 +8257,11 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `instruction_id` PK | `uuid` | 是 | 指令鍵 | 在尚無銀行交易時即可追蹤 |
-| `idempotency_key` UK | `text` | 是 | 冪等鍵 | 重送同一業務指令不重複出款 |
-| `payee_id` FK | `uuid` | 是 | 指定收款人 | 與實際入帳對象核對 |
-| `currency_code` | `text` | 是 | 指令幣別 | 核對跨幣支付 |
-| `requested_amount` | `numeric(22,4)` | 是 | 指令金額 | 比較銀行回報與送出金額 |
+|`instruction_id` PK|`uuid`|是|指令鍵|在尚無銀行交易時即可追蹤|
+|`idempotency_key` UK|`text`|是|冪等鍵|重送同一業務指令不重複出款|
+|`payee_id` FK|`uuid`|是|指定收款人|與實際入帳對象核對|
+|`currency_code`|`text`|是|指令幣別|核對跨幣支付|
+|`requested_amount`|`numeric(22,4)`|是|指令金額|比較銀行回報與送出金額|
 
 - `(payee_id)` → `parties(party_id)`
 
@@ -8240,17 +8271,19 @@ erDiagram
 
 一筆指令預定沖銷的一筆分配
 
-僅新增，保留原紀錄。PK `(instruction_id, allocation_id)`
+僅新增。PK `(instruction_id, allocation_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
-|---|---|---|---|---|
-| `instruction_id` PK FK | `uuid` | 是 | 指令鍵 | 付款前辨認已送出的請求 |
-| `allocation_id` PK FK | `uuid` | 是 | 權利人分配鍵 | 避免其他交易重複指派同一資金 |
-| `reserved_amount` | `numeric(22,4)` | 是 | 理賠幣占用額 | 計算尚可安排的支付 |
-| `interest_amount` | `numeric(22,4)` | 是 | 預占中的利息部分 | 決定實付本金，純本金填零 |
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+|`instruction_id`|`uuid`|是|指令鍵，付款前辨認已送出的請求|
+|`allocation_id`|`uuid`|是|權利人分配鍵，避免其他交易重複指派同一資金|
+|`reserved_amount`|`numeric(22,4)`|是|理賠幣占用額，計算尚可安排的支付|
+|`interest_amount`|`numeric(22,4)`|是|預占中的利息部分，決定實付本金，純本金填零|
+|`settlement_id`|`uuid`|是|付款採用的結算批次，須與分配行成對|
 
-- `(instruction_id)` → `payment_instructions(instruction_id)`
-- `(allocation_id)` → `benefit_allocations(allocation_id)`
+- `(settlement_id, allocation_id)` → [`settlement_items` 結算明細](#tbl-settlement_items)
+- `(instruction_id)` → [`payment_instructions` 付款指示](#tbl-payment_instructions)
+- `(allocation_id)` → [`benefit_allocations` 給付權利人分配明細](#tbl-benefit_allocations)
 
 <a id="tbl-payment_events"></a>
 
@@ -8262,12 +8295,12 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `instruction_id` PK FK | `uuid` | 是 | 管理對象 | 隔離各自的生命週期 |
-| `event_no` PK | `integer` | 是 | 事件序號 | 按提交順序還原狀態 |
-| `state_code` | `text` | 是 | 轉入狀態 | 記錄當次處理結果 |
-| `occurred_at` | `timestamptz` | 是 | 發生時間 | 核對處理時限 |
-| `actor_ref` | `text` | 是 | 執行者 | 追溯轉換責任 |
-| `reason` | `text` | 否 | 原因 | 撤回、拒絕、重啟或失敗時說明依據 |
+|`instruction_id` PK FK|`uuid`|是|管理對象|隔離各自的生命週期|
+|`event_no` PK|`integer`|是|事件序號|按提交順序還原狀態|
+|`state_code`|`text`|是|轉入狀態|記錄當次處理結果|
+|`occurred_at`|`timestamptz`|是|發生時間|核對處理時限|
+|`actor_ref`|`text`|是|執行者|追溯轉換責任|
+|`reason`|`text`|否|原因|撤回、拒絕、重啟或失敗時說明依據|
 
 - `(instruction_id)` → `payment_instructions(instruction_id)`
 
@@ -8281,12 +8314,12 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `payment_ref` PK | `text` | 是 | 支付交易鍵 | 回查支付指令並防止重複記帳 |
-| `instruction_id` FK UK | `uuid` | 是 | 支付指令 | 一筆指令至多一次成功入帳 |
-| `payee_id` FK | `uuid` | 是 | 實收人 | 識別代理或法定代收人 |
-| `paid_on` | `date` | 是 | 實付日 | 核對銀行交易時點 |
-| `currency_code` | `text` | 是 | 實付幣別 | 辨識跨幣別支付 |
-| `paid_amount` | `numeric(22,4)` | 是 | 實付總額 | 保存支付端獨立回報的入帳結果供對帳 |
+|`payment_ref` PK|`text`|是|支付交易鍵|回查支付指令並防止重複記帳|
+|`instruction_id` FK UK|`uuid`|是|支付指令|一筆指令至多一次成功入帳|
+|`payee_id` FK|`uuid`|是|實收人|識別代理或法定代收人|
+|`paid_on`|`date`|是|實付日|核對銀行交易時點|
+|`currency_code`|`text`|是|實付幣別|辨識跨幣別支付|
+|`paid_amount`|`numeric(22,4)`|是|實付總額|保存支付端獨立回報的入帳結果供對帳|
 
 - `(instruction_id)` → `payment_instructions(instruction_id)`
 - `(payee_id)` → `parties(party_id)`
@@ -8301,9 +8334,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `payment_ref` PK FK | `text` | 是 | 支付鍵 | 支持合併撥款 |
-| `allocation_id` PK FK | `uuid` | 是 | 權利人分配鍵 | 支持同一分配分次支付 |
-| `settled_amount` | `numeric(22,4)` | 是 | 理賠幣沖銷額 | 計算該分配尚欠金額 |
+|`payment_ref` PK FK|`text`|是|支付鍵|支持合併撥款|
+|`allocation_id` PK FK|`uuid`|是|權利人分配鍵|支持同一分配分次支付|
+|`settled_amount`|`numeric(22,4)`|是|理賠幣沖銷額|計算該分配尚欠金額|
 
 - `(payment_ref)` → `payouts(payment_ref)`
 - `(allocation_id)` → `benefit_allocations(allocation_id)`
@@ -8318,10 +8351,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `payment_ref` PK FK | `text` | 是 | 原支付鍵 | 同一筆只容許一次全額沖正 |
-| `reversal_ref` UK | `text` | 是 | 退匯交易鍵 | 防止銀行回報重複入帳 |
-| `reversed_on` | `date` | 是 | 沖正入帳日 | 重建各日已付淨額 |
-| `reason` | `text` | 是 | 原因 | 追查退匯或錯付 |
+|`payment_ref` PK FK|`text`|是|原支付鍵|同一筆只容許一次全額沖正|
+|`reversal_ref` UK|`text`|是|退匯交易鍵|防止銀行回報重複入帳|
+|`reversed_on`|`date`|是|沖正入帳日|重建各日已付淨額|
+|`reason`|`text`|是|原因|追查退匯或錯付|
 
 - `(payment_ref)` → `payouts(payment_ref)`
 
@@ -8333,10 +8366,10 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `receipt_ref` | text | 是 | 識別退回的利息交易，防重送 |
-| `allocation_id` | uuid | 是 | 權利人分配鍵 |
-| `received_on` | date | 是 | 收回入帳日 |
-| `amount` | numeric(22,4) | 是 | 本筆理賠幣金額，用於逐筆平衡 |
+|`receipt_ref`|text|是|識別退回的利息交易，防重送|
+|`allocation_id`|uuid|是|權利人分配鍵|
+|`received_on`|date|是|收回入帳日|
+|`amount`|numeric(22,4)|是|本筆理賠幣金額，用於逐筆平衡|
 
 <a id="dict-26a"></a>
 
@@ -8352,12 +8385,12 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `coverage_id` | `uuid` | 是 | 承保項目鍵 |
-| `effective_on` | `date` | 是 | 效力異動日期 |
-| `recorded_at` | `timestamptz` | 是 | 效力事件登錄時點 |
-| `payment_ref` | `text` | 是 | 實付參照 |
-| `allocation_id` | `uuid` | 是 | 給付分配鍵，與實付參照共同識別付款行 |
-| `evidence_id` | `uuid` | 是 | 來源憑據鍵，回查約定或查證原件 |
+|`coverage_id`|`uuid`|是|承保項目鍵|
+|`effective_on`|`date`|是|效力異動日期|
+|`recorded_at`|`timestamptz`|是|效力事件登錄時點|
+|`payment_ref`|`text`|是|實付參照|
+|`allocation_id`|`uuid`|是|給付分配鍵，與實付參照共同識別付款行|
+|`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
 
 - `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
 - `(coverage_id, effective_on, recorded_at)` → [`coverage_effectivity` 承保效力異動](#tbl-coverage_effectivity)
@@ -8377,12 +8410,12 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `recovery_id` PK | `uuid` | 是 | 理賠回收鍵 | 容許分次回收 |
-| `review_unit_id` FK | `uuid` | 是 | 審理單元鍵 | 歸屬該保障與理賠幣別 |
-| `recovery_kind` | `text` | 是 | 回收類別 | 區分溢付追收、保險代位求償、殘值回收與再保攤回 |
-| `counterparty_id` FK | `uuid` | 是 | 相對人 | 定位返還或分攤義務人 |
-| `basis_ref` | `text` | 是 | 權源參照 | 核對原溢付、處分或分保契約 |
-| `expected_amount` | `numeric(22,4)` | 是 | 應收本金 | 區分預估可收與實收 |
+|`recovery_id` PK|`uuid`|是|理賠回收鍵|容許分次回收|
+|`review_unit_id` FK|`uuid`|是|審理單元鍵|歸屬該保障與理賠幣別|
+|`recovery_kind`|`text`|是|回收類別|區分溢付追收、保險代位求償、殘值回收與再保攤回|
+|`counterparty_id` FK|`uuid`|是|相對人|定位返還或分攤義務人|
+|`basis_ref`|`text`|是|權源參照|核對原溢付、處分或分保契約|
+|`expected_amount`|`numeric(22,4)`|是|應收本金|區分預估可收與實收|
 
 - `(review_unit_id)` → `claim_review_units(review_unit_id)`
 - `(counterparty_id)` → `parties(party_id)`
@@ -8393,15 +8426,15 @@ erDiagram
 
 一筆溢付應收的改判依據
 
-僅新增，保留原紀錄。PK `(recovery_id)`
+僅新增。PK `(recovery_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
-|---|---|---|---|---|
-| `recovery_id` PK FK | `uuid` | 是 | 應收鍵 | 追查返還人、金額及分次實收 |
-| `decision_id` FK | `uuid` | 是 | 理賠決定鍵 | 一項改判可向多人追收 |
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+|`recovery_id`|`uuid`|是|應收鍵，追查返還人、金額及分次實收|
+|`decision_id`|`uuid`|是|分配決定鍵，透過分配主檔的 award_id 回查核賠|
 
-- `(recovery_id)` → `claim_recoveries(recovery_id)`
-- `(decision_id)` → `claim_decisions(decision_id)`
+- `(recovery_id)` → [`claim_recoveries` 理賠回收](#tbl-claim_recoveries)
+- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
 
 <a id="tbl-recovery_sources"></a>
 
@@ -8413,10 +8446,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `recovery_id` PK FK | `uuid` | 是 | 應收鍵 | 一筆追收可涉及多次實付 |
-| `payment_ref` PK FK | `text` | 是 | 支付鍵 | 排除未付或已沖正款 |
-| `allocation_id` PK FK | `uuid` | 是 | 權利人分配鍵 | 分別追查每位權利人 |
-| `amount` | `numeric(22,4)` | 是 | 歸屬本金 | 防止重複追收 |
+|`recovery_id` PK FK|`uuid`|是|應收鍵|一筆追收可涉及多次實付|
+|`payment_ref` PK FK|`text`|是|支付鍵|排除未付或已沖正款|
+|`allocation_id` PK FK|`uuid`|是|權利人分配鍵|分別追查每位權利人|
+|`amount`|`numeric(22,4)`|是|歸屬本金|防止重複追收|
 
 - `(recovery_id)` → `claim_recoveries(recovery_id)`
 - `(payment_ref, allocation_id)` → `payout_lines(payment_ref, allocation_id)`
@@ -8427,16 +8460,16 @@ erDiagram
 
 降額改判取消的未付本金
 
-僅新增，保留原紀錄。PK `(allocation_id, adjustment_ref)`
+僅新增。PK `(allocation_id, adjustment_ref)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
-|---|---|---|---|---|
-| `allocation_id` PK FK | `uuid` | 是 | 權利人分配鍵 | 定位被調減的舊款項 |
-| `adjustment_ref` PK FK | `text` | 是 | 沖減明細鍵 | 連同分配鍵識別負向加減款 |
-| `decision_id` FK | `uuid` | 是 | 理賠決定鍵 | 區分尚未支付的減額與已付追收 |
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+|`allocation_id`|`uuid`|是|權利人分配鍵，定位被調減的舊款項|
+|`adjustment_ref`|`text`|是|沖減明細鍵，連同分配鍵識別負向加減款|
+|`decision_id`|`uuid`|是|分配決定鍵，透過分配主檔的 award_id 回查核賠|
 
-- `(decision_id)` → `claim_decisions(decision_id)`
-- `(allocation_id, adjustment_ref)` → `settlement_adjustments(allocation_id, adjustment_ref)`
+- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
+- `(allocation_id, adjustment_ref)` → [`settlement_adjustments` 給付結算調整](#tbl-settlement_adjustments)
 
 <a id="tbl-collection_authorities"></a>
 
@@ -8448,9 +8481,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `instruction_id` PK FK | `uuid` | 是 | 指令鍵 | 指定本次收款人 |
-| `allocation_id` PK FK | `uuid` | 是 | 權利人分配鍵 | 逐位核對授權 |
-| `evidence_id` PK FK | `uuid` | 是 | 授權憑據 | 追溯代理資格與期限 |
+|`instruction_id` PK FK|`uuid`|是|指令鍵|指定本次收款人|
+|`allocation_id` PK FK|`uuid`|是|權利人分配鍵|逐位核對授權|
+|`evidence_id` PK FK|`uuid`|是|授權憑據|追溯代理資格與期限|
 
 - `(evidence_id)` → `evidence_records(evidence_id)`
 - `(instruction_id, allocation_id)` → `instruction_lines(instruction_id, allocation_id)`
@@ -8461,13 +8494,20 @@ erDiagram
 
 改判撤銷尚未收回的一筆來源本金
 
+僅新增。PK `(decision_id, recovery_id, payment_ref, allocation_id)`
+
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `decision_id` | uuid | 是 | 理賠決定鍵 |
-| `recovery_id` | uuid | 是 | 原追收 |
-| `payment_ref` | text | 是 | 原付款 |
-| `allocation_id` | uuid | 是 | 權利人分配鍵 |
-| `amount` | numeric(22,4) | 是 | 本次減免債權金額 |
+|`decision_id`|`uuid`|是|分配決定鍵，透過分配主檔的 award_id 回查核賠|
+|`recovery_id`|`uuid`|是|原追收|
+|`payment_ref`|`text`|是|原付款|
+|`allocation_id`|`uuid`|是|權利人分配鍵|
+|`amount`|`numeric(22,4)`|是|本次減免債權金額|
+
+- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
+- `(recovery_id)` → [`claim_recoveries` 理賠回收](#tbl-claim_recoveries)
+- `(allocation_id)` → [`benefit_allocations` 給付權利人分配明細](#tbl-benefit_allocations)
+- `(recovery_id, payment_ref, allocation_id)` → [`recovery_sources` 追收來源](#tbl-recovery_sources)
 
 <a id="tbl-recovery_receipts"></a>
 
@@ -8479,10 +8519,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `receipt_key` PK | `text` | 是 | 入帳明細鍵 | 避免重複登錄同筆回收 |
-| `recovery_id` FK | `uuid` | 是 | 理賠回收鍵 | 核對回收對象與權利 |
-| `received_on` | `date` | 是 | 收回日 | 重建應收餘額 |
-| `amount` | `numeric(22,4)` | 是 | 理賠幣實收額 | 按實際入帳分次沖銷 |
+|`receipt_key` PK|`text`|是|入帳明細鍵|避免重複登錄同筆回收|
+|`recovery_id` FK|`uuid`|是|理賠回收鍵|核對回收對象與權利|
+|`received_on`|`date`|是|收回日|重建應收餘額|
+|`amount`|`numeric(22,4)`|是|理賠幣實收額|按實際入帳分次沖銷|
 
 - `(recovery_id)` → `claim_recoveries(recovery_id)`
 
@@ -8494,10 +8534,32 @@ erDiagram
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `receipt_key` | text | 是 | 定位實收款及其追收債權 |
-| `payment_ref` | text | 是 | 指定原付款，與分配鍵共同定位 |
-| `allocation_id` | uuid | 是 | 權利人分配鍵 |
-| `amount` | numeric(22,4) | 是 | 本筆理賠幣金額，用於逐筆平衡 |
+|`receipt_key`|text|是|定位實收款及其追收債權|
+|`payment_ref`|text|是|指定原付款，與分配鍵共同定位|
+|`allocation_id`|uuid|是|權利人分配鍵|
+|`amount`|numeric(22,4)|是|本筆理賠幣金額，用於逐筆平衡|
+
+<a id="dict-27a"></a>
+
+### 27a　未付權利移轉
+
+<a id="tbl-entitlement_transfers"></a>
+
+#### `entitlement_transfers`　未付權利移轉明細
+
+逐行配對原分配的未付沖減及新取得的本金，一次移轉可以分給多人。
+
+僅新增。PK `(allocation_id, adjustment_ref, destination_id)`
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+|`allocation_id`|`uuid`|是|原分配鍵|
+|`adjustment_ref`|`text`|是|未付本金沖減行|
+|`destination_id`|`uuid`|是|承接權利的新分配鍵|
+|`amount`|`numeric(22,4)`|是|該筆移轉金額，供多對多對帳|
+
+- `(destination_id)` → [`benefit_allocations` 給付權利人分配明細](#tbl-benefit_allocations)
+- `(allocation_id, adjustment_ref)` → [`decision_offsets` 改判沖減](#tbl-decision_offsets)
 
 <a id="dict-28"></a>
 
@@ -8513,9 +8575,9 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `journal_id` PK | `uuid` | 是 | 傳票鍵 | 彙集同一過帳的借貸行 |
-| `source_ref` UK | `text` | 是 | 來源過帳識別 | 依來源對帳，防止整筆重送 |
-| `posted_on` | `date` | 是 | 過帳日 | 劃分會計期間 |
+|`journal_id` PK|`uuid`|是|傳票鍵|彙集同一過帳的借貸行|
+|`source_ref` UK|`text`|是|來源過帳識別|依來源對帳，防止整筆重送|
+|`posted_on`|`date`|是|過帳日|劃分會計期間|
 
 <a id="tbl-journal_lines"></a>
 
@@ -8527,11 +8589,11 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `journal_id` PK FK | `uuid` | 是 | 傳票鍵 | 定位會計交易 |
-| `line_no` PK | `integer` | 是 | 行次 | 同科目可多筆 |
-| `account_code` | `text` | 是 | 會計科目 | 依科目對帳 |
-| `currency_code` | `text` | 是 | 幣別 | 禁止跨幣直接相抵 |
-| `signed_amount` | `numeric(22,4)` | 是 | 借正貸負金額 | 同傳票同幣別必須平衡 |
+|`journal_id` PK FK|`uuid`|是|傳票鍵|定位會計交易|
+|`line_no` PK|`integer`|是|行次|同科目可多筆|
+|`account_code`|`text`|是|會計科目|依科目對帳|
+|`currency_code`|`text`|是|幣別|禁止跨幣直接相抵|
+|`signed_amount`|`numeric(22,4)`|是|借正貸負金額|同傳票同幣別必須平衡|
 
 - `(journal_id)` → `journal_entries(journal_id)`
 
@@ -8545,10 +8607,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `review_id` PK | `uuid` | 是 | 作業鍵 | 同一審理單元可平行辦理不同事項 |
-| `review_unit_id` FK | `uuid` | 是 | 審理單元鍵 | 連回案件及所涉保障 |
-| `review_kind` | `text` | 是 | 作業種類 | 分辨調查、補件、訴訟或申覆 |
-| `opened_at` | `timestamptz` | 是 | 開始時間 | 計算辦理期間 |
+|`review_id` PK|`uuid`|是|作業鍵|同一審理單元可平行辦理不同事項|
+|`review_unit_id` FK|`uuid`|是|審理單元鍵|連回案件及所涉保障|
+|`review_kind`|`text`|是|作業種類|分辨調查、補件、訴訟或申覆|
+|`opened_at`|`timestamptz`|是|開始時間|計算辦理期間|
 
 - `(review_unit_id)` → `claim_review_units(review_unit_id)`
 
@@ -8562,8 +8624,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `review_id` PK FK | `uuid` | 是 | 作業鍵 | 一項申覆或調查可有多份來源 |
-| `evidence_id` PK FK | `uuid` | 是 | 憑據鍵 | 保留各份原件版本 |
+|`review_id` PK FK|`uuid`|是|作業鍵|一項申覆或調查可有多份來源|
+|`evidence_id` PK FK|`uuid`|是|憑據鍵|保留各份原件版本|
 
 - `(review_id)` → `review_cases(review_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
@@ -8578,8 +8640,8 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `review_id` PK FK | `uuid` | 是 | 審查鍵 | 申覆必須識別標的 |
-| `decision_id` FK | `uuid` | 是 | 理賠決定鍵 | 多次改判後仍能回查 |
+|`review_id` PK FK|`uuid`|是|審查鍵|申覆必須識別標的|
+|`decision_id` FK|`uuid`|是|理賠決定鍵|多次改判後仍能回查|
 
 - `(review_id)` → `review_cases(review_id)`
 - `(decision_id)` → `claim_decisions(decision_id)`
@@ -8594,10 +8656,10 @@ erDiagram
 
 |欄位|型別|必填|用途|刪除後失去的能力|
 |---|---|---|---|---|
-| `review_id` PK FK | `uuid` | 是 | 作業鍵 | 每次只保留一份終結記錄 |
-| `closed_at` | `timestamptz` | 是 | 終結時間 | 判定是否仍待處理 |
-| `result_code` | `text` | 是 | 結果 | 決定後續核定或重啟 |
-| `replacement_id` FK | `uuid` | 否 | 履行申覆的新核定 | 改判時指向取代原判的實際版本 |
+|`review_id` PK FK|`uuid`|是|作業鍵|每次只保留一份終結記錄|
+|`closed_at`|`timestamptz`|是|終結時間|判定是否仍待處理|
+|`result_code`|`text`|是|結果|決定後續核定或重啟|
+|`replacement_id` FK|`uuid`|否|履行申覆的新核定|改判時指向取代原判的實際版本|
 
 - `(review_id)` → `review_cases(review_id)`
 - `(replacement_id)` → `claim_decisions(decision_id)`
@@ -8629,15 +8691,15 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`parties`](#tbl-parties)　主體 | (party_id) | party_kind, display_name, lock_version | BR-01 條件成立時符合 |
-| [`persons`](#tbl-persons)　自然人 | (party_id) | birth_date, gender_code, lock_version | BR-01 條件成立時符合 |
-| [`party_identifiers`](#tbl-party_identifiers)　主體識別資料 | (party_id, identifier_scheme, identifier_value) | 全為主屬性 | BR-01 條件成立時符合 |
-| [`organizations`](#tbl-organizations)　組織 | (party_id) | 全為主屬性 | BR-15 條件成立時符合 |
-| [`organization_units`](#tbl-organization_units)　組織單位 | (unit_id)、(organization_id, unit_code) | 全為主屬性 | BR-15 條件成立時符合 |
-| [`unit_names`](#tbl-unit_names)　單位名稱 | (unit_id, valid_from, recorded_at) | unit_name | BR-15 條件成立時符合 |
-| [`organization_unit_relations`](#tbl-organization_unit_relations)　單位關聯 | (child_unit_id, valid_from, recorded_at) | parent_unit_id | BR-15 條件成立時符合 |
-| [`party_roles`](#tbl-party_roles)　組織角色 | (party_id, organization_id, role_code, valid_from, recorded_at) | valid_until | BR-15 條件成立時符合 |
-| [`party_assignments`](#tbl-party_assignments)　任職及成員歸屬 | (assignment_id)、(party_id, unit_id, assignment_code, valid_from, recorded_at) | valid_until | BR-15 條件成立時符合 |
+|[`parties`](#tbl-parties)　主體|(party_id)|party_kind, display_name, lock_version|BR-01 條件成立時符合|
+|[`persons`](#tbl-persons)　自然人|(party_id)|birth_date, gender_code, lock_version|BR-01 條件成立時符合|
+|[`party_identifiers`](#tbl-party_identifiers)　主體識別資料|(party_id, identifier_scheme, identifier_value)|全為主屬性|BR-01 條件成立時符合|
+|[`organizations`](#tbl-organizations)　組織|(party_id)|全為主屬性|BR-15 條件成立時符合|
+|[`organization_units`](#tbl-organization_units)　組織單位|(unit_id)、(organization_id, unit_code)|全為主屬性|BR-15 條件成立時符合|
+|[`unit_names`](#tbl-unit_names)　單位名稱|(unit_id, valid_from, recorded_at)|unit_name|BR-15 條件成立時符合|
+|[`organization_unit_relations`](#tbl-organization_unit_relations)　單位關聯|(child_unit_id, valid_from, recorded_at)|parent_unit_id|BR-15 條件成立時符合|
+|[`party_roles`](#tbl-party_roles)　組織角色|(party_id, organization_id, role_code, valid_from, recorded_at)|valid_until|BR-15 條件成立時符合|
+|[`party_assignments`](#tbl-party_assignments)　任職及成員歸屬|(assignment_id)、(party_id, unit_id, assignment_code, valid_from, recorded_at)|valid_until|BR-15 條件成立時符合|
 
 <a id="nf-2"></a>
 
@@ -8645,12 +8707,12 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`evidence_sources`](#tbl-evidence_sources)　憑據來源 | (source_code) | source_name, lock_version | BR-10 條件成立時符合 |
-| [`evidence_types`](#tbl-evidence_types)　憑據類別 | (type_code) | type_name, lock_version | BR-10 條件成立時符合 |
-| [`evidence_records`](#tbl-evidence_records)　來源憑據 | (evidence_id)、(source_code, source_ref, version_ref) | type_code, issuer_party_id, received_at | BR-10 條件成立時符合 |
-| [`identity_evidence`](#tbl-identity_evidence)　待查證身分記載 | (identity_entry_id)、(evidence_id, entry_no) | party_kind, identifier_scheme, identifier_value, birth_date, gender_code | BR-01 條件成立時符合 |
-| [`identity_reviews`](#tbl-identity_reviews)　身分查證結果 | (identity_entry_id, reviewed_at) | party_id, reviewer_ref, reason | BR-01 條件成立時符合 |
-| [`identity_review_evidence`](#tbl-identity_review_evidence)　身分查證憑據 | (identity_entry_id, reviewed_at, evidence_id) | 全為主屬性 | BR-10 條件成立時符合 |
+|[`evidence_sources`](#tbl-evidence_sources)　憑據來源|(source_code)|source_name, lock_version|BR-10 條件成立時符合|
+|[`evidence_types`](#tbl-evidence_types)　憑據類別|(type_code)|type_name, lock_version|BR-10 條件成立時符合|
+|[`evidence_records`](#tbl-evidence_records)　來源憑據|(evidence_id)、(source_code, source_ref, version_ref)|type_code, issuer_party_id, received_at|BR-10 條件成立時符合|
+|[`identity_evidence`](#tbl-identity_evidence)　待查證身分記載|(identity_entry_id)、(evidence_id, entry_no)|party_kind, identifier_scheme, identifier_value, birth_date, gender_code|BR-01 條件成立時符合|
+|[`identity_reviews`](#tbl-identity_reviews)　身分查證結果|(identity_entry_id, reviewed_at)|party_id, reviewer_ref, reason|BR-01 條件成立時符合|
+|[`identity_review_evidence`](#tbl-identity_review_evidence)　身分查證憑據|(identity_entry_id, reviewed_at, evidence_id)|全為主屬性|BR-10 條件成立時符合|
 
 <a id="nf-3"></a>
 
@@ -8658,15 +8720,15 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`policies`](#tbl-policies)　保單 | (policy_id) 或 (policy_no) | lock_version | BR-31 條件成立時符合 |
-| [`policy_roles`](#tbl-policy_roles)　保險契約關係人 | (policy_id, party_id, role_code, effective_on, recorded_at) | is_active | BR-31 條件成立時符合 |
-| [`risk_objects`](#tbl-risk_objects)　實體財物 | (object_id)、(object_kind, object_ref) | lock_version | BR-09 條件成立時符合 |
-| [`insured_subjects`](#tbl-insured_subjects)　保險標的 | (subject_id) | subject_type | BR-09 條件成立時符合 |
-| [`subject_parties`](#tbl-subject_parties)　主體標的 | (subject_id)、(party_id) | 全為主屬性 | BR-09 條件成立時符合 |
-| [`subject_properties`](#tbl-subject_properties)　財物標的 | (subject_id)、(object_id) | 全為主屬性 | BR-09 條件成立時符合 |
-| [`subject_liabilities`](#tbl-subject_liabilities)　法律責任標的 | (subject_id)、(party_id, scope_ref) | 全為主屬性 | BR-09 條件成立時符合 |
-| [`subject_interests`](#tbl-subject_interests)　經濟利益標的 | (subject_id)、(party_id, interest_ref) | 全為主屬性 | BR-09 條件成立時符合 |
-| [`subject_groups`](#tbl-subject_groups)　群體標的 | (subject_id)、(rule_ref) | 全為主屬性 | BR-09 條件成立時符合 |
+|[`policies`](#tbl-policies)　保單|(policy_id) 或 (policy_no)|lock_version|BR-31 條件成立時符合|
+|[`policy_roles`](#tbl-policy_roles)　保險契約關係人|(policy_id, party_id, role_code, effective_on, recorded_at)|is_active|BR-31 條件成立時符合|
+|[`risk_objects`](#tbl-risk_objects)　實體財物|(object_id)、(object_kind, object_ref)|lock_version|BR-09 條件成立時符合|
+|[`insured_subjects`](#tbl-insured_subjects)　保險標的|(subject_id)|subject_type|BR-09 條件成立時符合|
+|[`subject_parties`](#tbl-subject_parties)　主體標的|(subject_id)、(party_id)|全為主屬性|BR-09 條件成立時符合|
+|[`subject_properties`](#tbl-subject_properties)　財物標的|(subject_id)、(object_id)|全為主屬性|BR-09 條件成立時符合|
+|[`subject_liabilities`](#tbl-subject_liabilities)　法律責任標的|(subject_id)、(party_id, scope_ref)|全為主屬性|BR-09 條件成立時符合|
+|[`subject_interests`](#tbl-subject_interests)　經濟利益標的|(subject_id)、(party_id, interest_ref)|全為主屬性|BR-09 條件成立時符合|
+|[`subject_groups`](#tbl-subject_groups)　群體標的|(subject_id)、(rule_ref)|全為主屬性|BR-09 條件成立時符合|
 
 <a id="nf-4"></a>
 
@@ -8674,14 +8736,14 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`policy_coverages`](#tbl-policy_coverages)　承保項目 | (coverage_id) 或 (policy_id, coverage_no) | coverage_scope, component_kind, product_ref | BR-31 條件成立時符合 |
-| [`coverage_subjects`](#tbl-coverage_subjects)　承保對象 | (coverage_id, subject_id) | 全為主屬性 | BR-09 條件成立時符合 |
-| [`coverage_relations`](#tbl-coverage_relations)　承保項目關聯 | (coverage_id, related_coverage_id, relation_code) | 全為主屬性 | BR-17 條件成立時符合 |
-| [`coverage_effectivity`](#tbl-coverage_effectivity)　承保效力異動 | (coverage_id, effective_on, recorded_at) | effective_time, status_code | BR-32 條件成立時符合 |
-| [`benefit_types`](#tbl-benefit_types)　給付種類 | (benefit_code) | benefit_name | BR-17 條件成立時符合 |
-| [`coverage_benefits`](#tbl-coverage_benefits)　保險給付項目 | (coverage_id, benefit_ref) | clause_id, benefit_code, expense_pool | BR-31 條件成立時符合 |
-| [`benefit_term_applications`](#tbl-benefit_term_applications)　給付條款適用 | (coverage_id, benefit_ref, modifier_id) | 全為主屬性 | BR-17 條件成立時符合 |
-| [`benefit_subjects`](#tbl-benefit_subjects)　給付適用對象 | (coverage_id, benefit_ref, subject_id) | 全為主屬性 | BR-17 條件成立時符合 |
+|[`policy_coverages`](#tbl-policy_coverages)　承保項目|(coverage_id) 或 (policy_id, coverage_no)|coverage_scope, component_kind, product_ref|BR-31 條件成立時符合|
+|[`coverage_subjects`](#tbl-coverage_subjects)　承保對象|(coverage_id, subject_id)|全為主屬性|BR-09 條件成立時符合|
+|[`coverage_relations`](#tbl-coverage_relations)　承保項目關聯|(coverage_id, related_coverage_id, relation_code)|全為主屬性|BR-17 條件成立時符合|
+|[`coverage_effectivity`](#tbl-coverage_effectivity)　承保效力異動|(coverage_id, effective_on, recorded_at)|effective_time, status_code|BR-32 條件成立時符合|
+|[`benefit_types`](#tbl-benefit_types)　給付種類|(benefit_code)|benefit_name|BR-17 條件成立時符合|
+|[`coverage_benefits`](#tbl-coverage_benefits)　保險給付項目|(coverage_id, benefit_ref)|clause_id, benefit_code, expense_pool|BR-31 條件成立時符合|
+|[`benefit_term_applications`](#tbl-benefit_term_applications)　給付條款適用|(coverage_id, benefit_ref, modifier_id)|全為主屬性|BR-17 條件成立時符合|
+|[`benefit_subjects`](#tbl-benefit_subjects)　給付適用對象|(coverage_id, benefit_ref, subject_id)|全為主屬性|BR-17 條件成立時符合|
 
 <a id="nf-4a"></a>
 
@@ -8689,12 +8751,12 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`clauses`](#tbl-clauses)　保險條款 | (clause_id) 或 (clause_code) | clause_name | BR-31 條件成立時符合 |
-| [`clause_versions`](#tbl-clause_versions)　保險條款版本 | (clause_version_id) 或 (clause_id, version_code) | document_id | BR-31 條件成立時符合 |
-| [`clause_benefits`](#tbl-clause_benefits)　條款給付項目 | (clause_version_id, benefit_code) | 全為主屬性 | BR-31 條件成立時符合 |
-| [`coverage_clauses`](#tbl-coverage_clauses)　承保項目適用條款 | (coverage_clause_id) 或 (coverage_id, clause_version_id, valid_from, recorded_at) | valid_until, evidence_id | BR-31 條件成立時符合 |
-| [`coverage_terms`](#tbl-coverage_terms)　承保條件歷程 | (coverage_term_id) | coverage_id, clause_id, subject_id, benefit_ref, valid_from, valid_until, recorded_at, evidence_id | BR-31 條件成立時符合 |
-| [`coverage_amounts`](#tbl-coverage_amounts)　承保金額 | (coverage_term_id, amount_type) | amount, currency_code | BR-31 條件成立時符合 |
+|[`clauses`](#tbl-clauses)　保險條款|(clause_id) 或 (clause_code)|clause_name|BR-31 條件成立時符合|
+|[`clause_versions`](#tbl-clause_versions)　保險條款版本|(clause_version_id) 或 (clause_id, version_code)|document_id|BR-31 條件成立時符合|
+|[`clause_benefits`](#tbl-clause_benefits)　條款給付項目|(clause_version_id, benefit_code)|全為主屬性|BR-31 條件成立時符合|
+|[`coverage_clauses`](#tbl-coverage_clauses)　承保項目適用條款|(coverage_clause_id) 或 (coverage_id, clause_version_id, valid_from, recorded_at)|valid_until, evidence_id|BR-31 條件成立時符合|
+|[`coverage_terms`](#tbl-coverage_terms)　承保條件歷程|(coverage_term_id)|coverage_id, clause_id, subject_id, benefit_ref, valid_from, valid_until, recorded_at, evidence_id|BR-31 條件成立時符合|
+|[`coverage_amounts`](#tbl-coverage_amounts)　承保金額|(coverage_term_id, amount_type)|amount, currency_code|BR-31 條件成立時符合|
 
 <a id="nf-4b"></a>
 
@@ -8702,11 +8764,11 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`policy_periods`](#tbl-policy_periods)　保險契約期間 | (period_id) 或 (policy_id, valid_from, recorded_at) | anniversary_on, valid_until, evidence_id | BR-32 條件成立時符合 |
-| [`coverage_periods`](#tbl-coverage_periods)　承保期間 | (span_id) 或 (coverage_id, valid_from, recorded_at) | period_id, span_kind, valid_until, evidence_id | BR-32 條件成立時符合 |
-| [`premium_payment_terms`](#tbl-premium_payment_terms)　保費繳付約定 | (schedule_id) 或 (coverage_id, valid_from, recorded_at) | payment_until, payment_mode, valid_until, evidence_id | BR-32 條件成立時符合 |
-| [`contract_value_records`](#tbl-contract_value_records)　契約價值紀錄 | (value_id) 或 (coverage_id, value_kind, as_of_on, recorded_at) | quantity, unit_code, evidence_id | BR-32 條件成立時符合 |
-| [`coverage_subject_effectivity`](#tbl-coverage_subject_effectivity)　承保對象效力歷程 | (coverage_id, subject_id, effective_on, recorded_at) | effective_time, status_code, evidence_id | BR-32 條件成立時符合 |
+|[`policy_periods`](#tbl-policy_periods)　保險契約期間|(period_id) 或 (policy_id, valid_from, recorded_at)|anniversary_on, valid_until, evidence_id|BR-32 條件成立時符合|
+|[`coverage_periods`](#tbl-coverage_periods)　承保期間|(span_id) 或 (coverage_id, valid_from, recorded_at)|period_id, span_kind, valid_until, evidence_id|BR-32 條件成立時符合|
+|[`premium_payment_terms`](#tbl-premium_payment_terms)　保費繳付約定|(schedule_id) 或 (coverage_id, valid_from, recorded_at)|payment_until, payment_mode, valid_until, evidence_id|BR-32 條件成立時符合|
+|[`contract_value_records`](#tbl-contract_value_records)　契約價值紀錄|(value_id) 或 (coverage_id, value_kind, as_of_on, recorded_at)|quantity, unit_code, evidence_id|BR-32 條件成立時符合|
+|[`coverage_subject_effectivity`](#tbl-coverage_subject_effectivity)　承保對象效力歷程|(coverage_id, subject_id, effective_on, recorded_at)|effective_time, status_code, evidence_id|BR-32 條件成立時符合|
 
 <a id="nf-4c"></a>
 
@@ -8714,10 +8776,10 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`benefit_plans`](#tbl-benefit_plans)　給付計畫 | (plan_id) 或 (plan_code) | 全為主屬性 | BR-32 條件成立時符合 |
-| [`benefit_plan_versions`](#tbl-benefit_plan_versions)　給付計畫版本 | (plan_version_id) 或 (plan_id, version_code) | evidence_id | BR-32 條件成立時符合 |
-| [`plan_benefit_terms`](#tbl-plan_benefit_terms)　計畫給付條件 | (plan_version_id, scope_code, term_code) | quantity, unit_code | BR-32 條件成立時符合 |
-| [`coverage_plan_selections`](#tbl-coverage_plan_selections)　承保計畫選擇歷程 | (coverage_term_id) | plan_version_id, units | BR-32 條件成立時符合 |
+|[`benefit_plans`](#tbl-benefit_plans)　給付計畫|(plan_id) 或 (plan_code)|全為主屬性|BR-32 條件成立時符合|
+|[`benefit_plan_versions`](#tbl-benefit_plan_versions)　給付計畫版本|(plan_version_id) 或 (plan_id, version_code)|evidence_id|BR-32 條件成立時符合|
+|[`plan_benefit_terms`](#tbl-plan_benefit_terms)　計畫給付條件|(plan_version_id, scope_code, term_code)|quantity, unit_code|BR-32 條件成立時符合|
+|[`coverage_plan_selections`](#tbl-coverage_plan_selections)　承保計畫選擇歷程|(coverage_term_id)|plan_version_id, units|BR-32 條件成立時符合|
 
 <a id="nf-5"></a>
 
@@ -8725,11 +8787,11 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`group_coverage_units`](#tbl-group_coverage_units)　團險承保單位 | (coverage_id, unit_id) | plan_ref | BR-16 條件成立時符合 |
-| [`group_enrollments`](#tbl-group_enrollments)　團險加退保 | (enrollment_id)、(coverage_id, insured_id, member_id, valid_from, recorded_at) | valid_until | BR-16 條件成立時符合 |
-| [`enrollment_evidence`](#tbl-enrollment_evidence)　加退保憑據 | (enrollment_id, evidence_id) | 全為主屬性 | BR-16 條件成立時符合 |
-| [`group_exclusions`](#tbl-group_exclusions)　團險資格排除 | (run_id) | reason | BR-18 條件成立時符合 |
-| [`plan_benefits`](#tbl-plan_benefits)　團險方案給付 | (plan_ref, coverage_id, benefit_ref) | 全為主屬性 | BR-20 條件成立時符合 |
+|[`group_coverage_units`](#tbl-group_coverage_units)　團險承保單位|(coverage_id, unit_id)|plan_ref|BR-16 條件成立時符合|
+|[`group_enrollments`](#tbl-group_enrollments)　團險加退保|(enrollment_id)、(coverage_id, insured_id, member_id, valid_from, recorded_at)|valid_until|BR-16 條件成立時符合|
+|[`enrollment_evidence`](#tbl-enrollment_evidence)　加退保憑據|(enrollment_id, evidence_id)|全為主屬性|BR-16 條件成立時符合|
+|[`group_exclusions`](#tbl-group_exclusions)　團險資格排除|(run_id)|reason|BR-18 條件成立時符合|
+|[`plan_benefits`](#tbl-plan_benefits)　團險方案給付|(plan_ref, coverage_id, benefit_ref)|全為主屬性|BR-20 條件成立時符合|
 
 <a id="nf-6"></a>
 
@@ -8737,16 +8799,16 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`calculation_rule_versions`](#tbl-calculation_rule_versions)　理算規則版本 | (rule_version_id)、(rule_code, version_code) | valid_from, valid_until, recorded_at, artifact_ref | BR-11 條件成立時符合 |
-| [`benefit_rules`](#tbl-benefit_rules)　保險給付規則 | (coverage_id, benefit_ref, rule_version_id) | clause_version_id | BR-31 條件成立時符合 |
-| [`rule_modifiers`](#tbl-rule_modifiers)　規則包修改條款 | (rule_version_id, modifier_id) | 全為主屬性 | BR-20 條件成立時符合 |
-| [`benefit_criteria`](#tbl-benefit_criteria)　給付要件 | (coverage_id, benefit_ref, rule_version_id, criterion_ref) | 全為主屬性 | BR-31 條件成立時符合 |
-| [`criterion_outcomes`](#tbl-criterion_outcomes)　判準允許結果 |(criterion_ref,result_code)|全為主屬性|通過¹|
-| [`benefit_coordination_rules`](#tbl-benefit_coordination_rules)　給付項目協調規則 | (coverage_id,benefit_ref,rule_version_id) | mode_code | BR-30 條件成立時符合 |
-| [`benefit_dependencies`](#tbl-benefit_dependencies)　給付項目間的扣抵與互斥 | (coverage_id,benefit_ref,rule_version_id,source_coverage_id,source_benefit_ref) | 全為主屬性 | BR-30 條件成立時符合 |
-| [`benefit_deadline_rules`](#tbl-benefit_deadline_rules)　給付期限規則 |(coverage_id,benefit_ref,rule_ref)|全為主屬性|通過¹|
-| [`required_reviews`](#tbl-required_reviews)　必要覆核 | (rule_version_id, stage_code) | 全為主屬性 | BR-20 條件成立時符合 |
-| [`expense_caps`](#tbl-expense_caps)　純實支給付項目 |(coverage_id,benefit_ref)|全為主屬性|通過¹|
+|[`calculation_rule_versions`](#tbl-calculation_rule_versions)　理算規則版本|(rule_version_id)、(rule_code, version_code)|valid_from, valid_until, recorded_at, artifact_ref|BR-11 條件成立時符合|
+|[`benefit_rules`](#tbl-benefit_rules)　保險給付規則|(coverage_id, benefit_ref, rule_version_id)|clause_version_id|BR-31 條件成立時符合|
+|[`rule_modifiers`](#tbl-rule_modifiers)　規則包修改條款|(rule_version_id, modifier_id)|全為主屬性|BR-20 條件成立時符合|
+|[`benefit_criteria`](#tbl-benefit_criteria)　給付要件|(coverage_id, benefit_ref, rule_version_id, criterion_ref)|全為主屬性|BR-31 條件成立時符合|
+|[`criterion_outcomes`](#tbl-criterion_outcomes)　判準允許結果|(criterion_ref,result_code)|全為主屬性|通過¹|
+|[`benefit_coordination_rules`](#tbl-benefit_coordination_rules)　給付項目協調規則|(coverage_id,benefit_ref,rule_version_id)|mode_code|BR-30 條件成立時符合|
+|[`benefit_dependencies`](#tbl-benefit_dependencies)　給付項目間的扣抵與互斥|(coverage_id,benefit_ref,rule_version_id,source_coverage_id,source_benefit_ref)|全為主屬性|BR-30 條件成立時符合|
+|[`benefit_deadline_rules`](#tbl-benefit_deadline_rules)　給付期限規則|(coverage_id,benefit_ref,rule_ref)|全為主屬性|通過¹|
+|[`required_reviews`](#tbl-required_reviews)　必要覆核|(rule_version_id, stage_code)|全為主屬性|BR-20 條件成立時符合|
+|[`expense_caps`](#tbl-expense_caps)　純實支給付項目|(coverage_id,benefit_ref)|全為主屬性|通過¹|
 
 <a id="nf-7"></a>
 
@@ -8754,10 +8816,10 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`limit_programs`](#tbl-limit_programs)　限額制度 | (program_ref) | scope_kind, unit_code, currency_code, mode_code | BR-22 條件成立時符合 |
-| [`limit_scopes`](#tbl-limit_scopes)　限額歸屬範圍 | (scope_ref) | scope_kind, party_id, incident_id, subject_id | BR-22 條件成立時符合 |
-| [`limit_accounts`](#tbl-limit_accounts)　限額帳戶 | (account_ref)、(program_ref, scope_ref, valid_from) | valid_until, ceiling | BR-22 條件成立時符合 |
-| [`coverage_limits`](#tbl-coverage_limits)　給付適用限額 | (coverage_id, benefit_ref, program_ref) | 全為主屬性 | BR-22 條件成立時符合 |
+|[`limit_programs`](#tbl-limit_programs)　限額制度|(program_ref)|scope_kind, unit_code, currency_code, mode_code|BR-22 條件成立時符合|
+|[`limit_scopes`](#tbl-limit_scopes)　限額歸屬範圍|(scope_ref)|scope_kind, party_id, incident_id, subject_id|BR-22 條件成立時符合|
+|[`limit_accounts`](#tbl-limit_accounts)　限額帳戶|(account_ref)、(program_ref, scope_ref, valid_from)|valid_until, ceiling|BR-22 條件成立時符合|
+|[`coverage_limits`](#tbl-coverage_limits)　給付適用限額|(coverage_id, benefit_ref, program_ref)|全為主屬性|BR-22 條件成立時符合|
 
 <a id="nf-8"></a>
 
@@ -8765,16 +8827,16 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`claim_submissions`](#tbl-claim_submissions)　理賠申請 | (submission_id) | received_at, lock_version | BR-02 條件成立時符合 |
-| [`submission_items`](#tbl-submission_items)　理賠請求項目 | (item_id) | submission_id, request_code, lock_version | BR-02 條件成立時符合 |
-| [`item_parties`](#tbl-item_parties)　請求項目關係人 | (item_id, party_id, role_code) | 全為主屬性 | BR-02 條件成立時符合 |
-| [`item_evidence`](#tbl-item_evidence)　請求項目憑據 | (item_id, evidence_id) | 全為主屬性 | BR-10 條件成立時符合 |
-| [`policy_claims`](#tbl-policy_claims)　理賠案件 | (claim_id) | policy_id, currency_code, lock_version | BR-31 條件成立時符合 |
-| [`claim_item_assignments`](#tbl-claim_item_assignments)　請求項目分案 | (claim_id, item_id) | assigned_at | BR-20 條件成立時符合 |
-| [`claim_links`](#tbl-claim_links)　案件關聯 | (claim_id, related_id) | link_code | BR-20 條件成立時符合 |
-| [`claim_identities`](#tbl-claim_identities)　案件採用身分查證 | (claim_id, identity_entry_id, reviewed_at) | 全為主屬性 | BR-18 條件成立時符合 |
-| [`claim_targets`](#tbl-claim_targets)　案件比對對象 | (claim_id, subject_id) | 全為主屬性 | BR-18 條件成立時符合 |
-| [`claim_events`](#tbl-claim_events)　案件狀態異動 | (claim_id, event_no) | state_code, occurred_at, actor_ref, reason | BR-12 條件成立時符合 |
+|[`claim_submissions`](#tbl-claim_submissions)　理賠申請|(submission_id)|received_at, lock_version|BR-02 條件成立時符合|
+|[`submission_items`](#tbl-submission_items)　理賠請求項目|(item_id)|submission_id, request_code, lock_version|BR-02 條件成立時符合|
+|[`item_parties`](#tbl-item_parties)　請求項目關係人|(item_id, party_id, role_code)|全為主屬性|BR-02 條件成立時符合|
+|[`item_evidence`](#tbl-item_evidence)　請求項目憑據|(item_id, evidence_id)|全為主屬性|BR-10 條件成立時符合|
+|[`policy_claims`](#tbl-policy_claims)　理賠案件|(claim_id)|policy_id, currency_code, lock_version|BR-31 條件成立時符合|
+|[`claim_item_assignments`](#tbl-claim_item_assignments)　請求項目分案|(claim_id, item_id)|assigned_at|BR-20 條件成立時符合|
+|[`claim_links`](#tbl-claim_links)　案件關聯|(claim_id, related_id)|link_code|BR-20 條件成立時符合|
+|[`claim_identities`](#tbl-claim_identities)　案件採用身分查證|(claim_id, identity_entry_id, reviewed_at)|全為主屬性|BR-18 條件成立時符合|
+|[`claim_targets`](#tbl-claim_targets)　案件比對對象|(claim_id, subject_id)|全為主屬性|BR-18 條件成立時符合|
+|[`claim_events`](#tbl-claim_events)　案件狀態異動|(claim_id, event_no)|state_code, occurred_at, actor_ref, reason|BR-12 條件成立時符合|
 
 <a id="nf-9"></a>
 
@@ -8782,16 +8844,16 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`incidents`](#tbl-incidents)　申報事故 | (incident_id) | reported_on_date, lock_version | BR-02 條件成立時符合 |
-| [`incident_parties`](#tbl-incident_parties)　事故關係人 | (incident_party_id)、(incident_id, party_id) | lock_version | BR-02 條件成立時符合 |
-| [`incident_roles`](#tbl-incident_roles)　事故角色 | (incident_party_id, role_code) | 全為主屬性 | BR-02 條件成立時符合 |
-| [`incident_categories`](#tbl-incident_categories)　事故類別 | (incident_id, category_code) | 全為主屬性 | BR-02 條件成立時符合 |
-| [`incident_causes`](#tbl-incident_causes)　事故原因 | (incident_id, cause_code) | 全為主屬性 | BR-02 條件成立時符合 |
-| [`item_incidents`](#tbl-item_incidents)　請求項目與事故 | (item_id, incident_id) | 全為主屬性 | BR-02 條件成立時符合 |
-| [`incident_links`](#tbl-incident_links)　事故關聯 | (prior_id, subsequent_id) | 全為主屬性 | BR-03 條件成立時符合 |
-| [`incident_revisions`](#tbl-incident_revisions)　事故版本 | (revision_id)、(incident_id, recorded_at) | effective_on | BR-11 條件成立時符合 |
-| [`revision_causes`](#tbl-revision_causes)　事故版本原因 | (revision_id, cause_code) | 全為主屬性 | BR-18 條件成立時符合 |
-| [`revision_evidence`](#tbl-revision_evidence)　事故版本憑據 | (revision_id, evidence_id) | 全為主屬性 | BR-18 條件成立時符合 |
+|[`incidents`](#tbl-incidents)　申報事故|(incident_id)|reported_on_date, lock_version|BR-02 條件成立時符合|
+|[`incident_parties`](#tbl-incident_parties)　事故關係人|(incident_party_id)、(incident_id, party_id)|lock_version|BR-02 條件成立時符合|
+|[`incident_roles`](#tbl-incident_roles)　事故角色|(incident_party_id, role_code)|全為主屬性|BR-02 條件成立時符合|
+|[`incident_categories`](#tbl-incident_categories)　事故類別|(incident_id, category_code)|全為主屬性|BR-02 條件成立時符合|
+|[`incident_causes`](#tbl-incident_causes)　事故原因|(incident_id, cause_code)|全為主屬性|BR-02 條件成立時符合|
+|[`item_incidents`](#tbl-item_incidents)　請求項目與事故|(item_id, incident_id)|全為主屬性|BR-02 條件成立時符合|
+|[`incident_links`](#tbl-incident_links)　事故關聯|(prior_id, subsequent_id)|全為主屬性|BR-03 條件成立時符合|
+|[`incident_revisions`](#tbl-incident_revisions)　事故版本|(revision_id)、(incident_id, recorded_at)|effective_on|BR-11 條件成立時符合|
+|[`revision_causes`](#tbl-revision_causes)　事故版本原因|(revision_id, cause_code)|全為主屬性|BR-18 條件成立時符合|
+|[`revision_evidence`](#tbl-revision_evidence)　事故版本憑據|(revision_id, evidence_id)|全為主屬性|BR-18 條件成立時符合|
 
 <a id="nf-10"></a>
 
@@ -8799,16 +8861,16 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`benefit_occurrences`](#tbl-benefit_occurrences)　給付審理事由 | (claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref) | basis_id | BR-20 條件成立時符合 |
-| [`claim_review_units`](#tbl-claim_review_units)　理賠審理單元 | (review_unit_id)、(claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref) | lock_version | BR-05 條件成立時符合 |
-| [`item_review_units`](#tbl-item_review_units)　請求與審理單元 | (item_id, review_unit_id) | 全為主屬性 | BR-05 條件成立時符合 |
-| [`review_unit_claimants`](#tbl-review_unit_claimants)　理賠請求人 | (review_unit_id) | party_id | BR-11 條件成立時符合 |
-| [`review_unit_incidents`](#tbl-review_unit_incidents)　審理單元與事故 | (review_unit_id, incident_id) | 全為主屬性 | BR-11 條件成立時符合 |
-| [`affected_parties`](#tbl-affected_parties)　第三人傷者 |(review_unit_id,incident_party_id)|全為主屬性|通過¹|
-| [`benefit_due_events`](#tbl-benefit_due_events)　到期給付基準 | (review_unit_id) | due_on, party_id, lock_version | BR-05 條件成立時符合 |
-| [`claim_unit_assignments`](#tbl-claim_unit_assignments)　案件承辦單位 | (claim_id, duty_code, effective_at, recorded_at) | unit_id | BR-16 條件成立時符合 |
-| [`review_unit_events`](#tbl-review_unit_events)　審理單元狀態異動 | (review_unit_id, event_no) | state_code, occurred_at, actor_ref, reason, reopen_kind | BR-12 條件成立時符合 |
-| [`review_unit_scopes`](#tbl-review_unit_scopes)　審理單元限額歸屬 | (review_unit_id, program_ref) | scope_ref, evidence_id | BR-22 條件成立時符合 |
+|[`benefit_occurrences`](#tbl-benefit_occurrences)　給付審理事由|(claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref)|basis_id|BR-20 條件成立時符合|
+|[`claim_review_units`](#tbl-claim_review_units)　理賠審理單元|(review_unit_id)、(claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref)|lock_version|BR-05 條件成立時符合|
+|[`item_review_units`](#tbl-item_review_units)　請求與審理單元|(item_id, review_unit_id)|全為主屬性|BR-05 條件成立時符合|
+|[`review_unit_claimants`](#tbl-review_unit_claimants)　理賠請求人|(review_unit_id)|party_id|BR-11 條件成立時符合|
+|[`review_unit_incidents`](#tbl-review_unit_incidents)　審理單元與事故|(review_unit_id, incident_id)|全為主屬性|BR-11 條件成立時符合|
+|[`affected_parties`](#tbl-affected_parties)　第三人傷者|(review_unit_id,incident_party_id)|全為主屬性|通過¹|
+|[`benefit_due_events`](#tbl-benefit_due_events)　到期給付基準|(review_unit_id)|due_on, party_id, lock_version|BR-05 條件成立時符合|
+|[`claim_unit_assignments`](#tbl-claim_unit_assignments)　案件承辦單位|(claim_id, duty_code, effective_at, recorded_at)|unit_id|BR-16 條件成立時符合|
+|[`review_unit_events`](#tbl-review_unit_events)　審理單元狀態異動|(review_unit_id, event_no)|state_code, occurred_at, actor_ref, reason, reopen_kind|BR-12 條件成立時符合|
+|[`review_unit_scopes`](#tbl-review_unit_scopes)　審理單元限額歸屬|(review_unit_id, program_ref)|scope_ref, evidence_id|BR-22 條件成立時符合|
 
 <a id="nf-11"></a>
 
@@ -8816,9 +8878,9 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`coverage_assessments`](#tbl-coverage_assessments)　承保比對結果 | (claim_id, item_id, assessed_at) | result_code, reviewer_ref, reason | BR-18 條件成立時符合 |
-| [`member_eligibility`](#tbl-member_eligibility)　成員承保資格 | (review_unit_id) | party_id, covered_from, covered_until, lock_version | BR-05 條件成立時符合 |
-| [`member_eligibility_evidence`](#tbl-member_eligibility_evidence)　成員資格憑據 | (review_unit_id, evidence_id) | 全為主屬性 | BR-10 條件成立時符合 |
+|[`coverage_assessments`](#tbl-coverage_assessments)　承保比對結果|(claim_id, item_id, assessed_at)|result_code, reviewer_ref, reason|BR-18 條件成立時符合|
+|[`member_eligibility`](#tbl-member_eligibility)　成員承保資格|(review_unit_id)|party_id, covered_from, covered_until, lock_version|BR-05 條件成立時符合|
+|[`member_eligibility_evidence`](#tbl-member_eligibility_evidence)　成員資格憑據|(review_unit_id, evidence_id)|全為主屬性|BR-10 條件成立時符合|
 
 <a id="nf-12"></a>
 
@@ -8826,12 +8888,12 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`document_requirements`](#tbl-document_requirements)　理賠應備文件 |(requirement_id) 或 (review_unit_id,requirement_ref)|requested_at|通過¹|
-| [`requirement_assessments`](#tbl-requirement_assessments)　文件需求審查 |(finding_id) 或 (requirement_id,assessed_at)|result_code, reviewer_ref|通過¹|
-| [`requirement_evidence`](#tbl-requirement_evidence)　文件審查憑據 |(finding_id,evidence_id)|全為主屬性|通過¹|
-| [`completeness_assessments`](#tbl-completeness_assessments)　文件齊備認定 |(completeness_id) 或 (review_unit_id,assessed_at)|complete_on, assessor_ref|通過¹|
-| [`claim_deadlines`](#tbl-claim_deadlines)　理賠期限 |(deadline_id) 或 (completeness_id,purpose,assessed_at)|rule_ref, due_on, starts_on, assessor_ref|通過¹|
-| [`deadline_evidence`](#tbl-deadline_evidence)　期限認定憑據 |(deadline_id,evidence_id)|全為主屬性|通過¹|
+|[`document_requirements`](#tbl-document_requirements)　理賠應備文件|(requirement_id) 或 (review_unit_id, requirement_ref)|requested_at, beneficiary_id|BR-33 條件成立時符合|
+|[`requirement_assessments`](#tbl-requirement_assessments)　文件需求審查|(finding_id) 或 (requirement_id,assessed_at)|result_code, reviewer_ref|通過¹|
+|[`requirement_evidence`](#tbl-requirement_evidence)　文件審查憑據|(finding_id,evidence_id)|全為主屬性|通過¹|
+|[`completeness_assessments`](#tbl-completeness_assessments)　文件齊備認定|(completeness_id) 或 (review_unit_id, assessed_at)|complete_on, assessor_ref, beneficiary_id|BR-33 條件成立時符合|
+|[`claim_deadlines`](#tbl-claim_deadlines)　理賠期限|(deadline_id) 或 (completeness_id,purpose,assessed_at)|rule_ref, due_on, starts_on, assessor_ref|通過¹|
+|[`deadline_evidence`](#tbl-deadline_evidence)　期限認定憑據|(deadline_id,evidence_id)|全為主屬性|通過¹|
 
 <a id="nf-13"></a>
 
@@ -8839,10 +8901,10 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`reserve_categories`](#tbl-reserve_categories)　準備金類別 | (category_code) | cost_type | BR-05 條件成立時符合 |
-| [`claim_reserve_lines`](#tbl-claim_reserve_lines)　個案賠款準備金明細 | (reserve_line_id)、(review_unit_id, category_code) | 全為主屬性 | BR-05 條件成立時符合 |
-| [`reserve_movements`](#tbl-reserve_movements)　準備金異動 | (posting_ref) | reserve_line_id, posted_on, delta_amount | BR-05 條件成立時符合 |
-| [`reserve_reversals`](#tbl-reserve_reversals)　準備金沖正 | (original_ref)、(reversing_ref) | 全為主屬性 | BR-13 條件成立時符合 |
+|[`reserve_categories`](#tbl-reserve_categories)　準備金類別|(category_code)|cost_type|BR-05 條件成立時符合|
+|[`claim_reserve_lines`](#tbl-claim_reserve_lines)　個案賠款準備金明細|(reserve_line_id)、(review_unit_id, category_code)|全為主屬性|BR-05 條件成立時符合|
+|[`reserve_movements`](#tbl-reserve_movements)　準備金異動|(posting_ref)|reserve_line_id, posted_on, delta_amount|BR-05 條件成立時符合|
+|[`reserve_reversals`](#tbl-reserve_reversals)　準備金沖正|(original_ref)、(reversing_ref)|全為主屬性|BR-13 條件成立時符合|
 
 <a id="nf-14"></a>
 
@@ -8850,12 +8912,12 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`death_findings`](#tbl-death_findings)　身故查證 | (incident_party_id, checked_at) | finding_code | BR-03 條件成立時符合 |
-| [`death_finding_evidence`](#tbl-death_finding_evidence)　身故查證憑據 | (incident_party_id, checked_at, evidence_id) | 全為主屬性 | BR-10 條件成立時符合 |
-| [`functional_findings`](#tbl-functional_findings)　失能及長照認定 | (finding_id) | incident_party_id, criterion_ref, result_code, effective_on | BR-03 條件成立時符合 |
-| [`functional_finding_evidence`](#tbl-functional_finding_evidence)　失能及長照認定憑據 | (finding_id, evidence_id) | 全為主屬性 | BR-10 條件成立時符合 |
-| [`survival_checks`](#tbl-survival_checks)　生存查證 | (check_id) | party_id, as_of_date, result_code | BR-03 條件成立時符合 |
-| [`survival_check_evidence`](#tbl-survival_check_evidence)　生存查證憑據 | (check_id, evidence_id) | 全為主屬性 | BR-10 條件成立時符合 |
+|[`death_findings`](#tbl-death_findings)　身故查證|(incident_party_id, checked_at)|finding_code|BR-03 條件成立時符合|
+|[`death_finding_evidence`](#tbl-death_finding_evidence)　身故查證憑據|(incident_party_id, checked_at, evidence_id)|全為主屬性|BR-10 條件成立時符合|
+|[`functional_findings`](#tbl-functional_findings)　失能及長照認定|(finding_id)|incident_party_id, criterion_ref, result_code, effective_on|BR-03 條件成立時符合|
+|[`functional_finding_evidence`](#tbl-functional_finding_evidence)　失能及長照認定憑據|(finding_id, evidence_id)|全為主屬性|BR-10 條件成立時符合|
+|[`survival_checks`](#tbl-survival_checks)　生存查證|(check_id)|party_id, as_of_date, result_code|BR-03 條件成立時符合|
+|[`survival_check_evidence`](#tbl-survival_check_evidence)　生存查證憑據|(check_id, evidence_id)|全為主屬性|BR-10 條件成立時符合|
 
 <a id="nf-15"></a>
 
@@ -8863,17 +8925,17 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`medical_encounters`](#tbl-medical_encounters)　就醫紀錄 | (encounter_id) | incident_party_id, encounter_type, facility_ref, started_on, ended_on, lock_version | BR-04 條件成立時符合 |
-| [`ward_segments`](#tbl-ward_segments)　病房區段 | (encounter_id, started_at) | ended_at, ward_code, lock_version | BR-04 條件成立時符合 |
-| [`item_stays`](#tbl-item_stays)　請求項目與住院 | (item_id, encounter_id) | 全為主屬性 | BR-04 條件成立時符合 |
-| [`diagnoses`](#tbl-diagnoses)　診斷 | (incident_party_id, diagnosis_code, confirmed_on) | 全為主屬性 | BR-04 條件成立時符合 |
-| [`diagnosis_evidence`](#tbl-diagnosis_evidence)　診斷憑據 | (incident_party_id, diagnosis_code, confirmed_on, evidence_id) | 全為主屬性 | BR-10 條件成立時符合 |
-| [`diagnosis_versions`](#tbl-diagnosis_versions)　診斷版本 |(fact_version_id) 或 (fact_ref,recorded_at)|incident_party_id, diagnosis_code, confirmed_on, state_code|通過¹|
-| [`diagnosis_sources`](#tbl-diagnosis_sources)　診斷版本來源 |(fact_version_id,evidence_id)|全為主屬性|通過¹|
-| [`procedures`](#tbl-procedures)　手術及處置 | (procedure_id) | incident_party_id, procedure_code, performed_on, lock_version | BR-04 條件成立時符合 |
-| [`assessments`](#tbl-assessments)　臨床評估 | (assessment_id) | incident_party_id, assessed_on, lock_version | BR-04 條件成立時符合 |
-| [`assessment_metrics`](#tbl-assessment_metrics)　量表指標 | (instrument_code, version_code, metric_code) | 全為主屬性 | BR-04 條件成立時符合 |
-| [`assessment_results`](#tbl-assessment_results)　量測結果 | (assessment_id, instrument_code, version_code, metric_code) | measured_value, lock_version | BR-04 條件成立時符合 |
+|[`medical_encounters`](#tbl-medical_encounters)　就醫紀錄|(encounter_id)|incident_party_id, encounter_type, facility_ref, started_on, ended_on, lock_version|BR-04 條件成立時符合|
+|[`ward_segments`](#tbl-ward_segments)　病房區段|(encounter_id, started_at)|ended_at, ward_code, lock_version|BR-04 條件成立時符合|
+|[`item_stays`](#tbl-item_stays)　請求項目與住院|(item_id, encounter_id)|全為主屬性|BR-04 條件成立時符合|
+|[`diagnoses`](#tbl-diagnoses)　診斷|(incident_party_id, diagnosis_code, confirmed_on)|全為主屬性|BR-04 條件成立時符合|
+|[`diagnosis_evidence`](#tbl-diagnosis_evidence)　診斷憑據|(incident_party_id, diagnosis_code, confirmed_on, evidence_id)|全為主屬性|BR-10 條件成立時符合|
+|[`diagnosis_versions`](#tbl-diagnosis_versions)　診斷版本|(fact_version_id) 或 (fact_ref,recorded_at)|incident_party_id, diagnosis_code, confirmed_on, state_code|通過¹|
+|[`diagnosis_sources`](#tbl-diagnosis_sources)　診斷版本來源|(fact_version_id,evidence_id)|全為主屬性|通過¹|
+|[`procedures`](#tbl-procedures)　手術及處置|(procedure_id)|incident_party_id, procedure_code, performed_on, lock_version|BR-04 條件成立時符合|
+|[`assessments`](#tbl-assessments)　臨床評估|(assessment_id)|incident_party_id, assessed_on, lock_version|BR-04 條件成立時符合|
+|[`assessment_metrics`](#tbl-assessment_metrics)　量表指標|(instrument_code, version_code, metric_code)|全為主屬性|BR-04 條件成立時符合|
+|[`assessment_results`](#tbl-assessment_results)　量測結果|(assessment_id, instrument_code, version_code, metric_code)|measured_value, lock_version|BR-04 條件成立時符合|
 
 <a id="nf-15a"></a>
 
@@ -8881,10 +8943,10 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`incident_windows`](#tbl-incident_windows)　事故時間區間 | (revision_id) | started_at, ended_at, zone_name | BR-32 條件成立時符合 |
-| [`procedure_sessions`](#tbl-procedure_sessions)　診療場次 | (session_id) 或 (encounter_id, session_no) | 全為主屬性 | BR-32 條件成立時符合 |
-| [`procedure_encounters`](#tbl-procedure_encounters)　處置場次歸屬 | (procedure_id) | session_id | BR-32 條件成立時符合 |
-| [`procedure_sites`](#tbl-procedure_sites)　處置部位 | (procedure_id, site_code, side_code) | 全為主屬性 | BR-32 條件成立時符合 |
+|[`incident_windows`](#tbl-incident_windows)　事故時間區間|(revision_id)|started_at, ended_at, zone_name|BR-32 條件成立時符合|
+|[`procedure_sessions`](#tbl-procedure_sessions)　診療場次|(session_id) 或 (encounter_id, session_no)|全為主屬性|BR-32 條件成立時符合|
+|[`procedure_encounters`](#tbl-procedure_encounters)　處置場次歸屬|(procedure_id)|session_id|BR-32 條件成立時符合|
+|[`procedure_sites`](#tbl-procedure_sites)　處置部位|(procedure_id, site_code, side_code)|全為主屬性|BR-32 條件成立時符合|
 
 <a id="nf-16"></a>
 
@@ -8892,11 +8954,11 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`medical_receipts`](#tbl-medical_receipts)　醫療收據 | (receipt_ref) | incident_party_id, currency_code, lock_version | BR-04 條件成立時符合 |
-| [`receipt_lines`](#tbl-receipt_lines)　收據明細 | (receipt_ref, line_no) | reported_care_code, expense_code, self_paid, lock_version | BR-04 條件成立時符合 |
-| [`receipt_line_encounters`](#tbl-receipt_line_encounters)　收據明細與就醫 | (receipt_ref, line_no, encounter_id) | 全為主屬性 | BR-04 條件成立時符合 |
-| [`item_receipt_lines`](#tbl-item_receipt_lines)　請求項目與收據明細 | (item_id, receipt_ref, line_no) | 全為主屬性 | BR-04 條件成立時符合 |
-| [`expense_splits`](#tbl-expense_splits)　費用分攤 | (receipt_ref, line_no, encounter_id) | amount | BR-19 條件成立時符合 |
+|[`medical_receipts`](#tbl-medical_receipts)　醫療收據|(receipt_ref)|incident_party_id, currency_code, lock_version|BR-04 條件成立時符合|
+|[`receipt_lines`](#tbl-receipt_lines)　收據明細|(receipt_ref, line_no)|reported_care_code, expense_code, self_paid, lock_version|BR-04 條件成立時符合|
+|[`receipt_line_encounters`](#tbl-receipt_line_encounters)　收據明細與就醫|(receipt_ref, line_no, encounter_id)|全為主屬性|BR-04 條件成立時符合|
+|[`item_receipt_lines`](#tbl-item_receipt_lines)　請求項目與收據明細|(item_id, receipt_ref, line_no)|全為主屬性|BR-04 條件成立時符合|
+|[`expense_splits`](#tbl-expense_splits)　費用分攤|(receipt_ref, line_no, encounter_id)|amount|BR-19 條件成立時符合|
 
 <a id="nf-17"></a>
 
@@ -8904,11 +8966,11 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`losses`](#tbl-losses)　損失 | (loss_id) | incident_party_id, object_id, loss_kind, lock_version | BR-08 條件成立時符合 |
-| [`item_losses`](#tbl-item_losses)　請求項目與損失 | (item_id, loss_id) | 全為主屬性 | BR-08 條件成立時符合 |
-| [`review_unit_losses`](#tbl-review_unit_losses)　審理單元與損失 | (review_unit_id, loss_id) | 全為主屬性 | BR-14 條件成立時符合 |
-| [`loss_assessment_evidence`](#tbl-loss_assessment_evidence)　定損憑據 | (decision_id, loss_id, evidence_id) | 全為主屬性 | BR-10 條件成立時符合 |
-| [`liability_shares`](#tbl-liability_shares)　賠償責任分攤 | (decision_id, loss_id, party_id) | share_ratio | BR-08 條件成立時符合 |
+|[`losses`](#tbl-losses)　損失|(loss_id)|incident_party_id, object_id, loss_kind, lock_version|BR-08 條件成立時符合|
+|[`item_losses`](#tbl-item_losses)　請求項目與損失|(item_id, loss_id)|全為主屬性|BR-08 條件成立時符合|
+|[`review_unit_losses`](#tbl-review_unit_losses)　審理單元與損失|(review_unit_id, loss_id)|全為主屬性|BR-14 條件成立時符合|
+|[`loss_assessment_evidence`](#tbl-loss_assessment_evidence)　定損憑據|(decision_id, loss_id, evidence_id)|全為主屬性|BR-10 條件成立時符合|
+|[`liability_shares`](#tbl-liability_shares)　賠償責任分攤|(decision_id, loss_id, party_id)|share_ratio|BR-08 條件成立時符合|
 
 <a id="nf-18"></a>
 
@@ -8916,13 +8978,13 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`assessment_cases`](#tbl-assessment_cases)　給付要件認定標的 | (assessment_case_id) 或 (review_unit_id,criterion_ref,assessment_ref) | 全為主屬性 | BR-29 條件成立時符合 |
-| [`benefit_eligibility_assessments`](#tbl-benefit_eligibility_assessments)　保險給付要件認定 | (determination_id) | assessment_case_id, effective_on, result_code, assessed_at, assessor_ref | BR-29 條件成立時符合 |
-| [`assessment_relations`](#tbl-assessment_relations)　認定前後關係 | (previous_id,replacement_id) | relation_type, reason | BR-29 條件成立時符合 |
-| [`assessment_evidence`](#tbl-assessment_evidence)　給付要件認定憑據 |(determination_id,evidence_id)|全為主屬性|通過¹|
-| [`assessment_diagnoses`](#tbl-assessment_diagnoses)　採信診斷 |(determination_id,fact_version_id)|全為主屬性|通過¹|
-| [`assessment_procedures`](#tbl-assessment_procedures)　採信手術 |(determination_id,procedure_id)|全為主屬性|通過¹|
-| [`assessment_observations`](#tbl-assessment_observations)　採信量測 |(determination_id,assessment_id,instrument_code,version_code,metric_code)|全為主屬性|通過¹|
+|[`assessment_cases`](#tbl-assessment_cases)　給付要件認定標的|(assessment_case_id) 或 (review_unit_id,criterion_ref,assessment_ref)|全為主屬性|BR-29 條件成立時符合|
+|[`benefit_eligibility_assessments`](#tbl-benefit_eligibility_assessments)　保險給付要件認定|(determination_id)|assessment_case_id, effective_on, result_code, assessed_at, assessor_ref|BR-29 條件成立時符合|
+|[`assessment_relations`](#tbl-assessment_relations)　認定前後關係|(previous_id,replacement_id)|relation_type, reason|BR-29 條件成立時符合|
+|[`assessment_evidence`](#tbl-assessment_evidence)　給付要件認定憑據|(determination_id,evidence_id)|全為主屬性|通過¹|
+|[`assessment_diagnoses`](#tbl-assessment_diagnoses)　採信診斷|(determination_id,fact_version_id)|全為主屬性|通過¹|
+|[`assessment_procedures`](#tbl-assessment_procedures)　採信手術|(determination_id,procedure_id)|全為主屬性|通過¹|
+|[`assessment_observations`](#tbl-assessment_observations)　採信量測|(determination_id,assessment_id,instrument_code,version_code,metric_code)|全為主屬性|通過¹|
 
 <a id="nf-18a"></a>
 
@@ -8930,11 +8992,11 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`benefit_event_groups`](#tbl-benefit_event_groups)　給付事件認定群組 | (event_group_id) | clause_version_id, purpose, window_start, window_end, determined_at, evidence_id | BR-32 條件成立時符合 |
-| [`benefit_event_encounters`](#tbl-benefit_event_encounters)　群組就醫明細 | (event_group_id, encounter_id) | 全為主屬性 | BR-32 條件成立時符合 |
-| [`benefit_event_incidents`](#tbl-benefit_event_incidents)　群組事故明細 | (event_group_id, revision_id) | 全為主屬性 | BR-32 條件成立時符合 |
-| [`benefit_event_procedures`](#tbl-benefit_event_procedures)　群組處置明細 | (event_group_id, procedure_id) | 全為主屬性 | BR-32 條件成立時符合 |
-| [`qualification_intervals`](#tbl-qualification_intervals)　持續資格認定期間 | (interval_id) | determination_id, purpose, threshold_on, result_code, valid_from, valid_until, recorded_at, evidence_id | BR-32 條件成立時符合 |
+|[`benefit_event_groups`](#tbl-benefit_event_groups)　給付事件認定群組|(event_group_id)|clause_version_id, purpose, window_start, window_end, determined_at, evidence_id|BR-32 條件成立時符合|
+|[`benefit_event_encounters`](#tbl-benefit_event_encounters)　群組就醫明細|(event_group_id, encounter_id)|全為主屬性|BR-32 條件成立時符合|
+|[`benefit_event_incidents`](#tbl-benefit_event_incidents)　群組事故明細|(event_group_id, revision_id)|全為主屬性|BR-32 條件成立時符合|
+|[`benefit_event_procedures`](#tbl-benefit_event_procedures)　群組處置明細|(event_group_id, procedure_id)|全為主屬性|BR-32 條件成立時符合|
+|[`qualification_intervals`](#tbl-qualification_intervals)　持續資格認定期間|(interval_id)|determination_id, purpose, threshold_on, result_code, valid_from, valid_until, recorded_at, evidence_id|BR-32 條件成立時符合|
 
 <a id="nf-18b"></a>
 
@@ -8942,9 +9004,9 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`election_scopes`](#tbl-election_scopes)　互斥給付範圍 | (scope_id) 或 (scope_ref) | evidence_id | BR-32 條件成立時符合 |
-| [`benefit_election_items`](#tbl-benefit_election_items)　給付選項明細 | (scope_id, review_unit_id) | option_code | BR-32 條件成立時符合 |
-| [`benefit_elections`](#tbl-benefit_elections)　給付選擇歷程 | (election_id) 或 (scope_id, chosen_at) | actor_id, principal_id, chosen_option, evidence_id | BR-32 條件成立時符合 |
+|[`election_scopes`](#tbl-election_scopes)　互斥給付範圍|(scope_id) 或 (scope_ref)|evidence_id|BR-32 條件成立時符合|
+|[`benefit_election_items`](#tbl-benefit_election_items)　給付選項明細|(scope_id, review_unit_id)|option_code|BR-32 條件成立時符合|
+|[`benefit_elections`](#tbl-benefit_elections)　給付選擇歷程|(election_id) 或 (scope_id, chosen_at)|actor_id, principal_id, chosen_option, evidence_id|BR-32 條件成立時符合|
 
 <a id="nf-18c"></a>
 
@@ -8952,10 +9014,18 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`other_insurance_coverages`](#tbl-other_insurance_coverages)　其他保險承保資料 | (other_id) | insurer_id, contract_ref, local_coverage_id, insured_id, applied_at, insured_amount, currency_code, recorded_at, evidence_id | BR-32 條件成立時符合 |
-| [`other_insurance_payments`](#tbl-other_insurance_payments)　其他保險給付紀錄 | (payment_id) 或 (other_id, source_ref, recorded_at) | paid_amount, proof_kind | BR-32 條件成立時符合 |
-| [`other_payment_evidence`](#tbl-other_payment_evidence)　其他給付憑據 | (payment_id, evidence_id) | 全為主屬性 | BR-32 條件成立時符合 |
-| [`other_payment_expenses`](#tbl-other_payment_expenses)　他保給付費用分攤 | (payment_id, receipt_ref, line_no) | amount | BR-32 條件成立時符合 |
+|[`other_insurance_coverages`](#tbl-other_insurance_coverages)　其他保險承保資料|(other_id)|insurer_id, contract_ref, local_coverage_id, insured_id, applied_at, insured_amount, currency_code, recorded_at, evidence_id|BR-32 條件成立時符合|
+|[`other_insurance_payments`](#tbl-other_insurance_payments)　其他保險給付紀錄|(payment_id) 或 (external_event_id, recorded_at)|other_id, paid_amount, proof_kind|BR-33 條件成立時符合|
+|[`other_payment_evidence`](#tbl-other_payment_evidence)　其他給付憑據|(payment_id, evidence_id)|全為主屬性|BR-32 條件成立時符合|
+|[`other_payment_expenses`](#tbl-other_payment_expenses)　他保給付費用分攤|(payment_id, receipt_ref, line_no)|amount|BR-32 條件成立時符合|
+
+<a id="nf-18d"></a>
+
+### 18d　他保付款事件
+
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
+|---|---|---|---|
+|[`external_payment_events`](#tbl-external_payment_events)　他保付款事件|(external_event_id) 或 (issuer_ref, source_ref)|全為主屬性|BR-33 條件成立時符合|
 
 <a id="nf-19"></a>
 
@@ -8963,16 +9033,16 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`claim_calculations`](#tbl-claim_calculations)　理賠理算 | (run_id) | review_unit_id, rule_version_id, basis_on, knowledge_at, calculated_at, snapshot_id, prepared_by | BR-11 條件成立時符合 |
-| [`run_basis_dates`](#tbl-run_basis_dates)　理算基準日 | (run_id, purpose, basis_on) | evidence_id | BR-20 條件成立時符合 |
-| [`run_coverage_terms`](#tbl-run_coverage_terms)　理算採用承保條件 | (run_id, coverage_term_id) | 全為主屬性 | BR-31 條件成立時符合 |
-| [`run_clauses`](#tbl-run_clauses)　理算採用條款 | (run_id, coverage_clause_id) | 全為主屬性 | BR-31 條件成立時符合 |
-| [`run_terms`](#tbl-run_terms)　修改條款判斷 | (run_id, modifier_id) | result_code, reason | BR-20 條件成立時符合 |
-| [`run_group_basis`](#tbl-run_group_basis)　團險理算依據 | (run_id) | assignment_id, enrollment_id | BR-16 條件成立時符合 |
-| [`run_identities`](#tbl-run_identities)　理算採用身分查證 | (run_id, identity_entry_id, reviewed_at) | 全為主屬性 | BR-20 條件成立時符合 |
-| [`run_incidents`](#tbl-run_incidents)　理算採用事故 | (run_id, revision_id) | 全為主屬性 | BR-11 條件成立時符合 |
-| [`run_evidence`](#tbl-run_evidence)　理算憑據 | (run_id, evidence_id) | 全為主屬性 | BR-11 條件成立時符合 |
-| [`run_assessments`](#tbl-run_assessments)　理算採信認定 | (run_id,determination_id) | basis_role | BR-29 條件成立時符合 |
+|[`claim_calculations`](#tbl-claim_calculations)　理賠理算|(run_id)|review_unit_id, rule_version_id, basis_on, knowledge_at, calculated_at, snapshot_id, prepared_by|BR-11 條件成立時符合|
+|[`run_basis_dates`](#tbl-run_basis_dates)　理算基準日|(run_id, purpose, basis_on)|evidence_id|BR-20 條件成立時符合|
+|[`run_coverage_terms`](#tbl-run_coverage_terms)　理算採用承保條件|(run_id, coverage_term_id)|全為主屬性|BR-31 條件成立時符合|
+|[`run_clauses`](#tbl-run_clauses)　理算採用條款|(run_id, coverage_clause_id)|全為主屬性|BR-31 條件成立時符合|
+|[`run_terms`](#tbl-run_terms)　修改條款判斷|(run_id, modifier_id)|result_code, reason|BR-20 條件成立時符合|
+|[`run_group_basis`](#tbl-run_group_basis)　團險理算依據|(run_id)|assignment_id, enrollment_id|BR-16 條件成立時符合|
+|[`run_identities`](#tbl-run_identities)　理算採用身分查證|(run_id, identity_entry_id, reviewed_at)|全為主屬性|BR-20 條件成立時符合|
+|[`run_incidents`](#tbl-run_incidents)　理算採用事故|(run_id, revision_id)|全為主屬性|BR-11 條件成立時符合|
+|[`run_evidence`](#tbl-run_evidence)　理算憑據|(run_id, evidence_id)|全為主屬性|BR-11 條件成立時符合|
+|[`run_assessments`](#tbl-run_assessments)　理算採信認定|(run_id,determination_id)|basis_role|BR-29 條件成立時符合|
 
 <a id="nf-19a"></a>
 
@@ -8980,12 +9050,12 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`run_coverage_clocks`](#tbl-run_coverage_clocks)　理算保障時點 | (run_id) | basis_at, zone_name, evidence_id | BR-32 條件成立時符合 |
-| [`run_periods`](#tbl-run_periods)　理算契約期間 | (run_id) | span_id, schedule_id | BR-32 條件成立時符合 |
-| [`run_contract_values`](#tbl-run_contract_values)　理算契約價值 | (run_id, value_id) | 全為主屬性 | BR-32 條件成立時符合 |
-| [`run_event_groups`](#tbl-run_event_groups)　理算事件分組 | (run_id, event_group_id) | 全為主屬性 | BR-32 條件成立時符合 |
-| [`run_qualifications`](#tbl-run_qualifications)　理算持續資格 | (run_id, interval_id) | 全為主屬性 | BR-32 條件成立時符合 |
-| [`run_elections`](#tbl-run_elections)　理算給付選擇 | (run_id, election_id) | 全為主屬性 | BR-32 條件成立時符合 |
+|[`run_coverage_clocks`](#tbl-run_coverage_clocks)　理算保障時點|(run_id)|basis_at, zone_name, evidence_id|BR-32 條件成立時符合|
+|[`run_periods`](#tbl-run_periods)　理算契約期間|(run_id)|span_id, schedule_id|BR-32 條件成立時符合|
+|[`run_contract_values`](#tbl-run_contract_values)　理算契約價值|(run_id, value_id)|全為主屬性|BR-32 條件成立時符合|
+|[`run_event_groups`](#tbl-run_event_groups)　理算事件分組|(run_id, event_group_id)|全為主屬性|BR-32 條件成立時符合|
+|[`run_qualifications`](#tbl-run_qualifications)　理算持續資格|(run_id, interval_id)|全為主屬性|BR-32 條件成立時符合|
+|[`run_elections`](#tbl-run_elections)　理算給付選擇|(run_id, election_id)|全為主屬性|BR-32 條件成立時符合|
 
 <a id="nf-20"></a>
 
@@ -8993,15 +9063,15 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`calculation_inputs`](#tbl-calculation_inputs)　理算輸入 | (run_id, input_code, item_no) | number_value, code_value | BR-11 條件成立時符合 |
-| [`input_evidence`](#tbl-input_evidence)　理算輸入憑據 | (run_id, input_code, item_no, evidence_id) | 全為主屬性 | BR-20 條件成立時符合 |
-| [`calculation_items`](#tbl-calculation_items)　理算明細 | (run_id, line_no) | component_code, amount | BR-11 條件成立時符合 |
-| [`calculation_prior_awards`](#tbl-calculation_prior_awards)　理算引用的其他項目核定 | (run_id,source_decision_id) | line_no | BR-30 條件成立時符合 |
-| [`calculation_adjustments`](#tbl-calculation_adjustments)　理算調整 | (run_id, adjustment_no) | delta_amount, reason, actor_ref | BR-11 條件成立時符合 |
-| [`run_expenses`](#tbl-run_expenses)　理算認列費用 | (run_id, receipt_ref, line_no, encounter_id) | recognized | BR-19 條件成立時符合 |
-| [`benefit_eligibility_periods`](#tbl-benefit_eligibility_periods)　持續給付資格期間 | (run_id, valid_from) | valid_until, state_code | BR-11 條件成立時符合 |
-| [`run_limits`](#tbl-run_limits)　理算限額用量 | (run_id, account_ref) | target_usage, basis_ref | BR-19 條件成立時符合 |
-| [`limit_bases`](#tbl-limit_bases)　限額分攤依據 |(run_id,program_ref,evidence_id,source_line)|basis_on, usage_qty|通過¹|
+|[`calculation_inputs`](#tbl-calculation_inputs)　理算輸入|(run_id, input_code, item_no)|number_value, code_value|BR-11 條件成立時符合|
+|[`input_evidence`](#tbl-input_evidence)　理算輸入憑據|(run_id, input_code, item_no, evidence_id)|全為主屬性|BR-20 條件成立時符合|
+|[`calculation_items`](#tbl-calculation_items)　理算明細|(run_id, line_no)|component_code, amount|BR-11 條件成立時符合|
+|[`calculation_prior_awards`](#tbl-calculation_prior_awards)　理算引用的其他項目核定|(run_id,source_decision_id)|line_no|BR-30 條件成立時符合|
+|[`calculation_adjustments`](#tbl-calculation_adjustments)　理算調整|(run_id, adjustment_no)|delta_amount, reason, actor_ref|BR-11 條件成立時符合|
+|[`run_expenses`](#tbl-run_expenses)　理算認列費用|(run_id, receipt_ref, line_no, encounter_id)|recognized|BR-19 條件成立時符合|
+|[`benefit_eligibility_periods`](#tbl-benefit_eligibility_periods)　持續給付資格期間|(run_id, valid_from)|valid_until, state_code|BR-11 條件成立時符合|
+|[`run_limits`](#tbl-run_limits)　理算限額用量|(run_id, account_ref)|target_usage, basis_ref|BR-19 條件成立時符合|
+|[`limit_bases`](#tbl-limit_bases)　限額分攤依據|(run_id,program_ref,evidence_id,source_line)|basis_on, usage_qty|通過¹|
 
 <a id="nf-20a"></a>
 
@@ -9009,11 +9079,20 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`run_other_payments`](#tbl-run_other_payments)　理算採用他保給付 | (run_id, payment_id) | recognized | BR-32 條件成立時符合 |
-| [`coordination_shares`](#tbl-coordination_shares)　跨契約責任分攤 | (run_id, other_id) | priority_no, share_amount, refund_amount, evidence_id | BR-32 條件成立時符合 |
-| [`calculation_steps`](#tbl-calculation_steps)　理算運算步驟 | (run_id, step_no) | operation_code, rounding_code, result_value, line_no | BR-32 條件成立時符合 |
-| [`step_dependencies`](#tbl-step_dependencies)　理算步驟相依 | (run_id, step_no, operand_no) | prior_step | BR-32 條件成立時符合 |
-| [`step_inputs`](#tbl-step_inputs)　理算步驟原始輸入 | (run_id, step_no, operand_no) | input_code, item_no | BR-32 條件成立時符合 |
+|[`run_other_payments`](#tbl-run_other_payments)　理算採用他保給付|(run_id, payment_id)|recognized, exchange_evidence_id|BR-33 條件成立時符合|
+|[`coordination_shares`](#tbl-coordination_shares)　跨契約責任分攤|(run_id, other_id)|priority_no, share_amount, refund_amount, evidence_id|BR-32 條件成立時符合|
+|[`calculation_steps`](#tbl-calculation_steps)　理算運算步驟|(run_id, step_no)|operation_code, rounding_code, result_value, line_no|BR-32 條件成立時符合|
+|[`step_dependencies`](#tbl-step_dependencies)　理算步驟相依|(run_id, step_no, operand_no)|prior_step|BR-32 條件成立時符合|
+|[`step_inputs`](#tbl-step_inputs)　理算步驟原始輸入|(run_id, step_no, operand_no)|input_code, item_no|BR-32 條件成立時符合|
+
+<a id="nf-20b"></a>
+
+### 20b　分段理算與契約更正
+
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
+|---|---|---|---|
+|[`calculation_segments`](#tbl-calculation_segments)　理算期間明細|(run_id, step_no)|span_id, coverage_term_id, from_on, until_on|BR-33 條件成立時符合|
+|[`run_corrections`](#tbl-run_corrections)　理算採用更正|(run_id, coverage_term_id, evidence_id)|impact_code|BR-33 條件成立時符合|
 
 <a id="nf-21"></a>
 
@@ -9021,11 +9100,11 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`review_candidates`](#tbl-review_candidates)　候選手術 |(claim_id,coverage_id,benefit_ref,procedure_id)|evidence_id|通過¹|
-| [`candidate_results`](#tbl-candidate_results)　候選手術處理結果 |(claim_id,coverage_id,benefit_ref,procedure_id,reviewed_at)|review_unit_id, reason, reviewer_ref|通過¹|
-| [`run_reviews`](#tbl-run_reviews)　理算覆核 | (run_id, step_no) | stage_code, actor_ref, reviewed_at, authority_ref, result_code | BR-18 條件成立時符合 |
-| [`rule_conclusions`](#tbl-rule_conclusions)　規則建議結果 |(run_id)|outcome, evidence_id|通過¹|
-| [`decision_exceptions`](#tbl-decision_exceptions)　例外核准 |(run_id)|approved_code, authority_ref, reason, evidence_id|通過¹|
+|[`review_candidates`](#tbl-review_candidates)　候選手術|(claim_id,coverage_id,benefit_ref,procedure_id)|evidence_id|通過¹|
+|[`candidate_results`](#tbl-candidate_results)　候選手術處理結果|(claim_id,coverage_id,benefit_ref,procedure_id,reviewed_at)|review_unit_id, reason, reviewer_ref|通過¹|
+|[`run_reviews`](#tbl-run_reviews)　理算覆核|(run_id, step_no)|stage_code, actor_ref, reviewed_at, authority_ref, result_code|BR-18 條件成立時符合|
+|[`rule_conclusions`](#tbl-rule_conclusions)　規則建議結果|(run_id)|outcome, evidence_id|通過¹|
+|[`decision_exceptions`](#tbl-decision_exceptions)　例外核准|(run_id)|approved_code, authority_ref, reason, evidence_id|通過¹|
 
 <a id="nf-22"></a>
 
@@ -9033,16 +9112,16 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`claim_decisions`](#tbl-claim_decisions)　理賠決定 | (decision_id)、(run_id) | cash_entitlement, prior_decision_id, decided_at, decision_code, reason, reviewer_ref | BR-05 條件成立時符合 |
-| [`decision_evidence`](#tbl-decision_evidence)　理賠決定憑據 | (decision_id, evidence_id) | weight_code, reason | BR-10 條件成立時符合 |
-| [`decision_deaths`](#tbl-decision_deaths)　核賠採用身故查證 | (decision_id) | incident_party_id, checked_at | BR-06 條件成立時符合 |
-| [`decision_causes`](#tbl-decision_causes)　核賠採用事故原因 | (decision_id, incident_id, cause_code) | finding_code | BR-06 條件成立時符合 |
-| [`decision_findings`](#tbl-decision_findings)　核賠採用失能與長照認定 | (decision_id, finding_id) | basis_role | BR-06 條件成立時符合 |
-| [`decision_survival`](#tbl-decision_survival)　核賠採用生存查證 | (decision_id) | check_id | BR-06 條件成立時符合 |
-| [`decision_losses`](#tbl-decision_losses)　核定損失 | (decision_id, loss_id) | assessed_amount, liability_mode | BR-08 條件成立時符合 |
-| [`decision_seals`](#tbl-decision_seals)　理賠決定封存 | (decision_id) | sealed_at | BR-18 條件成立時符合 |
-| [`decision_notices`](#tbl-decision_notices)　理賠決定通知 | (decision_id, recipient_id, evidence_id) | 全為主屬性 | BR-21 條件成立時符合 |
-| [`limit_movements`](#tbl-limit_movements)　限額異動 | (decision_id, account_ref) | delta_amount | BR-11 條件成立時符合 |
+|[`claim_decisions`](#tbl-claim_decisions)　理賠決定|(decision_id)、(run_id)|cash_entitlement, prior_decision_id, decided_at, decision_code, reason, reviewer_ref|BR-05 條件成立時符合|
+|[`decision_evidence`](#tbl-decision_evidence)　理賠決定憑據|(decision_id, evidence_id)|weight_code, reason|BR-10 條件成立時符合|
+|[`decision_deaths`](#tbl-decision_deaths)　核賠採用身故查證|(decision_id)|incident_party_id, checked_at|BR-06 條件成立時符合|
+|[`decision_causes`](#tbl-decision_causes)　核賠採用事故原因|(decision_id, incident_id, cause_code)|finding_code|BR-06 條件成立時符合|
+|[`decision_findings`](#tbl-decision_findings)　核賠採用失能與長照認定|(decision_id, finding_id)|basis_role|BR-06 條件成立時符合|
+|[`decision_survival`](#tbl-decision_survival)　核賠採用生存查證|(decision_id)|check_id|BR-06 條件成立時符合|
+|[`decision_losses`](#tbl-decision_losses)　核定損失|(decision_id, loss_id)|assessed_amount, liability_mode|BR-08 條件成立時符合|
+|[`decision_seals`](#tbl-decision_seals)　理賠決定封存|(decision_id)|sealed_at|BR-18 條件成立時符合|
+|[`decision_notices`](#tbl-decision_notices)　理賠決定通知|(decision_id, recipient_id, evidence_id)|全為主屬性|BR-21 條件成立時符合|
+|[`limit_movements`](#tbl-limit_movements)　限額異動|(decision_id, account_ref)|delta_amount|BR-11 條件成立時符合|
 
 <a id="nf-22a"></a>
 
@@ -9050,10 +9129,20 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`limit_holds`](#tbl-limit_holds)　額度預占與保留 | (hold_id) 或 (account_ref, entitlement_ref) | evidence_id | BR-32 條件成立時符合 |
-| [`limit_hold_events`](#tbl-limit_hold_events)　額度保留異動 | (hold_id, recorded_at) | state_code, held_qty, decision_id, evidence_id | BR-32 條件成立時符合 |
-| [`coverage_amount_movements`](#tbl-coverage_amount_movements)　承保金額異動 | (movement_id) | coverage_term_id, amount_type, movement_kind, delta_amount, effective_at, recorded_at, decision_id, evidence_id | BR-32 條件成立時符合 |
-| [`decision_effects`](#tbl-decision_effects)　給付引致承保效力異動 | (coverage_id, effective_on, recorded_at) | decision_id, evidence_id | BR-32 條件成立時符合 |
+|[`limit_holds`](#tbl-limit_holds)　額度預占與保留|(hold_id) 或 (account_ref, entitlement_ref)|evidence_id|BR-32 條件成立時符合|
+|[`limit_hold_events`](#tbl-limit_hold_events)　額度保留異動|(hold_id, recorded_at)|state_code, held_qty, decision_id, evidence_id|BR-32 條件成立時符合|
+|[`coverage_amount_movements`](#tbl-coverage_amount_movements)　承保金額異動|(movement_id)|coverage_term_id, amount_type, movement_kind, delta_amount, effective_at, recorded_at, decision_id, evidence_id|BR-32 條件成立時符合|
+|[`decision_effects`](#tbl-decision_effects)　給付引致承保效力異動|(coverage_id, effective_on, recorded_at)|decision_id, evidence_id|BR-32 條件成立時符合|
+
+<a id="nf-22b"></a>
+
+### 22b　受益權分配決定與封存
+
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
+|---|---|---|---|
+|[`allocation_decisions`](#tbl-allocation_decisions)　分配決定|(decision_id)|award_id, prior_decision_id, decided_at, reviewer_ref, reason_code|BR-33 條件成立時符合|
+|[`allocation_evidence`](#tbl-allocation_evidence)　分配決定憑據|(decision_id, evidence_id)|全為主屬性|BR-33 條件成立時符合|
+|[`allocation_seals`](#tbl-allocation_seals)　分配封存|(decision_id)|sealed_at|BR-33 條件成立時符合|
 
 <a id="nf-23"></a>
 
@@ -9061,14 +9150,14 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`beneficiary_findings`](#tbl-beneficiary_findings)　給付權利人認定 | (decision_id, beneficiary_id) | basis_code, result_code, right_amount | BR-07 條件成立時符合 |
-| [`beneficiary_finding_evidence`](#tbl-beneficiary_finding_evidence)　給付權利認定憑據 | (decision_id, beneficiary_id, evidence_id) | 全為主屬性 | BR-10 條件成立時符合 |
-| [`benefit_obligations`](#tbl-benefit_obligations)　保險給付義務 |(obligation_id) 或 (review_unit_id,obligation_ref)|全為主屬性|通過¹|
-| [`period_rights`](#tbl-period_rights)　各版給付權利 |(decision_id,beneficiary_id,obligation_id)|amount|通過¹|
-| [`awarded_benefits`](#tbl-awarded_benefits)　核定給付內容 | (benefit_id)、(decision_id, benefit_kind) | 全為主屬性 | BR-12 條件成立時符合 |
-| [`premium_waivers`](#tbl-premium_waivers)　保費豁免 | (benefit_id, premium_ref, starts_on) | ends_before | BR-06 條件成立時符合 |
-| [`waiver_events`](#tbl-waiver_events)　豁免狀態異動 | (benefit_id, premium_ref, starts_on, effective_on) | state_code, evidence_id | BR-21 條件成立時符合 |
-| [`fund_redemptions`](#tbl-fund_redemptions)　基金贖回 | (trade_ref) | decision_id, fund_ref, valuation_on, units, proceeds | BR-06 條件成立時符合 |
+|[`beneficiary_findings`](#tbl-beneficiary_findings)　給付權利人認定|(decision_id, beneficiary_id)|basis_code, result_code, right_amount|BR-33 條件成立時符合|
+|[`beneficiary_finding_evidence`](#tbl-beneficiary_finding_evidence)　給付權利認定憑據|(decision_id, beneficiary_id, evidence_id)|全為主屬性|BR-33 條件成立時符合|
+|[`benefit_obligations`](#tbl-benefit_obligations)　保險給付義務|(obligation_id) 或 (review_unit_id,obligation_ref)|全為主屬性|通過¹|
+|[`period_rights`](#tbl-period_rights)　各版給付權利|(decision_id, beneficiary_id, obligation_id)|amount|BR-33 條件成立時符合|
+|[`awarded_benefits`](#tbl-awarded_benefits)　核定給付內容|(benefit_id) 或 (decision_id, benefit_kind)|全為主屬性|BR-33 條件成立時符合|
+|[`premium_waivers`](#tbl-premium_waivers)　保費豁免|(benefit_id, premium_ref, starts_on)|ends_before|BR-06 條件成立時符合|
+|[`waiver_events`](#tbl-waiver_events)　豁免狀態異動|(benefit_id, premium_ref, starts_on, effective_on)|state_code, evidence_id|BR-21 條件成立時符合|
+|[`fund_redemptions`](#tbl-fund_redemptions)　基金贖回|(trade_ref)|decision_id, fund_ref, valuation_on, units, proceeds|BR-06 條件成立時符合|
 
 <a id="nf-23a"></a>
 
@@ -9076,8 +9165,8 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`security_interests`](#tbl-security_interests)　標的擔保權 | (interest_id) | subject_id, creditor_id, debtor_id, evidence_id | BR-32 條件成立時符合 |
-| [`priority_settlements`](#tbl-priority_settlements)　優先清償明細 | (decision_id, interest_id) | priority_no, outstanding, allocated, evidence_id | BR-32 條件成立時符合 |
+|[`security_interests`](#tbl-security_interests)　標的擔保權|(interest_id)|subject_id, creditor_id, debtor_id, evidence_id|BR-32 條件成立時符合|
+|[`priority_settlements`](#tbl-priority_settlements)　優先清償明細|(decision_id, interest_id)|priority_no, outstanding, allocated, evidence_id|BR-33 條件成立時符合|
 
 <a id="nf-24"></a>
 
@@ -9085,12 +9174,12 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`benefit_installments`](#tbl-benefit_installments)　保險給付期次 | (installment_id)、(benefit_id, installment_no) | due_on, approved_amount, entitlement_on, obligation_id | BR-07 條件成立時符合 |
-| [`installment_survival`](#tbl-installment_survival)　期次生存查證 | (installment_id, check_id) | 全為主屬性 | BR-07 條件成立時符合 |
-| [`installment_findings`](#tbl-installment_findings)　期次失能與長照認定 | (installment_id, finding_id) | 全為主屬性 | BR-07 條件成立時符合 |
-| [`installment_events`](#tbl-installment_events)　期次付款管制 | (installment_id, event_no) | state_code, evidence_id | BR-21 條件成立時符合 |
-| [`benefit_allocations`](#tbl-benefit_allocations)　給付權利人分配明細 | (allocation_id)、(installment_id, beneficiary_id) | principal | BR-07 條件成立時符合 |
-| [`settlement_adjustments`](#tbl-settlement_adjustments)　給付結算調整 | (allocation_id, adjustment_ref) | adjustment_code, amount | BR-07 條件成立時符合 |
+|[`benefit_installments`](#tbl-benefit_installments)　保險給付期次|(installment_id)、(benefit_id, installment_no)|due_on, approved_amount, entitlement_on, obligation_id|BR-07 條件成立時符合|
+|[`installment_survival`](#tbl-installment_survival)　期次生存查證|(installment_id, check_id)|全為主屬性|BR-07 條件成立時符合|
+|[`installment_findings`](#tbl-installment_findings)　期次失能與長照認定|(installment_id, finding_id)|全為主屬性|BR-07 條件成立時符合|
+|[`installment_events`](#tbl-installment_events)　期次付款管制|(installment_id, event_no)|state_code, evidence_id|BR-21 條件成立時符合|
+|[`benefit_allocations`](#tbl-benefit_allocations)　給付權利人分配明細|(allocation_id)、(installment_id, beneficiary_id)|principal|BR-07 條件成立時符合|
+|[`settlement_adjustments`](#tbl-settlement_adjustments)　給付結算調整|(allocation_id, adjustment_ref)|adjustment_code, amount|BR-07 條件成立時符合|
 
 <a id="nf-25"></a>
 
@@ -9098,10 +9187,21 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`late_interest_calculations`](#tbl-late_interest_calculations)　遲延利息理算 |(calculation_id) 或 (allocation_id,calculated_at)|deadline_id, until_on, evidence_id|通過¹|
-| [`interest_suspensions`](#tbl-interest_suspensions)　停計期間 |(calculation_id,from_on)|until_on, reason_code, evidence_id|通過¹|
-| [`interest_segments`](#tbl-interest_segments)　計息區段 |(calculation_id,from_on)|until_on, principal, annual_rate, amount|通過¹|
-| [`late_interest_decisions`](#tbl-late_interest_decisions)　遲延利息核定 |(calculation_id)|decided_at, reviewer_ref, amount, reason, authorization_ref|通過¹|
+|[`late_interest_calculations`](#tbl-late_interest_calculations)　遲延利息理算|(calculation_id) 或 (allocation_id,calculated_at)|deadline_id, until_on, evidence_id|通過¹|
+|[`interest_suspensions`](#tbl-interest_suspensions)　停計期間|(calculation_id,from_on)|until_on, reason_code, evidence_id|通過¹|
+|[`interest_segments`](#tbl-interest_segments)　計息區段|(calculation_id,from_on)|until_on, principal, annual_rate, amount|通過¹|
+|[`late_interest_decisions`](#tbl-late_interest_decisions)　遲延利息核定|(calculation_id)|decided_at, reviewer_ref, amount, reason, authorization_ref|通過¹|
+
+<a id="nf-25a"></a>
+
+### 25a　債權抵銷與付款前結算
+
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
+|---|---|---|---|
+|[`offset_debts`](#tbl-offset_debts)　可抵銷債權|(debt_id) 或 (debt_ref)|debtor_id, debt_kind, currency_code, amount, evidence_id|BR-33 條件成立時符合|
+|[`offset_applications`](#tbl-offset_applications)　債權抵銷明細|(allocation_id, adjustment_ref)|debt_id, effective_on|BR-33 條件成立時符合|
+|[`settlements`](#tbl-settlements)　結算核准|(settlement_id)|approved_at, approver_ref|BR-33 條件成立時符合|
+|[`settlement_items`](#tbl-settlement_items)　結算明細|(settlement_id, allocation_id)|principal_open, interest_open|BR-33 條件成立時符合|
 
 <a id="nf-26"></a>
 
@@ -9109,15 +9209,15 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`settlement_authorizations`](#tbl-settlement_authorizations)　結算調整授權 | (authorization_ref) | allocation_id, adjustment_code, amount, approver_ref, evidence_id, accrual_from, accrual_until | BR-21 條件成立時符合 |
-| [`fx_confirmations`](#tbl-fx_confirmations)　匯率確認 | (instruction_id) | rate, rounding_scale, evidence_id | BR-21 條件成立時符合 |
-| [`payment_instructions`](#tbl-payment_instructions)　付款指示 | (instruction_id)、(idempotency_key) | payee_id, currency_code, requested_amount | BR-13 條件成立時符合 |
-| [`instruction_lines`](#tbl-instruction_lines)　付款指示明細 | (instruction_id, allocation_id) | reserved_amount, interest_amount | BR-13 條件成立時符合 |
-| [`payment_events`](#tbl-payment_events)　付款狀態異動 | (instruction_id, event_no) | state_code, occurred_at, actor_ref, reason | BR-12 條件成立時符合 |
-| [`payouts`](#tbl-payouts)　實際付款 | (payment_ref)、(instruction_id) | payee_id, paid_on, currency_code, paid_amount | BR-07 條件成立時符合 |
-| [`payout_lines`](#tbl-payout_lines)　實付明細 | (payment_ref, allocation_id) | settled_amount | BR-07 條件成立時符合 |
-| [`payout_reversals`](#tbl-payout_reversals)　付款沖正 | (payment_ref)、(reversal_ref) | reversed_on, reason | BR-13 條件成立時符合 |
-| [`interest_returns`](#tbl-interest_returns)　溢付利息收回 |(receipt_ref)|allocation_id, received_on, amount|通過¹|
+|[`settlement_authorizations`](#tbl-settlement_authorizations)　結算調整授權|(authorization_ref)|allocation_id, adjustment_code, amount, approver_ref, evidence_id, accrual_from, accrual_until|BR-21 條件成立時符合|
+|[`fx_confirmations`](#tbl-fx_confirmations)　匯率確認|(instruction_id)|rate, rounding_scale, evidence_id|BR-21 條件成立時符合|
+|[`payment_instructions`](#tbl-payment_instructions)　付款指示|(instruction_id)、(idempotency_key)|payee_id, currency_code, requested_amount|BR-13 條件成立時符合|
+|[`instruction_lines`](#tbl-instruction_lines)　付款指示明細|(instruction_id, allocation_id)|reserved_amount, interest_amount, settlement_id|BR-33 條件成立時符合|
+|[`payment_events`](#tbl-payment_events)　付款狀態異動|(instruction_id, event_no)|state_code, occurred_at, actor_ref, reason|BR-12 條件成立時符合|
+|[`payouts`](#tbl-payouts)　實際付款|(payment_ref)、(instruction_id)|payee_id, paid_on, currency_code, paid_amount|BR-07 條件成立時符合|
+|[`payout_lines`](#tbl-payout_lines)　實付明細|(payment_ref, allocation_id)|settled_amount|BR-07 條件成立時符合|
+|[`payout_reversals`](#tbl-payout_reversals)　付款沖正|(payment_ref)、(reversal_ref)|reversed_on, reason|BR-13 條件成立時符合|
+|[`interest_returns`](#tbl-interest_returns)　溢付利息收回|(receipt_ref)|allocation_id, received_on, amount|通過¹|
 
 <a id="nf-26a"></a>
 
@@ -9125,7 +9225,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`payout_effects`](#tbl-payout_effects)　實付引致承保效力異動 | (coverage_id, effective_on, recorded_at) | payment_ref, allocation_id, evidence_id | BR-32 條件成立時符合 |
+|[`payout_effects`](#tbl-payout_effects)　實付引致承保效力異動|(coverage_id, effective_on, recorded_at)|payment_ref, allocation_id, evidence_id|BR-32 條件成立時符合|
 
 <a id="nf-27"></a>
 
@@ -9133,14 +9233,22 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`claim_recoveries`](#tbl-claim_recoveries)　理賠回收 | (recovery_id) | review_unit_id, recovery_kind, counterparty_id, basis_ref, expected_amount | BR-13 條件成立時符合 |
-| [`decision_recoveries`](#tbl-decision_recoveries)　改判追收 | (recovery_id) | decision_id | BR-13 條件成立時符合 |
-| [`recovery_sources`](#tbl-recovery_sources)　追收來源 | (recovery_id, payment_ref, allocation_id) | amount | BR-19 條件成立時符合 |
-| [`decision_offsets`](#tbl-decision_offsets)　改判沖減 | (allocation_id, adjustment_ref) | decision_id | BR-13 條件成立時符合 |
-| [`collection_authorities`](#tbl-collection_authorities)　代領授權 | (instruction_id, allocation_id, evidence_id) | 全為主屬性 | BR-19 條件成立時符合 |
-| [`recovery_releases`](#tbl-recovery_releases)　追收沖銷 |(decision_id,recovery_id,payment_ref,allocation_id)|amount|通過¹|
-| [`recovery_receipts`](#tbl-recovery_receipts)　理賠回收款實收 | (receipt_key) | recovery_id, received_on, amount | BR-13 條件成立時符合 |
-| [`recovery_applications`](#tbl-recovery_applications)　回收款分攤 |(receipt_key,payment_ref,allocation_id)|amount|通過¹|
+|[`claim_recoveries`](#tbl-claim_recoveries)　理賠回收|(recovery_id)|review_unit_id, recovery_kind, counterparty_id, basis_ref, expected_amount|BR-13 條件成立時符合|
+|[`decision_recoveries`](#tbl-decision_recoveries)　改判追收|(recovery_id)|decision_id|BR-33 條件成立時符合|
+|[`recovery_sources`](#tbl-recovery_sources)　追收來源|(recovery_id, payment_ref, allocation_id)|amount|BR-19 條件成立時符合|
+|[`decision_offsets`](#tbl-decision_offsets)　改判沖減|(allocation_id, adjustment_ref)|decision_id|BR-33 條件成立時符合|
+|[`collection_authorities`](#tbl-collection_authorities)　代領授權|(instruction_id, allocation_id, evidence_id)|全為主屬性|BR-19 條件成立時符合|
+|[`recovery_releases`](#tbl-recovery_releases)　追收沖銷|(decision_id, recovery_id, payment_ref, allocation_id)|amount|BR-33 條件成立時符合|
+|[`recovery_receipts`](#tbl-recovery_receipts)　理賠回收款實收|(receipt_key)|recovery_id, received_on, amount|BR-13 條件成立時符合|
+|[`recovery_applications`](#tbl-recovery_applications)　回收款分攤|(receipt_key,payment_ref,allocation_id)|amount|通過¹|
+
+<a id="nf-27a"></a>
+
+### 27a　未付權利移轉
+
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
+|---|---|---|---|
+|[`entitlement_transfers`](#tbl-entitlement_transfers)　未付權利移轉明細|(allocation_id, adjustment_ref, destination_id)|amount|BR-33 條件成立時符合|
 
 <a id="nf-28"></a>
 
@@ -9148,12 +9256,12 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`journal_entries`](#tbl-journal_entries)　會計分錄 | (journal_id)、(source_ref) | posted_on | BR-14 條件成立時符合 |
-| [`journal_lines`](#tbl-journal_lines)　分錄明細 | (journal_id, line_no) | account_code, currency_code, signed_amount | BR-14 條件成立時符合 |
-| [`review_cases`](#tbl-review_cases)　審查事項 | (review_id) | review_unit_id, review_kind, opened_at | BR-14 條件成立時符合 |
-| [`review_evidence`](#tbl-review_evidence)　審查憑據 | (review_id, evidence_id) | 全為主屬性 | BR-21 條件成立時符合 |
-| [`review_decisions`](#tbl-review_decisions)　審查所涉原決定 | (review_id) | decision_id | BR-18 條件成立時符合 |
-| [`review_outcomes`](#tbl-review_outcomes)　審查結論 | (review_id) | closed_at, result_code, replacement_id | BR-14 條件成立時符合 |
+|[`journal_entries`](#tbl-journal_entries)　會計分錄|(journal_id)、(source_ref)|posted_on|BR-14 條件成立時符合|
+|[`journal_lines`](#tbl-journal_lines)　分錄明細|(journal_id, line_no)|account_code, currency_code, signed_amount|BR-14 條件成立時符合|
+|[`review_cases`](#tbl-review_cases)　審查事項|(review_id)|review_unit_id, review_kind, opened_at|BR-14 條件成立時符合|
+|[`review_evidence`](#tbl-review_evidence)　審查憑據|(review_id, evidence_id)|全為主屬性|BR-21 條件成立時符合|
+|[`review_decisions`](#tbl-review_decisions)　審查所涉原決定|(review_id)|decision_id|BR-18 條件成立時符合|
+|[`review_outcomes`](#tbl-review_outcomes)　審查結論|(review_id)|closed_at, result_code, replacement_id|BR-14 條件成立時符合|
 
 <a id="checks"></a>
 
@@ -9337,3105 +9445,3235 @@ order by e.received_at, e.evidence_id;
 ```sql
 -- 1 主體與組織 · parties　主體
 create table parties (
-    party_id uuid not null,
-    party_kind text not null,
-    display_name text not null,
-    lock_version bigint not null default 1,
-    primary key (party_id),
-    check (btrim(party_kind) <> ''),
-    check (btrim(display_name) <> ''),
-    check (party_kind in ('PERSON','ORG')),
-    check (lock_version >= 1)
+  party_id uuid not null,
+  party_kind text not null,
+  display_name text not null,
+  lock_version bigint not null default 1,
+  primary key (party_id),
+  check (btrim(party_kind) <> ''),
+  check (btrim(display_name) <> ''),
+  check (party_kind in ('PERSON','ORG')),
+  check (lock_version >= 1)
 );
 
 -- 1 主體與組織 · persons　自然人
 create table persons (
-    party_id uuid not null,
-    birth_date date,
-    gender_code text,
-    lock_version bigint not null default 1,
-    primary key (party_id),
-    foreign key (party_id) references parties (party_id) on delete restrict,
-    check (btrim(gender_code) <> ''),
-    check (lock_version >= 1)
+  party_id uuid not null,
+  birth_date date,
+  gender_code text,
+  lock_version bigint not null default 1,
+  primary key (party_id),
+  foreign key (party_id) references parties (party_id) on delete restrict,
+  check (btrim(gender_code) <> ''),
+  check (lock_version >= 1)
 );
 
 -- 1 主體與組織 · party_identifiers　主體識別資料
 create table party_identifiers (
-    party_id uuid not null,
-    identifier_scheme text not null,
-    identifier_value text not null,
-    primary key (party_id, identifier_scheme, identifier_value),
-    foreign key (party_id) references parties (party_id) on delete restrict,
-    check (btrim(identifier_scheme) <> ''),
-    check (btrim(identifier_value) <> '')
+  party_id uuid not null,
+  identifier_scheme text not null,
+  identifier_value text not null,
+  primary key (party_id, identifier_scheme, identifier_value),
+  foreign key (party_id) references parties (party_id) on delete restrict,
+  check (btrim(identifier_scheme) <> ''),
+  check (btrim(identifier_value) <> '')
 );
 
 -- 1 主體與組織 · organizations　組織
 create table organizations (
-    party_id uuid not null,
-    primary key (party_id),
-    foreign key (party_id) references parties (party_id) on delete restrict
+  party_id uuid not null,
+  primary key (party_id),
+  foreign key (party_id) references parties (party_id) on delete restrict
 );
 
 -- 1 主體與組織 · organization_units　組織單位
 create table organization_units (
-    unit_id uuid not null,
-    organization_id uuid not null,
-    unit_code text not null,
-    primary key (unit_id),
-    unique (organization_id, unit_code),
-    foreign key (organization_id) references organizations (party_id) on delete restrict,
-    check (btrim(unit_code) <> '')
+  unit_id uuid not null,
+  organization_id uuid not null,
+  unit_code text not null,
+  primary key (unit_id),
+  unique (organization_id, unit_code),
+  foreign key (organization_id) references organizations (party_id) on delete restrict,
+  check (btrim(unit_code) <> '')
 );
 
 -- 1 主體與組織 · unit_names　單位名稱
 create table unit_names (
-    unit_id uuid not null,
-    valid_from date not null,
-    recorded_at timestamptz not null,
-    unit_name text not null,
-    primary key (unit_id, valid_from, recorded_at),
-    foreign key (unit_id) references organization_units (unit_id) on delete restrict,
-    check (btrim(unit_name) <> '')
+  unit_id uuid not null,
+  valid_from date not null,
+  recorded_at timestamptz not null,
+  unit_name text not null,
+  primary key (unit_id, valid_from, recorded_at),
+  foreign key (unit_id) references organization_units (unit_id) on delete restrict,
+  check (btrim(unit_name) <> '')
 );
 
 -- 1 主體與組織 · organization_unit_relations　單位關聯
 create table organization_unit_relations (
-    child_unit_id uuid not null,
-    valid_from date not null,
-    recorded_at timestamptz not null,
-    parent_unit_id uuid,
-    primary key (child_unit_id, valid_from, recorded_at),
-    foreign key (child_unit_id) references organization_units (unit_id) on delete restrict,
-    foreign key (parent_unit_id) references organization_units (unit_id) on delete restrict,
-    check (parent_unit_id <> child_unit_id)
+  child_unit_id uuid not null,
+  valid_from date not null,
+  recorded_at timestamptz not null,
+  parent_unit_id uuid,
+  primary key (child_unit_id, valid_from, recorded_at),
+  foreign key (child_unit_id) references organization_units (unit_id) on delete restrict,
+  foreign key (parent_unit_id) references organization_units (unit_id) on delete restrict,
+  check (parent_unit_id <> child_unit_id)
 );
 
 -- 1 主體與組織 · party_roles　組織角色
 create table party_roles (
-    party_id uuid not null,
-    organization_id uuid not null,
-    role_code text not null,
-    valid_from date not null,
-    recorded_at timestamptz not null,
-    valid_until date,
-    primary key (party_id, organization_id, role_code, valid_from, recorded_at),
-    foreign key (party_id) references parties (party_id) on delete restrict,
-    foreign key (organization_id) references organizations (party_id) on delete restrict,
-    check (btrim(role_code) <> ''),
-    check (valid_until is null or valid_until >= valid_from)
+  party_id uuid not null,
+  organization_id uuid not null,
+  role_code text not null,
+  valid_from date not null,
+  recorded_at timestamptz not null,
+  valid_until date,
+  primary key (party_id, organization_id, role_code, valid_from, recorded_at),
+  foreign key (party_id) references parties (party_id) on delete restrict,
+  foreign key (organization_id) references organizations (party_id) on delete restrict,
+  check (btrim(role_code) <> ''),
+  check (valid_until is null or valid_until >= valid_from)
 );
 
 -- 1 主體與組織 · party_assignments　任職及成員歸屬
 create table party_assignments (
-    assignment_id uuid not null,
-    party_id uuid not null,
-    unit_id uuid not null,
-    assignment_code text not null,
-    valid_from date not null,
-    recorded_at timestamptz not null,
-    valid_until date,
-    primary key (assignment_id),
-    unique (party_id, unit_id, assignment_code, valid_from, recorded_at),
-    foreign key (party_id) references persons (party_id) on delete restrict,
-    foreign key (unit_id) references organization_units (unit_id) on delete restrict,
-    check (btrim(assignment_code) <> ''),
-    check (valid_until is null or valid_until >= valid_from)
+  assignment_id uuid not null,
+  party_id uuid not null,
+  unit_id uuid not null,
+  assignment_code text not null,
+  valid_from date not null,
+  recorded_at timestamptz not null,
+  valid_until date,
+  primary key (assignment_id),
+  unique (party_id, unit_id, assignment_code, valid_from, recorded_at),
+  foreign key (party_id) references persons (party_id) on delete restrict,
+  foreign key (unit_id) references organization_units (unit_id) on delete restrict,
+  check (btrim(assignment_code) <> ''),
+  check (valid_until is null or valid_until >= valid_from)
 );
 
 -- 2 憑據與身分查證 · evidence_sources　憑據來源
 create table evidence_sources (
-    source_code text not null,
-    source_name text not null,
-    lock_version bigint not null default 1,
-    primary key (source_code),
-    check (btrim(source_code) <> ''),
-    check (btrim(source_name) <> ''),
-    check (lock_version >= 1)
+  source_code text not null,
+  source_name text not null,
+  lock_version bigint not null default 1,
+  primary key (source_code),
+  check (btrim(source_code) <> ''),
+  check (btrim(source_name) <> ''),
+  check (lock_version >= 1)
 );
 
 -- 2 憑據與身分查證 · evidence_types　憑據類別
 create table evidence_types (
-    type_code text not null,
-    type_name text not null,
-    lock_version bigint not null default 1,
-    primary key (type_code),
-    check (btrim(type_code) <> ''),
-    check (btrim(type_name) <> ''),
-    check (lock_version >= 1)
+  type_code text not null,
+  type_name text not null,
+  lock_version bigint not null default 1,
+  primary key (type_code),
+  check (btrim(type_code) <> ''),
+  check (btrim(type_name) <> ''),
+  check (lock_version >= 1)
 );
 
 -- 2 憑據與身分查證 · evidence_records　來源憑據
 create table evidence_records (
-    evidence_id uuid not null,
-    source_code text not null,
-    source_ref text not null,
-    version_ref text not null,
-    type_code text not null,
-    issuer_party_id uuid,
-    received_at timestamptz not null,
-    primary key (evidence_id),
-    unique (source_code, source_ref, version_ref),
-    foreign key (source_code) references evidence_sources (source_code) on delete restrict,
-    foreign key (type_code) references evidence_types (type_code) on delete restrict,
-    foreign key (issuer_party_id) references parties (party_id) on delete restrict,
-    check (btrim(source_code) <> ''),
-    check (btrim(source_ref) <> ''),
-    check (btrim(version_ref) <> ''),
-    check (btrim(type_code) <> '')
+  evidence_id uuid not null,
+  source_code text not null,
+  source_ref text not null,
+  version_ref text not null,
+  type_code text not null,
+  issuer_party_id uuid,
+  received_at timestamptz not null,
+  primary key (evidence_id),
+  unique (source_code, source_ref, version_ref),
+  foreign key (source_code) references evidence_sources (source_code) on delete restrict,
+  foreign key (type_code) references evidence_types (type_code) on delete restrict,
+  foreign key (issuer_party_id) references parties (party_id) on delete restrict,
+  check (btrim(source_code) <> ''),
+  check (btrim(source_ref) <> ''),
+  check (btrim(version_ref) <> ''),
+  check (btrim(type_code) <> '')
 );
 
 -- 2 憑據與身分查證 · identity_evidence　待查證身分記載
 create table identity_evidence (
-    identity_entry_id uuid not null,
-    evidence_id uuid not null,
-    entry_no integer not null,
-    party_kind text not null,
-    identifier_scheme text not null,
-    identifier_value text not null,
-    birth_date date,
-    gender_code text,
-    primary key (identity_entry_id),
-    unique (evidence_id, entry_no),
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-    check (entry_no > 0),
-    check (btrim(party_kind) <> ''),
-    check (btrim(identifier_scheme) <> ''),
-    check (btrim(identifier_value) <> ''),
-    check (btrim(gender_code) <> ''),
-    check (party_kind in ('PERSON','ORG')),
-    check (party_kind = 'PERSON' or (birth_date is null and gender_code is null))
+  identity_entry_id uuid not null,
+  evidence_id uuid not null,
+  entry_no integer not null,
+  party_kind text not null,
+  identifier_scheme text not null,
+  identifier_value text not null,
+  birth_date date,
+  gender_code text,
+  primary key (identity_entry_id),
+  unique (evidence_id, entry_no),
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+  check (entry_no > 0),
+  check (btrim(party_kind) <> ''),
+  check (btrim(identifier_scheme) <> ''),
+  check (btrim(identifier_value) <> ''),
+  check (btrim(gender_code) <> ''),
+  check (party_kind in ('PERSON','ORG')),
+  check (party_kind = 'PERSON' or (birth_date is null and gender_code is null))
 );
 
 -- 2 憑據與身分查證 · identity_reviews　身分查證結果
 create table identity_reviews (
-    identity_entry_id uuid not null,
-    reviewed_at timestamptz not null,
-    party_id uuid,
-    reviewer_ref text not null,
-    reason text not null,
-    primary key (identity_entry_id, reviewed_at),
-    foreign key (identity_entry_id) references identity_evidence (identity_entry_id) on delete restrict,
-    foreign key (party_id) references parties (party_id) on delete restrict,
-    check (btrim(reviewer_ref) <> ''),
-    check (btrim(reason) <> '')
+  identity_entry_id uuid not null,
+  reviewed_at timestamptz not null,
+  party_id uuid,
+  reviewer_ref text not null,
+  reason text not null,
+  primary key (identity_entry_id, reviewed_at),
+  foreign key (identity_entry_id) references identity_evidence (identity_entry_id) on delete restrict,
+  foreign key (party_id) references parties (party_id) on delete restrict,
+  check (btrim(reviewer_ref) <> ''),
+  check (btrim(reason) <> '')
 );
 
 -- 2 憑據與身分查證 · identity_review_evidence　身分查證憑據
 create table identity_review_evidence (
-    identity_entry_id uuid not null,
-    reviewed_at timestamptz not null,
-    evidence_id uuid not null,
-    primary key (identity_entry_id, reviewed_at, evidence_id),
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-    foreign key (identity_entry_id, reviewed_at) references identity_reviews (identity_entry_id, reviewed_at) on delete restrict
+  identity_entry_id uuid not null,
+  reviewed_at timestamptz not null,
+  evidence_id uuid not null,
+  primary key (identity_entry_id, reviewed_at, evidence_id),
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+  foreign key (identity_entry_id, reviewed_at) references identity_reviews (identity_entry_id, reviewed_at) on delete restrict
 );
 
 -- 3 契約與承保對象 · policies　保單
 create table policies (
-    policy_id uuid not null,
-    policy_no text not null check (policy_no=btrim(policy_no) and policy_no<>''),
-    lock_version bigint not null default 1 check (lock_version>=1),
-    primary key (policy_id),
-    unique (policy_no)
+  policy_id uuid not null,
+  policy_no text not null check (policy_no=btrim(policy_no) and policy_no<>''),
+  lock_version bigint not null default 1 check (lock_version>=1),
+  primary key (policy_id),
+  unique (policy_no)
 );
 
 -- 3 契約與承保對象 · policy_roles　保險契約關係人
 create table policy_roles (
-    policy_id uuid not null,
-    party_id uuid not null,
-    role_code text not null check (btrim(role_code)<>''),
-    effective_on date not null,
-    recorded_at timestamptz not null,
-    is_active boolean not null,
-    primary key (policy_id,party_id,role_code,effective_on,recorded_at),
-    foreign key (policy_id) references policies (policy_id),
-    foreign key (party_id) references parties (party_id)
+  policy_id uuid not null,
+  party_id uuid not null,
+  role_code text not null check (btrim(role_code)<>''),
+  effective_on date not null,
+  recorded_at timestamptz not null,
+  is_active boolean not null,
+  primary key (policy_id,party_id,role_code,effective_on,recorded_at),
+  foreign key (policy_id) references policies (policy_id),
+  foreign key (party_id) references parties (party_id)
 );
 
 -- 3 契約與承保對象 · risk_objects　實體財物
 create table risk_objects (
-    object_id uuid not null,
-    object_kind text not null,
-    object_ref text not null,
-    lock_version bigint not null default 1,
-    primary key (object_id),
-    unique (object_kind, object_ref),
-    check (btrim(object_kind) <> ''),
-    check (btrim(object_ref) <> ''),
-    check (lock_version >= 1)
+  object_id uuid not null,
+  object_kind text not null,
+  object_ref text not null,
+  lock_version bigint not null default 1,
+  primary key (object_id),
+  unique (object_kind, object_ref),
+  check (btrim(object_kind) <> ''),
+  check (btrim(object_ref) <> ''),
+  check (lock_version >= 1)
 );
 
 -- 3 契約與承保對象 · insured_subjects　保險標的
 create table insured_subjects (
-    subject_id uuid not null,
-    subject_type text not null,
-    primary key (subject_id),
-    check (btrim(subject_type) <> ''),
-    check (subject_type in ('PARTY','PROPERTY','LIABILITY','INTEREST','GROUP'))
+  subject_id uuid not null,
+  subject_type text not null,
+  primary key (subject_id),
+  check (btrim(subject_type) <> ''),
+  check (subject_type in ('PARTY','PROPERTY','LIABILITY','INTEREST','GROUP'))
 );
 
 -- 3 契約與承保對象 · subject_parties　主體標的
 create table subject_parties (
-    subject_id uuid not null,
-    party_id uuid not null,
-    primary key (subject_id),
-    unique (party_id),
-    foreign key (subject_id) references insured_subjects (subject_id) on delete restrict,
-    foreign key (party_id) references parties (party_id) on delete restrict
+  subject_id uuid not null,
+  party_id uuid not null,
+  primary key (subject_id),
+  unique (party_id),
+  foreign key (subject_id) references insured_subjects (subject_id) on delete restrict,
+  foreign key (party_id) references parties (party_id) on delete restrict
 );
 
 -- 3 契約與承保對象 · subject_properties　財物標的
 create table subject_properties (
-    subject_id uuid not null,
-    object_id uuid not null,
-    primary key (subject_id),
-    unique (object_id),
-    foreign key (subject_id) references insured_subjects (subject_id) on delete restrict,
-    foreign key (object_id) references risk_objects (object_id) on delete restrict
+  subject_id uuid not null,
+  object_id uuid not null,
+  primary key (subject_id),
+  unique (object_id),
+  foreign key (subject_id) references insured_subjects (subject_id) on delete restrict,
+  foreign key (object_id) references risk_objects (object_id) on delete restrict
 );
 
 -- 3 契約與承保對象 · subject_liabilities　法律責任標的
 create table subject_liabilities (
-    subject_id uuid not null,
-    party_id uuid not null,
-    scope_ref text not null,
-    primary key (subject_id),
-    unique (party_id, scope_ref),
-    foreign key (subject_id) references insured_subjects (subject_id) on delete restrict,
-    foreign key (party_id) references parties (party_id) on delete restrict,
-    check (btrim(scope_ref) <> '')
+  subject_id uuid not null,
+  party_id uuid not null,
+  scope_ref text not null,
+  primary key (subject_id),
+  unique (party_id, scope_ref),
+  foreign key (subject_id) references insured_subjects (subject_id) on delete restrict,
+  foreign key (party_id) references parties (party_id) on delete restrict,
+  check (btrim(scope_ref) <> '')
 );
 
 -- 3 契約與承保對象 · subject_interests　經濟利益標的
 create table subject_interests (
-    subject_id uuid not null,
-    party_id uuid not null,
-    interest_ref text not null,
-    primary key (subject_id),
-    unique (party_id, interest_ref),
-    foreign key (subject_id) references insured_subjects (subject_id) on delete restrict,
-    foreign key (party_id) references parties (party_id) on delete restrict,
-    check (btrim(interest_ref) <> '')
+  subject_id uuid not null,
+  party_id uuid not null,
+  interest_ref text not null,
+  primary key (subject_id),
+  unique (party_id, interest_ref),
+  foreign key (subject_id) references insured_subjects (subject_id) on delete restrict,
+  foreign key (party_id) references parties (party_id) on delete restrict,
+  check (btrim(interest_ref) <> '')
 );
 
 -- 3 契約與承保對象 · subject_groups　群體標的
 create table subject_groups (
-    subject_id uuid not null,
-    rule_ref text not null,
-    primary key (subject_id),
-    unique (rule_ref),
-    foreign key (subject_id) references insured_subjects (subject_id) on delete restrict,
-    check (btrim(rule_ref) <> '')
+  subject_id uuid not null,
+  rule_ref text not null,
+  primary key (subject_id),
+  unique (rule_ref),
+  foreign key (subject_id) references insured_subjects (subject_id) on delete restrict,
+  check (btrim(rule_ref) <> '')
 );
 
 -- 4 險種、附約與給付項目 · policy_coverages　承保項目
 create table policy_coverages (
-    coverage_id uuid not null,
-    policy_id uuid not null,
-    coverage_scope text not null,
-    coverage_no text not null,
-    component_kind text not null,
-    product_ref text not null,
-    primary key (coverage_id),
-    unique (policy_id, coverage_no),
-    foreign key (policy_id) references policies (policy_id) on delete restrict,
-    check (btrim(coverage_scope) <> ''),
-    check (coverage_scope in ('GROUP','NON_GROUP')),
-    check (btrim(coverage_no) <> ''),
-    check (btrim(component_kind) <> ''),
-    check (btrim(product_ref) <> ''),
-    check (component_kind in ('BASE','RIDER','ENDORSEMENT'))
+  coverage_id uuid not null,
+  policy_id uuid not null,
+  coverage_scope text not null,
+  coverage_no text not null,
+  component_kind text not null,
+  product_ref text not null,
+  primary key (coverage_id),
+  unique (policy_id, coverage_no),
+  foreign key (policy_id) references policies (policy_id) on delete restrict,
+  check (btrim(coverage_scope) <> ''),
+  check (coverage_scope in ('GROUP','NON_GROUP')),
+  check (btrim(coverage_no) <> ''),
+  check (btrim(component_kind) <> ''),
+  check (btrim(product_ref) <> ''),
+  check (component_kind in ('BASE','RIDER','ENDORSEMENT'))
 );
 
 -- 4 險種、附約與給付項目 · coverage_subjects　承保對象
 create table coverage_subjects (
-    coverage_id uuid not null,
-    subject_id uuid not null,
-    primary key (coverage_id, subject_id),
-    foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
-    foreign key (subject_id) references insured_subjects (subject_id) on delete restrict
+  coverage_id uuid not null,
+  subject_id uuid not null,
+  primary key (coverage_id, subject_id),
+  foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
+  foreign key (subject_id) references insured_subjects (subject_id) on delete restrict
 );
 
 -- 4 險種、附約與給付項目 · coverage_relations　承保項目關聯
 create table coverage_relations (
-    coverage_id uuid not null,
-    related_coverage_id uuid not null,
-    relation_code text not null,
-    primary key (coverage_id, related_coverage_id, relation_code),
-    foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
-    foreign key (related_coverage_id) references policy_coverages (coverage_id) on delete restrict,
-    check (btrim(relation_code) <> ''),
-    check (coverage_id <> related_coverage_id),
-    check (relation_code in ('ATTACHED','MODIFIES'))
+  coverage_id uuid not null,
+  related_coverage_id uuid not null,
+  relation_code text not null,
+  primary key (coverage_id, related_coverage_id, relation_code),
+  foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
+  foreign key (related_coverage_id) references policy_coverages (coverage_id) on delete restrict,
+  check (btrim(relation_code) <> ''),
+  check (coverage_id <> related_coverage_id),
+  check (relation_code in ('ATTACHED','MODIFIES'))
 );
 
 -- 4 險種、附約與給付項目 · coverage_effectivity　承保效力異動
 create table coverage_effectivity (
-    effective_time time,
-    coverage_id uuid not null,
-    effective_on date not null,
-    recorded_at timestamptz not null,
-    status_code text not null,
-    primary key (coverage_id, effective_on, recorded_at),
-    foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
-    check (btrim(status_code) <> ''),
-    check (status_code in ('ACTIVE','SUSPENDED','ENDED'))
+  effective_time time,
+  coverage_id uuid not null,
+  effective_on date not null,
+  recorded_at timestamptz not null,
+  status_code text not null,
+  primary key (coverage_id, effective_on, recorded_at),
+  foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
+  check (btrim(status_code) <> ''),
+  check (status_code in ('ACTIVE','SUSPENDED','ENDED'))
 );
 
 -- 4 險種、附約與給付項目 · benefit_types　給付種類
 create table benefit_types (
-    benefit_code text not null,
-    benefit_name text not null,
-    primary key (benefit_code),
-    check (btrim(benefit_code) <> ''),
-    check (btrim(benefit_name) <> '')
+  benefit_code text not null,
+  benefit_name text not null,
+  primary key (benefit_code),
+  check (btrim(benefit_code) <> ''),
+  check (btrim(benefit_name) <> '')
 );
 
 -- 4a 契約依據 · clauses　保險條款
 create table clauses (
-    clause_id uuid not null,
-    clause_code text not null check (btrim(clause_code)<>''),
-    clause_name text not null check (btrim(clause_name)<>''),
-    primary key (clause_id),
-    unique (clause_code)
+  clause_id uuid not null,
+  clause_code text not null check (btrim(clause_code)<>''),
+  clause_name text not null check (btrim(clause_name)<>''),
+  primary key (clause_id),
+  unique (clause_code)
 );
 
 -- 4 險種、附約與給付項目 · coverage_benefits　保險給付項目
 create table coverage_benefits (
-    clause_id uuid not null,
-    foreign key (clause_id) references clauses (clause_id),
-    coverage_id uuid not null,
-    benefit_ref text not null,
-    benefit_code text not null,
-    expense_pool text,
-    primary key (coverage_id, benefit_ref),
-    foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
-    foreign key (benefit_code) references benefit_types (benefit_code) on delete restrict,
-    check (btrim(benefit_ref) <> ''),
-    check (btrim(benefit_code) <> ''),
-    check (btrim(expense_pool) <> '')
+  clause_id uuid not null,
+  foreign key (clause_id) references clauses (clause_id),
+  coverage_id uuid not null,
+  benefit_ref text not null,
+  benefit_code text not null,
+  expense_pool text,
+  primary key (coverage_id, benefit_ref),
+  foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
+  foreign key (benefit_code) references benefit_types (benefit_code) on delete restrict,
+  check (btrim(benefit_ref) <> ''),
+  check (btrim(benefit_code) <> ''),
+  check (btrim(expense_pool) <> '')
 );
 
 -- 4 險種、附約與給付項目 · benefit_term_applications　給付條款適用
 create table benefit_term_applications (
-    coverage_id uuid not null,
-    benefit_ref text not null,
-    modifier_id uuid not null,
-    primary key (coverage_id, benefit_ref, modifier_id),
-    foreign key (modifier_id) references policy_coverages (coverage_id) on delete restrict,
-    foreign key (coverage_id, benefit_ref) references coverage_benefits (coverage_id, benefit_ref) on delete restrict,
-    check (btrim(benefit_ref) <> ''),
-    check (coverage_id <> modifier_id)
+  coverage_id uuid not null,
+  benefit_ref text not null,
+  modifier_id uuid not null,
+  primary key (coverage_id, benefit_ref, modifier_id),
+  foreign key (modifier_id) references policy_coverages (coverage_id) on delete restrict,
+  foreign key (coverage_id, benefit_ref) references coverage_benefits (coverage_id, benefit_ref) on delete restrict,
+  check (btrim(benefit_ref) <> ''),
+  check (coverage_id <> modifier_id)
 );
 
 -- 4 險種、附約與給付項目 · benefit_subjects　給付適用對象
 create table benefit_subjects (
-    coverage_id uuid not null,
-    benefit_ref text not null,
-    subject_id uuid not null,
-    primary key (coverage_id, benefit_ref, subject_id),
-    foreign key (coverage_id, subject_id) references coverage_subjects (coverage_id, subject_id) on delete restrict,
-    foreign key (coverage_id, benefit_ref) references coverage_benefits (coverage_id, benefit_ref) on delete restrict,
-    check (btrim(benefit_ref) <> '')
+  coverage_id uuid not null,
+  benefit_ref text not null,
+  subject_id uuid not null,
+  primary key (coverage_id, benefit_ref, subject_id),
+  foreign key (coverage_id, subject_id) references coverage_subjects (coverage_id, subject_id) on delete restrict,
+  foreign key (coverage_id, benefit_ref) references coverage_benefits (coverage_id, benefit_ref) on delete restrict,
+  check (btrim(benefit_ref) <> '')
 );
 
 -- 4a 契約依據 · clause_versions　保險條款版本
 create table clause_versions (
-    clause_version_id uuid not null,
-    clause_id uuid not null,
-    version_code text not null check (btrim(version_code)<>''),
-    document_id uuid not null,
-    primary key (clause_version_id),
-    unique (clause_id,version_code),
-    foreign key (clause_id) references clauses (clause_id),
-    foreign key (document_id) references evidence_records (evidence_id)
+  clause_version_id uuid not null,
+  clause_id uuid not null,
+  version_code text not null check (btrim(version_code)<>''),
+  document_id uuid not null,
+  primary key (clause_version_id),
+  unique (clause_id,version_code),
+  foreign key (clause_id) references clauses (clause_id),
+  foreign key (document_id) references evidence_records (evidence_id)
 );
 
 -- 4a 契約依據 · clause_benefits　條款給付項目
 create table clause_benefits (
-    clause_version_id uuid not null,
-    benefit_code text not null,
-    primary key (clause_version_id,benefit_code),
-    foreign key (clause_version_id) references clause_versions (clause_version_id),
-    foreign key (benefit_code) references benefit_types (benefit_code)
+  clause_version_id uuid not null,
+  benefit_code text not null,
+  primary key (clause_version_id,benefit_code),
+  foreign key (clause_version_id) references clause_versions (clause_version_id),
+  foreign key (benefit_code) references benefit_types (benefit_code)
 );
 
 -- 4a 契約依據 · coverage_clauses　承保項目適用條款
 create table coverage_clauses (
-    coverage_clause_id uuid not null,
-    coverage_id uuid not null,
-    clause_version_id uuid not null,
-    valid_from date not null,
-    valid_until date,
-    recorded_at timestamptz not null,
-    evidence_id uuid not null,
-    primary key (coverage_clause_id),
-    unique (coverage_id,clause_version_id,valid_from,recorded_at),
-    foreign key (coverage_id) references policy_coverages (coverage_id),
-    foreign key (clause_version_id) references clause_versions (clause_version_id),
-    foreign key (evidence_id) references evidence_records (evidence_id),
-    check (valid_until is null or valid_from<valid_until)
+  coverage_clause_id uuid not null,
+  coverage_id uuid not null,
+  clause_version_id uuid not null,
+  valid_from date not null,
+  valid_until date,
+  recorded_at timestamptz not null,
+  evidence_id uuid not null,
+  primary key (coverage_clause_id),
+  unique (coverage_id,clause_version_id,valid_from,recorded_at),
+  foreign key (coverage_id) references policy_coverages (coverage_id),
+  foreign key (clause_version_id) references clause_versions (clause_version_id),
+  foreign key (evidence_id) references evidence_records (evidence_id),
+  check (valid_until is null or valid_from<valid_until)
 );
 
 -- 4a 契約依據 · coverage_terms　承保條件歷程
 create table coverage_terms (
-    coverage_term_id uuid not null,
-    coverage_id uuid not null,
-    clause_id uuid,
-    subject_id uuid,
-    benefit_ref text,
-    valid_from date not null,
-    valid_until date,
-    recorded_at timestamptz not null,
-    evidence_id uuid not null,
-    primary key (coverage_term_id),
-    foreign key (coverage_id) references policy_coverages (coverage_id),
-    foreign key (clause_id) references clauses (clause_id),
-    foreign key (coverage_id,subject_id) references coverage_subjects (coverage_id,subject_id),
-    foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref),
-    foreign key (coverage_id,benefit_ref,subject_id) references benefit_subjects (coverage_id,benefit_ref,subject_id),
-    foreign key (evidence_id) references evidence_records (evidence_id),
-    check (valid_until is null or valid_from<valid_until)
+  coverage_term_id uuid not null,
+  coverage_id uuid not null,
+  clause_id uuid,
+  subject_id uuid,
+  benefit_ref text,
+  valid_from date not null,
+  valid_until date,
+  recorded_at timestamptz not null,
+  evidence_id uuid not null,
+  primary key (coverage_term_id),
+  foreign key (coverage_id) references policy_coverages (coverage_id),
+  foreign key (clause_id) references clauses (clause_id),
+  foreign key (coverage_id,subject_id) references coverage_subjects (coverage_id,subject_id),
+  foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref),
+  foreign key (coverage_id,benefit_ref,subject_id) references benefit_subjects (coverage_id,benefit_ref,subject_id),
+  foreign key (evidence_id) references evidence_records (evidence_id),
+  check (valid_until is null or valid_from<valid_until)
 );
 
 -- 4a 契約依據 · coverage_amounts　承保金額
 create table coverage_amounts (
-    coverage_term_id uuid not null,
-    amount_type text not null check (btrim(amount_type)<>''),
-    amount numeric(22,4) not null check (amount>=0 and amount<>'NaN'::numeric),
-    currency_code text not null check (btrim(currency_code)<>''),
-    primary key (coverage_term_id,amount_type),
-    foreign key (coverage_term_id) references coverage_terms (coverage_term_id)
+  coverage_term_id uuid not null,
+  amount_type text not null check (btrim(amount_type)<>''),
+  amount numeric(22,4) not null check (amount>=0 and amount<>'NaN'::numeric),
+  currency_code text not null check (btrim(currency_code)<>''),
+  primary key (coverage_term_id,amount_type),
+  foreign key (coverage_term_id) references coverage_terms (coverage_term_id)
 );
 
 -- 4b 契約期間與承保對象效力 · policy_periods　保險契約期間
 create table policy_periods (
-    period_id uuid not null,
-    policy_id uuid not null,
-    anniversary_on date not null,
-    valid_from date not null,
-    valid_until date,
-    recorded_at timestamptz not null,
-    evidence_id uuid not null,
-    primary key (period_id),
-    foreign key (policy_id) references policies (policy_id),
-    foreign key (evidence_id) references evidence_records (evidence_id),
-    unique (policy_id,valid_from,recorded_at), check (valid_until is null or valid_until>valid_from)
+  period_id uuid not null,
+  policy_id uuid not null,
+  anniversary_on date not null,
+  valid_from date not null,
+  valid_until date,
+  recorded_at timestamptz not null,
+  evidence_id uuid not null,
+  primary key (period_id),
+  foreign key (policy_id) references policies (policy_id),
+  foreign key (evidence_id) references evidence_records (evidence_id),
+  unique (policy_id,valid_from,recorded_at), check (valid_until is null or valid_until>valid_from)
 );
 
 -- 4b 契約期間與承保對象效力 · coverage_periods　承保期間
 create table coverage_periods (
-    span_id uuid not null,
-    coverage_id uuid not null,
-    period_id uuid not null,
-    span_kind text not null check (btrim(span_kind)<>''),
-    valid_from date not null,
-    valid_until date,
-    recorded_at timestamptz not null,
-    evidence_id uuid not null,
-    primary key (span_id),
-    foreign key (coverage_id) references policy_coverages (coverage_id),
-    foreign key (period_id) references policy_periods (period_id),
-    foreign key (evidence_id) references evidence_records (evidence_id),
-    unique (coverage_id,valid_from,recorded_at), check (valid_until is null or valid_until>valid_from)
+  span_id uuid not null,
+  coverage_id uuid not null,
+  period_id uuid not null,
+  span_kind text not null check (btrim(span_kind)<>''),
+  valid_from date not null,
+  valid_until date,
+  recorded_at timestamptz not null,
+  evidence_id uuid not null,
+  primary key (span_id),
+  foreign key (coverage_id) references policy_coverages (coverage_id),
+  foreign key (period_id) references policy_periods (period_id),
+  foreign key (evidence_id) references evidence_records (evidence_id),
+  unique (coverage_id,valid_from,recorded_at), check (valid_until is null or valid_until>valid_from)
 );
 
 -- 4b 契約期間與承保對象效力 · premium_payment_terms　保費繳付約定
 create table premium_payment_terms (
-    schedule_id uuid not null,
-    coverage_id uuid not null,
-    payment_until date,
-    payment_mode text not null check (btrim(payment_mode)<>''),
-    valid_from date not null,
-    valid_until date,
-    recorded_at timestamptz not null,
-    evidence_id uuid not null,
-    primary key (schedule_id),
-    foreign key (coverage_id) references policy_coverages (coverage_id),
-    foreign key (evidence_id) references evidence_records (evidence_id),
-    unique (coverage_id,valid_from,recorded_at), check (valid_until is null or valid_until>valid_from)
+  schedule_id uuid not null,
+  coverage_id uuid not null,
+  payment_until date,
+  payment_mode text not null check (btrim(payment_mode)<>''),
+  valid_from date not null,
+  valid_until date,
+  recorded_at timestamptz not null,
+  evidence_id uuid not null,
+  primary key (schedule_id),
+  foreign key (coverage_id) references policy_coverages (coverage_id),
+  foreign key (evidence_id) references evidence_records (evidence_id),
+  unique (coverage_id,valid_from,recorded_at), check (valid_until is null or valid_until>valid_from)
 );
 
 -- 4b 契約期間與承保對象效力 · contract_value_records　契約價值紀錄
 create table contract_value_records (
-    value_id uuid not null,
-    coverage_id uuid not null,
-    value_kind text not null check (btrim(value_kind)<>''),
-    as_of_on date not null,
-    recorded_at timestamptz not null,
-    quantity numeric(28,10) not null check (quantity<>'NaN'::numeric),
-    unit_code text not null check (btrim(unit_code)<>''),
-    evidence_id uuid not null,
-    primary key (value_id),
-    foreign key (coverage_id) references policy_coverages (coverage_id),
-    foreign key (evidence_id) references evidence_records (evidence_id),
-    unique (coverage_id,value_kind,as_of_on,recorded_at)
+  value_id uuid not null,
+  coverage_id uuid not null,
+  value_kind text not null check (btrim(value_kind)<>''),
+  as_of_on date not null,
+  recorded_at timestamptz not null,
+  quantity numeric(28,10) not null check (quantity<>'NaN'::numeric),
+  unit_code text not null check (btrim(unit_code)<>''),
+  evidence_id uuid not null,
+  primary key (value_id),
+  foreign key (coverage_id) references policy_coverages (coverage_id),
+  foreign key (evidence_id) references evidence_records (evidence_id),
+  unique (coverage_id,value_kind,as_of_on,recorded_at)
 );
 
 -- 4b 契約期間與承保對象效力 · coverage_subject_effectivity　承保對象效力歷程
 create table coverage_subject_effectivity (
-    coverage_id uuid not null,
-    subject_id uuid not null,
-    effective_on date not null,
-    effective_time time,
-    recorded_at timestamptz not null,
-    status_code text not null check (btrim(status_code)<>''),
-    evidence_id uuid not null,
-    primary key (coverage_id,subject_id,effective_on,recorded_at),
-    foreign key (evidence_id) references evidence_records (evidence_id),
-    foreign key (coverage_id,subject_id) references coverage_subjects (coverage_id,subject_id), check (status_code in ('ACTIVE','SUSPENDED','ENDED'))
+  coverage_id uuid not null,
+  subject_id uuid not null,
+  effective_on date not null,
+  effective_time time,
+  recorded_at timestamptz not null,
+  status_code text not null check (btrim(status_code)<>''),
+  evidence_id uuid not null,
+  primary key (coverage_id,subject_id,effective_on,recorded_at),
+  foreign key (evidence_id) references evidence_records (evidence_id),
+  foreign key (coverage_id,subject_id) references coverage_subjects (coverage_id,subject_id), check (status_code in ('ACTIVE','SUSPENDED','ENDED'))
 );
 
 -- 4c 計畫版本與投保選擇 · benefit_plans　給付計畫
 create table benefit_plans (
-    plan_id uuid not null,
-    plan_code text not null check (btrim(plan_code)<>''),
-    primary key (plan_id),
-    unique (plan_code)
+  plan_id uuid not null,
+  plan_code text not null check (btrim(plan_code)<>''),
+  primary key (plan_id),
+  unique (plan_code)
 );
 
 -- 4c 計畫版本與投保選擇 · benefit_plan_versions　給付計畫版本
 create table benefit_plan_versions (
-    plan_version_id uuid not null,
-    plan_id uuid not null,
-    version_code text not null check (btrim(version_code)<>''),
-    evidence_id uuid not null,
-    primary key (plan_version_id),
-    foreign key (plan_id) references benefit_plans (plan_id),
-    foreign key (evidence_id) references evidence_records (evidence_id),
-    unique (plan_id,version_code)
+  plan_version_id uuid not null,
+  plan_id uuid not null,
+  version_code text not null check (btrim(version_code)<>''),
+  evidence_id uuid not null,
+  primary key (plan_version_id),
+  foreign key (plan_id) references benefit_plans (plan_id),
+  foreign key (evidence_id) references evidence_records (evidence_id),
+  unique (plan_id,version_code)
 );
 
 -- 4c 計畫版本與投保選擇 · plan_benefit_terms　計畫給付條件
 create table plan_benefit_terms (
-    plan_version_id uuid not null,
-    scope_code text not null check (btrim(scope_code)<>''),
-    term_code text not null check (btrim(term_code)<>''),
-    quantity numeric(28,10) not null check (quantity<>'NaN'::numeric),
-    unit_code text not null check (btrim(unit_code)<>''),
-    primary key (plan_version_id,scope_code,term_code),
-    foreign key (plan_version_id) references benefit_plan_versions (plan_version_id),
-    check (quantity>=0)
+  plan_version_id uuid not null,
+  scope_code text not null check (btrim(scope_code)<>''),
+  term_code text not null check (btrim(term_code)<>''),
+  quantity numeric(28,10) not null check (quantity<>'NaN'::numeric),
+  unit_code text not null check (btrim(unit_code)<>''),
+  primary key (plan_version_id,scope_code,term_code),
+  foreign key (plan_version_id) references benefit_plan_versions (plan_version_id),
+  check (quantity>=0)
 );
 
 -- 4c 計畫版本與投保選擇 · coverage_plan_selections　承保計畫選擇歷程
 create table coverage_plan_selections (
-    coverage_term_id uuid not null,
-    plan_version_id uuid not null,
-    units numeric(28,10) not null check (units<>'NaN'::numeric),
-    primary key (coverage_term_id),
-    foreign key (coverage_term_id) references coverage_terms (coverage_term_id),
-    foreign key (plan_version_id) references benefit_plan_versions (plan_version_id),
-    check (units>0)
+  coverage_term_id uuid not null,
+  plan_version_id uuid not null,
+  units numeric(28,10) not null check (units<>'NaN'::numeric),
+  primary key (coverage_term_id),
+  foreign key (coverage_term_id) references coverage_terms (coverage_term_id),
+  foreign key (plan_version_id) references benefit_plan_versions (plan_version_id),
+  check (units>0)
 );
 
 -- 5 團險與方案 · group_coverage_units　團險承保單位
 create table group_coverage_units (
-    coverage_id uuid not null,
-    unit_id uuid not null,
-    plan_ref text not null,
-    primary key (coverage_id, unit_id),
-    foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
-    foreign key (unit_id) references organization_units (unit_id) on delete restrict,
-    check (btrim(plan_ref) <> '')
+  coverage_id uuid not null,
+  unit_id uuid not null,
+  plan_ref text not null,
+  primary key (coverage_id, unit_id),
+  foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
+  foreign key (unit_id) references organization_units (unit_id) on delete restrict,
+  check (btrim(plan_ref) <> '')
 );
 
 -- 5 團險與方案 · group_enrollments　團險加退保
 create table group_enrollments (
-    enrollment_id uuid not null,
-    coverage_id uuid not null,
-    insured_id uuid not null,
-    member_id uuid not null,
-    valid_from date not null,
-    recorded_at timestamptz not null,
-    valid_until date,
-    primary key (enrollment_id),
-    unique (coverage_id, insured_id, member_id, valid_from, recorded_at),
-    foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
-    foreign key (insured_id) references persons (party_id) on delete restrict,
-    foreign key (member_id) references persons (party_id) on delete restrict,
-    check (valid_until is null or valid_until >= valid_from)
+  enrollment_id uuid not null,
+  coverage_id uuid not null,
+  insured_id uuid not null,
+  member_id uuid not null,
+  valid_from date not null,
+  recorded_at timestamptz not null,
+  valid_until date,
+  primary key (enrollment_id),
+  unique (coverage_id, insured_id, member_id, valid_from, recorded_at),
+  foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
+  foreign key (insured_id) references persons (party_id) on delete restrict,
+  foreign key (member_id) references persons (party_id) on delete restrict,
+  check (valid_until is null or valid_until >= valid_from)
 );
 
 -- 5 團險與方案 · enrollment_evidence　加退保憑據
 create table enrollment_evidence (
-    enrollment_id uuid not null,
-    evidence_id uuid not null,
-    primary key (enrollment_id, evidence_id),
-    foreign key (enrollment_id) references group_enrollments (enrollment_id) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+  enrollment_id uuid not null,
+  evidence_id uuid not null,
+  primary key (enrollment_id, evidence_id),
+  foreign key (enrollment_id) references group_enrollments (enrollment_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
 -- 5 團險與方案 · plan_benefits　團險方案給付
 create table plan_benefits (
-    plan_ref text not null,
-    coverage_id uuid not null,
-    benefit_ref text not null,
-    primary key (plan_ref, coverage_id, benefit_ref),
-    foreign key (coverage_id, benefit_ref) references coverage_benefits (coverage_id, benefit_ref) on delete restrict,
-    check (btrim(plan_ref) <> ''),
-    check (btrim(benefit_ref) <> '')
+  plan_ref text not null,
+  coverage_id uuid not null,
+  benefit_ref text not null,
+  primary key (plan_ref, coverage_id, benefit_ref),
+  foreign key (coverage_id, benefit_ref) references coverage_benefits (coverage_id, benefit_ref) on delete restrict,
+  check (btrim(plan_ref) <> ''),
+  check (btrim(benefit_ref) <> '')
 );
 
 -- 6 給付規則與判準 · calculation_rule_versions　理算規則版本
 create table calculation_rule_versions (
-    rule_version_id uuid not null,
-    rule_code text not null,
-    version_code text not null,
-    valid_from date not null,
-    valid_until date,
-    recorded_at timestamptz not null,
-    artifact_ref text not null,
-    primary key (rule_version_id),
-    unique (rule_code, version_code),
-    check (btrim(rule_code) <> ''),
-    check (btrim(version_code) <> ''),
-    check (btrim(artifact_ref) <> ''),
-    check (artifact_ref ~ '^sha256:[0-9a-f]{64}$'),
-    check (valid_until > valid_from)
+  rule_version_id uuid not null,
+  rule_code text not null,
+  version_code text not null,
+  valid_from date not null,
+  valid_until date,
+  recorded_at timestamptz not null,
+  artifact_ref text not null,
+  primary key (rule_version_id),
+  unique (rule_code, version_code),
+  check (btrim(rule_code) <> ''),
+  check (btrim(version_code) <> ''),
+  check (btrim(artifact_ref) <> ''),
+  check (artifact_ref ~ '^sha256:[0-9a-f]{64}$'),
+  check (valid_until > valid_from)
 );
 
 -- 6 給付規則與判準 · benefit_rules　保險給付規則
 create table benefit_rules (
-    coverage_id uuid not null,
-    benefit_ref text not null,
-    rule_version_id uuid not null,
-    clause_version_id uuid not null,
-    primary key (coverage_id,benefit_ref,rule_version_id),
-    foreign key (rule_version_id) references calculation_rule_versions (rule_version_id),
-    foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref),
-    foreign key (clause_version_id) references clause_versions (clause_version_id)
+  coverage_id uuid not null,
+  benefit_ref text not null,
+  rule_version_id uuid not null,
+  clause_version_id uuid not null,
+  primary key (coverage_id,benefit_ref,rule_version_id),
+  foreign key (rule_version_id) references calculation_rule_versions (rule_version_id),
+  foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref),
+  foreign key (clause_version_id) references clause_versions (clause_version_id)
 );
 
 -- 6 給付規則與判準 · rule_modifiers　規則包修改條款
 create table rule_modifiers (
-    rule_version_id uuid not null,
-    modifier_id uuid not null,
-    primary key (rule_version_id, modifier_id),
-    foreign key (rule_version_id) references calculation_rule_versions (rule_version_id) on delete restrict,
-    foreign key (modifier_id) references policy_coverages (coverage_id) on delete restrict
+  rule_version_id uuid not null,
+  modifier_id uuid not null,
+  primary key (rule_version_id, modifier_id),
+  foreign key (rule_version_id) references calculation_rule_versions (rule_version_id) on delete restrict,
+  foreign key (modifier_id) references policy_coverages (coverage_id) on delete restrict
 );
 
 -- 6 給付規則與判準 · benefit_criteria　給付要件
 create table benefit_criteria (
-    coverage_id uuid not null,
-    benefit_ref text not null,
-    rule_version_id uuid not null,
-    criterion_ref text not null check (btrim(criterion_ref)<>''),
-    primary key (coverage_id,benefit_ref,rule_version_id,criterion_ref),
-    foreign key (coverage_id,benefit_ref,rule_version_id) references benefit_rules (coverage_id,benefit_ref,rule_version_id)
+  coverage_id uuid not null,
+  benefit_ref text not null,
+  rule_version_id uuid not null,
+  criterion_ref text not null check (btrim(criterion_ref)<>''),
+  primary key (coverage_id,benefit_ref,rule_version_id,criterion_ref),
+  foreign key (coverage_id,benefit_ref,rule_version_id) references benefit_rules (coverage_id,benefit_ref,rule_version_id)
 );
 
 -- 6 給付規則與判準 · criterion_outcomes　判準允許結果
 create table criterion_outcomes (
-    criterion_ref text not null check (btrim(criterion_ref) <> ''),
-    result_code text not null check (btrim(result_code) <> ''),
-    primary key (criterion_ref,result_code)
+  criterion_ref text not null check (btrim(criterion_ref) <> ''),
+  result_code text not null check (btrim(result_code) <> ''),
+  primary key (criterion_ref,result_code)
 );
 
 -- 6 給付規則與判準 · benefit_coordination_rules　給付項目協調規則
 create table benefit_coordination_rules (
-    coverage_id uuid not null,
-    benefit_ref text not null,
-    rule_version_id uuid not null,
-    mode_code text not null check (mode_code in ('DIFFERENCE','HIGHEST','EXCLUSIVE','TERMINATED')),
-    primary key (coverage_id,benefit_ref,rule_version_id),
-    foreign key (coverage_id,benefit_ref,rule_version_id) references benefit_rules (coverage_id,benefit_ref,rule_version_id)
+  coverage_id uuid not null,
+  benefit_ref text not null,
+  rule_version_id uuid not null,
+  mode_code text not null check (mode_code in ('DIFFERENCE','HIGHEST','EXCLUSIVE','TERMINATED')),
+  primary key (coverage_id,benefit_ref,rule_version_id),
+  foreign key (coverage_id,benefit_ref,rule_version_id) references benefit_rules (coverage_id,benefit_ref,rule_version_id)
 );
 
 -- 6 給付規則與判準 · benefit_dependencies　給付項目間的扣抵與互斥
 create table benefit_dependencies (
-    coverage_id uuid not null,
-    benefit_ref text not null,
-    rule_version_id uuid not null,
-    source_coverage_id uuid not null,
-    source_benefit_ref text not null,
-    primary key (coverage_id,benefit_ref,rule_version_id,source_coverage_id,source_benefit_ref),
-    foreign key (coverage_id,benefit_ref,rule_version_id) references benefit_coordination_rules (coverage_id,benefit_ref,rule_version_id),
-    foreign key (source_coverage_id,source_benefit_ref) references coverage_benefits (coverage_id,benefit_ref),
-    check ((coverage_id,benefit_ref)<>(source_coverage_id,source_benefit_ref))
+  coverage_id uuid not null,
+  benefit_ref text not null,
+  rule_version_id uuid not null,
+  source_coverage_id uuid not null,
+  source_benefit_ref text not null,
+  primary key (coverage_id,benefit_ref,rule_version_id,source_coverage_id,source_benefit_ref),
+  foreign key (coverage_id,benefit_ref,rule_version_id) references benefit_coordination_rules (coverage_id,benefit_ref,rule_version_id),
+  foreign key (source_coverage_id,source_benefit_ref) references coverage_benefits (coverage_id,benefit_ref),
+  check ((coverage_id,benefit_ref)<>(source_coverage_id,source_benefit_ref))
 );
 
 -- 6 給付規則與判準 · benefit_deadline_rules　給付期限規則
 create table benefit_deadline_rules (
-    coverage_id uuid not null,
-    benefit_ref text not null check (btrim(benefit_ref) <> ''),
-    rule_ref text not null check (btrim(rule_ref) <> ''),
-    primary key (coverage_id,benefit_ref,rule_ref),
-    foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref) on delete restrict
+  coverage_id uuid not null,
+  benefit_ref text not null check (btrim(benefit_ref) <> ''),
+  rule_ref text not null check (btrim(rule_ref) <> ''),
+  primary key (coverage_id,benefit_ref,rule_ref),
+  foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref) on delete restrict
 );
 
 -- 6 給付規則與判準 · required_reviews　必要覆核
 create table required_reviews (
-    rule_version_id uuid not null,
-    stage_code text not null,
-    primary key (rule_version_id, stage_code),
-    foreign key (rule_version_id) references calculation_rule_versions (rule_version_id) on delete restrict,
-    check (btrim(stage_code) <> '')
+  rule_version_id uuid not null,
+  stage_code text not null,
+  primary key (rule_version_id, stage_code),
+  foreign key (rule_version_id) references calculation_rule_versions (rule_version_id) on delete restrict,
+  check (btrim(stage_code) <> '')
 );
 
 -- 6 給付規則與判準 · expense_caps　純實支給付項目
 create table expense_caps (
-    coverage_id uuid not null,
-    benefit_ref text not null check (btrim(benefit_ref) <> ''),
-    primary key (coverage_id,benefit_ref),
-    foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref) on delete restrict
+  coverage_id uuid not null,
+  benefit_ref text not null check (btrim(benefit_ref) <> ''),
+  primary key (coverage_id,benefit_ref),
+  foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref) on delete restrict
 );
 
 -- 7 限額設定 · limit_programs　限額制度
 create table limit_programs (
-    program_ref text not null,
-    scope_kind text not null,
-    unit_code text not null,
-    currency_code text,
-    mode_code text not null,
-    primary key (program_ref),
-    check (btrim(program_ref) <> ''),
-    check (btrim(scope_kind) <> ''),
-    check (btrim(unit_code) <> ''),
-    check (btrim(currency_code) <> ''),
-    check (btrim(mode_code) <> ''),
-    check (mode_code in ('NET','RULE') and (mode_code<>'NET' or unit_code='AMOUNT')),
-    check ((unit_code='AMOUNT')=(currency_code is not null))
+  program_ref text not null,
+  scope_kind text not null,
+  unit_code text not null,
+  currency_code text,
+  mode_code text not null,
+  primary key (program_ref),
+  check (btrim(program_ref) <> ''),
+  check (btrim(scope_kind) <> ''),
+  check (btrim(unit_code) <> ''),
+  check (btrim(currency_code) <> ''),
+  check (btrim(mode_code) <> ''),
+  check (mode_code in ('NET','RULE') and (mode_code<>'NET' or unit_code='AMOUNT')),
+  check ((unit_code='AMOUNT')=(currency_code is not null))
 );
 
 -- 7 限額設定 · coverage_limits　給付適用限額
 create table coverage_limits (
-    coverage_id uuid not null,
-    benefit_ref text not null,
-    program_ref text not null,
-    primary key (coverage_id, benefit_ref, program_ref),
-    foreign key (program_ref) references limit_programs (program_ref) on delete restrict,
-    foreign key (coverage_id, benefit_ref) references coverage_benefits (coverage_id, benefit_ref) on delete restrict,
-    check (btrim(benefit_ref) <> ''),
-    check (btrim(program_ref) <> '')
+  coverage_id uuid not null,
+  benefit_ref text not null,
+  program_ref text not null,
+  primary key (coverage_id, benefit_ref, program_ref),
+  foreign key (program_ref) references limit_programs (program_ref) on delete restrict,
+  foreign key (coverage_id, benefit_ref) references coverage_benefits (coverage_id, benefit_ref) on delete restrict,
+  check (btrim(benefit_ref) <> ''),
+  check (btrim(program_ref) <> '')
 );
 
 -- 8 受理與分案 · claim_submissions　理賠申請
 create table claim_submissions (
-    submission_id uuid not null,
-    received_at timestamptz not null,
-    lock_version bigint not null default 1,
-    primary key (submission_id),
-    check (lock_version >= 1)
+  submission_id uuid not null,
+  received_at timestamptz not null,
+  lock_version bigint not null default 1,
+  primary key (submission_id),
+  check (lock_version >= 1)
 );
 
 -- 8 受理與分案 · submission_items　理賠請求項目
 create table submission_items (
-    item_id uuid not null,
-    submission_id uuid not null,
-    request_code text,
-    lock_version bigint not null default 1,
-    primary key (item_id),
-    foreign key (submission_id) references claim_submissions (submission_id) on delete restrict,
-    check (btrim(request_code) <> ''),
-    check (lock_version >= 1)
+  item_id uuid not null,
+  submission_id uuid not null,
+  request_code text,
+  lock_version bigint not null default 1,
+  primary key (item_id),
+  foreign key (submission_id) references claim_submissions (submission_id) on delete restrict,
+  check (btrim(request_code) <> ''),
+  check (lock_version >= 1)
 );
 
 -- 8 受理與分案 · item_parties　請求項目關係人
 create table item_parties (
-    item_id uuid not null,
-    party_id uuid not null,
-    role_code text not null,
-    primary key (item_id, party_id, role_code),
-    foreign key (item_id) references submission_items (item_id) on delete restrict,
-    foreign key (party_id) references parties (party_id) on delete restrict,
-    check (btrim(role_code) <> '')
+  item_id uuid not null,
+  party_id uuid not null,
+  role_code text not null,
+  primary key (item_id, party_id, role_code),
+  foreign key (item_id) references submission_items (item_id) on delete restrict,
+  foreign key (party_id) references parties (party_id) on delete restrict,
+  check (btrim(role_code) <> '')
 );
 
 -- 8 受理與分案 · item_evidence　請求項目憑據
 create table item_evidence (
-    item_id uuid not null,
-    evidence_id uuid not null,
-    primary key (item_id, evidence_id),
-    foreign key (item_id) references submission_items (item_id) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+  item_id uuid not null,
+  evidence_id uuid not null,
+  primary key (item_id, evidence_id),
+  foreign key (item_id) references submission_items (item_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
 -- 8 受理與分案 · policy_claims　理賠案件
 create table policy_claims (
-    claim_id uuid not null,
-    policy_id uuid not null,
-    currency_code text not null,
-    lock_version bigint not null default 1,
-    primary key (claim_id),
-    foreign key (policy_id) references policies (policy_id) on delete restrict,
-    check (btrim(currency_code) <> ''),
-    check (lock_version >= 1)
+  claim_id uuid not null,
+  policy_id uuid not null,
+  currency_code text not null,
+  lock_version bigint not null default 1,
+  primary key (claim_id),
+  foreign key (policy_id) references policies (policy_id) on delete restrict,
+  check (btrim(currency_code) <> ''),
+  check (lock_version >= 1)
 );
 
 -- 8 受理與分案 · claim_item_assignments　請求項目分案
 create table claim_item_assignments (
-    claim_id uuid not null,
-    item_id uuid not null,
-    assigned_at timestamptz not null,
-    primary key (claim_id, item_id),
-    foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-    foreign key (item_id) references submission_items (item_id) on delete restrict
+  claim_id uuid not null,
+  item_id uuid not null,
+  assigned_at timestamptz not null,
+  primary key (claim_id, item_id),
+  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+  foreign key (item_id) references submission_items (item_id) on delete restrict
 );
 
 -- 8 受理與分案 · claim_links　案件關聯
 create table claim_links (
-    claim_id uuid not null,
-    related_id uuid not null,
-    link_code text not null,
-    primary key (claim_id, related_id),
-    foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-    foreign key (related_id) references policy_claims (claim_id) on delete restrict,
-    check (btrim(link_code) <> ''),
-    check (claim_id<>related_id and link_code in ('SPLIT','MERGE','TRANSFER'))
+  claim_id uuid not null,
+  related_id uuid not null,
+  link_code text not null,
+  primary key (claim_id, related_id),
+  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+  foreign key (related_id) references policy_claims (claim_id) on delete restrict,
+  check (btrim(link_code) <> ''),
+  check (claim_id<>related_id and link_code in ('SPLIT','MERGE','TRANSFER'))
 );
 
 -- 8 受理與分案 · claim_identities　案件採用身分查證
 create table claim_identities (
-    claim_id uuid not null,
-    identity_entry_id uuid not null,
-    reviewed_at timestamptz not null,
-    primary key (claim_id, identity_entry_id, reviewed_at),
-    foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-    foreign key (identity_entry_id, reviewed_at) references identity_reviews (identity_entry_id, reviewed_at) on delete restrict
+  claim_id uuid not null,
+  identity_entry_id uuid not null,
+  reviewed_at timestamptz not null,
+  primary key (claim_id, identity_entry_id, reviewed_at),
+  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+  foreign key (identity_entry_id, reviewed_at) references identity_reviews (identity_entry_id, reviewed_at) on delete restrict
 );
 
 -- 8 受理與分案 · claim_targets　案件比對對象
 create table claim_targets (
-    claim_id uuid not null,
-    subject_id uuid not null,
-    primary key (claim_id, subject_id),
-    foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-    foreign key (subject_id) references insured_subjects (subject_id) on delete restrict
+  claim_id uuid not null,
+  subject_id uuid not null,
+  primary key (claim_id, subject_id),
+  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+  foreign key (subject_id) references insured_subjects (subject_id) on delete restrict
 );
 
 -- 8 受理與分案 · claim_events　案件狀態異動
 create table claim_events (
-    claim_id uuid not null,
-    event_no integer not null,
-    state_code text not null,
-    occurred_at timestamptz not null,
-    actor_ref text not null,
-    reason text,
-    primary key (claim_id, event_no),
-    foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-    check (btrim(state_code) <> ''),
-    check (btrim(actor_ref) <> ''),
-    check (btrim(reason) <> ''),
-    check (event_no > 0)
+  claim_id uuid not null,
+  event_no integer not null,
+  state_code text not null,
+  occurred_at timestamptz not null,
+  actor_ref text not null,
+  reason text,
+  primary key (claim_id, event_no),
+  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+  check (btrim(state_code) <> ''),
+  check (btrim(actor_ref) <> ''),
+  check (btrim(reason) <> ''),
+  check (event_no > 0)
 );
 
 -- 9 事故與成因 · incidents　申報事故
 create table incidents (
-    incident_id uuid not null,
-    reported_on_date date not null,
-    lock_version bigint not null default 1,
-    primary key (incident_id),
-    check (lock_version >= 1)
+  incident_id uuid not null,
+  reported_on_date date not null,
+  lock_version bigint not null default 1,
+  primary key (incident_id),
+  check (lock_version >= 1)
 );
 
 -- 7 限額設定 · limit_scopes　限額歸屬範圍
 create table limit_scopes (
-    scope_ref text not null,
-    scope_kind text not null,
-    party_id uuid,
-    incident_id uuid,
-    subject_id uuid,
-    primary key (scope_ref),
-    foreign key (party_id) references parties (party_id) on delete restrict,
-    foreign key (incident_id) references incidents (incident_id) on delete restrict,
-    foreign key (subject_id) references insured_subjects (subject_id) on delete restrict,
-    check (btrim(scope_ref) <> ''),
-    check (btrim(scope_kind) <> ''),
-    check (num_nonnulls(party_id,incident_id,subject_id)<=1),
-    check ((scope_kind='PERSON')=(party_id is not null)),
-    check ((scope_kind='INCIDENT')=(incident_id is not null)),
-    check ((scope_kind='SUBJECT')=(subject_id is not null))
+  scope_ref text not null,
+  scope_kind text not null,
+  party_id uuid,
+  incident_id uuid,
+  subject_id uuid,
+  primary key (scope_ref),
+  foreign key (party_id) references parties (party_id) on delete restrict,
+  foreign key (incident_id) references incidents (incident_id) on delete restrict,
+  foreign key (subject_id) references insured_subjects (subject_id) on delete restrict,
+  check (btrim(scope_ref) <> ''),
+  check (btrim(scope_kind) <> ''),
+  check (num_nonnulls(party_id,incident_id,subject_id)<=1),
+  check ((scope_kind='PERSON')=(party_id is not null)),
+  check ((scope_kind='INCIDENT')=(incident_id is not null)),
+  check ((scope_kind='SUBJECT')=(subject_id is not null))
 );
 
 -- 7 限額設定 · limit_accounts　限額帳戶
 create table limit_accounts (
-    account_ref text not null,
-    program_ref text not null,
-    scope_ref text not null,
-    valid_from date not null,
-    valid_until date not null,
-    ceiling numeric(22,4) not null,
-    primary key (account_ref),
-    unique (program_ref, scope_ref, valid_from),
-    foreign key (program_ref) references limit_programs (program_ref) on delete restrict,
-    foreign key (scope_ref) references limit_scopes (scope_ref) on delete restrict,
-    check (btrim(account_ref) <> ''),
-    check (btrim(program_ref) <> ''),
-    check (btrim(scope_ref) <> ''),
-    check (ceiling <> 'NaN'::numeric),
-    check (valid_until>valid_from and ceiling>0)
+  account_ref text not null,
+  program_ref text not null,
+  scope_ref text not null,
+  valid_from date not null,
+  valid_until date not null,
+  ceiling numeric(22,4) not null,
+  primary key (account_ref),
+  unique (program_ref, scope_ref, valid_from),
+  foreign key (program_ref) references limit_programs (program_ref) on delete restrict,
+  foreign key (scope_ref) references limit_scopes (scope_ref) on delete restrict,
+  check (btrim(account_ref) <> ''),
+  check (btrim(program_ref) <> ''),
+  check (btrim(scope_ref) <> ''),
+  check (ceiling <> 'NaN'::numeric),
+  check (valid_until>valid_from and ceiling>0)
 );
 
 -- 9 事故與成因 · incident_parties　事故關係人
 create table incident_parties (
-    incident_party_id uuid not null,
-    incident_id uuid not null,
-    party_id uuid not null,
-    lock_version bigint not null default 1,
-    primary key (incident_party_id),
-    unique (incident_id, party_id),
-    foreign key (incident_id) references incidents (incident_id) on delete restrict,
-    foreign key (party_id) references parties (party_id) on delete restrict,
-    check (lock_version >= 1)
+  incident_party_id uuid not null,
+  incident_id uuid not null,
+  party_id uuid not null,
+  lock_version bigint not null default 1,
+  primary key (incident_party_id),
+  unique (incident_id, party_id),
+  foreign key (incident_id) references incidents (incident_id) on delete restrict,
+  foreign key (party_id) references parties (party_id) on delete restrict,
+  check (lock_version >= 1)
 );
 
 -- 9 事故與成因 · incident_roles　事故角色
 create table incident_roles (
-    incident_party_id uuid not null,
-    role_code text not null,
-    primary key (incident_party_id, role_code),
-    foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
-    check (btrim(role_code) <> '')
+  incident_party_id uuid not null,
+  role_code text not null,
+  primary key (incident_party_id, role_code),
+  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
+  check (btrim(role_code) <> '')
 );
 
 -- 9 事故與成因 · incident_categories　事故類別
 create table incident_categories (
-    incident_id uuid not null,
-    category_code text not null,
-    primary key (incident_id, category_code),
-    foreign key (incident_id) references incidents (incident_id) on delete restrict,
-    check (btrim(category_code) <> '')
+  incident_id uuid not null,
+  category_code text not null,
+  primary key (incident_id, category_code),
+  foreign key (incident_id) references incidents (incident_id) on delete restrict,
+  check (btrim(category_code) <> '')
 );
 
 -- 9 事故與成因 · incident_causes　事故原因
 create table incident_causes (
-    incident_id uuid not null,
-    cause_code text not null,
-    primary key (incident_id, cause_code),
-    foreign key (incident_id) references incidents (incident_id) on delete restrict,
-    check (btrim(cause_code) <> '')
+  incident_id uuid not null,
+  cause_code text not null,
+  primary key (incident_id, cause_code),
+  foreign key (incident_id) references incidents (incident_id) on delete restrict,
+  check (btrim(cause_code) <> '')
 );
 
 -- 9 事故與成因 · item_incidents　請求項目與事故
 create table item_incidents (
-    item_id uuid not null,
-    incident_id uuid not null,
-    primary key (item_id, incident_id),
-    foreign key (item_id) references submission_items (item_id) on delete restrict,
-    foreign key (incident_id) references incidents (incident_id) on delete restrict
+  item_id uuid not null,
+  incident_id uuid not null,
+  primary key (item_id, incident_id),
+  foreign key (item_id) references submission_items (item_id) on delete restrict,
+  foreign key (incident_id) references incidents (incident_id) on delete restrict
 );
 
 -- 9 事故與成因 · incident_links　事故關聯
 create table incident_links (
-    prior_id uuid not null,
-    subsequent_id uuid not null,
-    primary key (prior_id, subsequent_id),
-    foreign key (prior_id) references incidents (incident_id) on delete restrict,
-    foreign key (subsequent_id) references incidents (incident_id) on delete restrict,
-    check (prior_id <> subsequent_id)
+  prior_id uuid not null,
+  subsequent_id uuid not null,
+  primary key (prior_id, subsequent_id),
+  foreign key (prior_id) references incidents (incident_id) on delete restrict,
+  foreign key (subsequent_id) references incidents (incident_id) on delete restrict,
+  check (prior_id <> subsequent_id)
 );
 
 -- 9 事故與成因 · incident_revisions　事故版本
 create table incident_revisions (
-    revision_id uuid not null,
-    incident_id uuid not null,
-    effective_on date not null,
-    recorded_at timestamptz not null,
-    primary key (revision_id),
-    unique (incident_id, recorded_at),
-    foreign key (incident_id) references incidents (incident_id) on delete restrict
+  revision_id uuid not null,
+  incident_id uuid not null,
+  effective_on date not null,
+  recorded_at timestamptz not null,
+  primary key (revision_id),
+  unique (incident_id, recorded_at),
+  foreign key (incident_id) references incidents (incident_id) on delete restrict
 );
 
 -- 9 事故與成因 · revision_causes　事故版本原因
 create table revision_causes (
-    revision_id uuid not null,
-    cause_code text not null,
-    primary key (revision_id, cause_code),
-    foreign key (revision_id) references incident_revisions (revision_id) on delete restrict,
-    check (btrim(cause_code) <> '')
+  revision_id uuid not null,
+  cause_code text not null,
+  primary key (revision_id, cause_code),
+  foreign key (revision_id) references incident_revisions (revision_id) on delete restrict,
+  check (btrim(cause_code) <> '')
 );
 
 -- 9 事故與成因 · revision_evidence　事故版本憑據
 create table revision_evidence (
-    revision_id uuid not null,
-    evidence_id uuid not null,
-    primary key (revision_id, evidence_id),
-    foreign key (revision_id) references incident_revisions (revision_id) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+  revision_id uuid not null,
+  evidence_id uuid not null,
+  primary key (revision_id, evidence_id),
+  foreign key (revision_id) references incident_revisions (revision_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
 -- 10 審理單元與派案 · benefit_occurrences　給付審理事由
 create table benefit_occurrences (
-    claim_id uuid not null,
-    coverage_id uuid not null,
-    benefit_ref text not null,
-    subject_id uuid not null,
-    occurrence_ref text not null,
-    basis_id uuid not null,
-    primary key (claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref),
-    foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-    foreign key (basis_id) references evidence_records (evidence_id) on delete restrict,
-    foreign key (coverage_id, benefit_ref, subject_id) references benefit_subjects (coverage_id, benefit_ref, subject_id) on delete restrict,
-    check (btrim(benefit_ref) <> ''),
-    check (btrim(occurrence_ref) <> '')
+  claim_id uuid not null,
+  coverage_id uuid not null,
+  benefit_ref text not null,
+  subject_id uuid not null,
+  occurrence_ref text not null,
+  basis_id uuid not null,
+  primary key (claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref),
+  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+  foreign key (basis_id) references evidence_records (evidence_id) on delete restrict,
+  foreign key (coverage_id, benefit_ref, subject_id) references benefit_subjects (coverage_id, benefit_ref, subject_id) on delete restrict,
+  check (btrim(benefit_ref) <> ''),
+  check (btrim(occurrence_ref) <> '')
 );
 
 -- 10 審理單元與派案 · claim_review_units　理賠審理單元
 create table claim_review_units (
-    review_unit_id uuid not null,
-    claim_id uuid not null,
-    coverage_id uuid not null,
-    subject_id uuid not null,
-    benefit_ref text not null,
-    occurrence_ref text not null,
-    lock_version bigint not null default 1,
-    primary key (review_unit_id),
-    unique (claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref),
-    foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-    foreign key (claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref) references benefit_occurrences (claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref) on delete restrict,
-    check (btrim(benefit_ref) <> ''),
-    check (btrim(occurrence_ref) <> ''),
-    check (lock_version >= 1)
+  review_unit_id uuid not null,
+  claim_id uuid not null,
+  coverage_id uuid not null,
+  subject_id uuid not null,
+  benefit_ref text not null,
+  occurrence_ref text not null,
+  lock_version bigint not null default 1,
+  primary key (review_unit_id),
+  unique (claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref),
+  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+  foreign key (claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref) references benefit_occurrences (claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref) on delete restrict,
+  check (btrim(benefit_ref) <> ''),
+  check (btrim(occurrence_ref) <> ''),
+  check (lock_version >= 1)
 );
 
 -- 10 審理單元與派案 · item_review_units　請求與審理單元
 create table item_review_units (
-    item_id uuid not null,
-    review_unit_id uuid not null,
-    primary key (item_id, review_unit_id),
-    foreign key (item_id) references submission_items (item_id) on delete restrict,
-    foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
+  item_id uuid not null,
+  review_unit_id uuid not null,
+  primary key (item_id, review_unit_id),
+  foreign key (item_id) references submission_items (item_id) on delete restrict,
+  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
 );
 
 -- 10 審理單元與派案 · review_unit_claimants　理賠請求人
 create table review_unit_claimants (
-    review_unit_id uuid not null,
-    party_id uuid not null,
-    primary key (review_unit_id),
-    foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-    foreign key (party_id) references parties (party_id) on delete restrict
+  review_unit_id uuid not null,
+  party_id uuid not null,
+  primary key (review_unit_id),
+  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+  foreign key (party_id) references parties (party_id) on delete restrict
 );
 
 -- 10 審理單元與派案 · review_unit_incidents　審理單元與事故
 create table review_unit_incidents (
-    review_unit_id uuid not null,
-    incident_id uuid not null,
-    primary key (review_unit_id, incident_id),
-    foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-    foreign key (incident_id) references incidents (incident_id) on delete restrict
+  review_unit_id uuid not null,
+  incident_id uuid not null,
+  primary key (review_unit_id, incident_id),
+  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+  foreign key (incident_id) references incidents (incident_id) on delete restrict
 );
 
 -- 10 審理單元與派案 · affected_parties　第三人傷者
 create table affected_parties (
-    review_unit_id uuid not null,
-    incident_party_id uuid not null,
-    primary key (review_unit_id,incident_party_id),
-    foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-    foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict
+  review_unit_id uuid not null,
+  incident_party_id uuid not null,
+  primary key (review_unit_id,incident_party_id),
+  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict
 );
 
 -- 10 審理單元與派案 · benefit_due_events　到期給付基準
 create table benefit_due_events (
-    review_unit_id uuid not null,
-    due_on date not null,
-    party_id uuid not null,
-    lock_version bigint not null default 1,
-    primary key (review_unit_id),
-    foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-    foreign key (party_id) references parties (party_id) on delete restrict,
-    check (lock_version >= 1)
+  review_unit_id uuid not null,
+  due_on date not null,
+  party_id uuid not null,
+  lock_version bigint not null default 1,
+  primary key (review_unit_id),
+  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+  foreign key (party_id) references parties (party_id) on delete restrict,
+  check (lock_version >= 1)
 );
 
 -- 10 審理單元與派案 · claim_unit_assignments　案件承辦單位
 create table claim_unit_assignments (
-    claim_id uuid not null,
-    duty_code text not null,
-    effective_at timestamptz not null,
-    recorded_at timestamptz not null,
-    unit_id uuid,
-    primary key (claim_id, duty_code, effective_at, recorded_at),
-    foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-    foreign key (unit_id) references organization_units (unit_id) on delete restrict,
-    check (btrim(duty_code) <> '')
+  claim_id uuid not null,
+  duty_code text not null,
+  effective_at timestamptz not null,
+  recorded_at timestamptz not null,
+  unit_id uuid,
+  primary key (claim_id, duty_code, effective_at, recorded_at),
+  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+  foreign key (unit_id) references organization_units (unit_id) on delete restrict,
+  check (btrim(duty_code) <> '')
 );
 
 -- 10 審理單元與派案 · review_unit_events　審理單元狀態異動
 create table review_unit_events (
-    review_unit_id uuid not null,
-    event_no integer not null,
-    state_code text not null,
-    occurred_at timestamptz not null,
-    actor_ref text not null,
-    reason text,
-    reopen_kind text,
-    check ((state_code='REOPENED')=(reopen_kind is not null) and reopen_kind in ('ADMIN','REASSESS')),
-    primary key (review_unit_id, event_no),
-    foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-    check (btrim(state_code) <> ''),
-    check (btrim(actor_ref) <> ''),
-    check (btrim(reason) <> ''),
-    check (event_no > 0)
+  review_unit_id uuid not null,
+  event_no integer not null,
+  state_code text not null,
+  occurred_at timestamptz not null,
+  actor_ref text not null,
+  reason text,
+  reopen_kind text,
+  check ((state_code='REOPENED')=(reopen_kind is not null) and reopen_kind in ('ADMIN','REASSESS')),
+  primary key (review_unit_id, event_no),
+  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+  check (btrim(state_code) <> ''),
+  check (btrim(actor_ref) <> ''),
+  check (btrim(reason) <> ''),
+  check (event_no > 0)
 );
 
 -- 10 審理單元與派案 · review_unit_scopes　審理單元限額歸屬
 create table review_unit_scopes (
-    review_unit_id uuid not null,
-    program_ref text not null,
-    scope_ref text not null,
-    evidence_id uuid not null,
-    primary key (review_unit_id, program_ref),
-    foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-    foreign key (program_ref) references limit_programs (program_ref) on delete restrict,
-    foreign key (scope_ref) references limit_scopes (scope_ref) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-    check (btrim(program_ref) <> ''),
-    check (btrim(scope_ref) <> '')
+  review_unit_id uuid not null,
+  program_ref text not null,
+  scope_ref text not null,
+  evidence_id uuid not null,
+  primary key (review_unit_id, program_ref),
+  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+  foreign key (program_ref) references limit_programs (program_ref) on delete restrict,
+  foreign key (scope_ref) references limit_scopes (scope_ref) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+  check (btrim(program_ref) <> ''),
+  check (btrim(scope_ref) <> '')
 );
 
 -- 11 承保效力與資格 · coverage_assessments　承保比對結果
 create table coverage_assessments (
-    claim_id uuid not null,
-    item_id uuid not null,
-    assessed_at timestamptz not null,
-    result_code text not null,
-    reviewer_ref text not null,
-    reason text,
-    primary key (claim_id, item_id, assessed_at),
-    foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-    foreign key (item_id) references submission_items (item_id) on delete restrict,
-    check (btrim(result_code) <> ''),
-    check (btrim(reviewer_ref) <> ''),
-    check (btrim(reason) <> ''),
-    check (result_code in ('PENDING','MATCHED','NOT_INSURED','OUT_OF_PERIOD','SUBJECT_NOT_COVERED','DUPLICATE','WITHDRAWN','TRANSFERRED')),
-    check (result_code in ('PENDING','MATCHED') or reason is not null)
+  claim_id uuid not null,
+  item_id uuid not null,
+  assessed_at timestamptz not null,
+  result_code text not null,
+  reviewer_ref text not null,
+  reason text,
+  primary key (claim_id, item_id, assessed_at),
+  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+  foreign key (item_id) references submission_items (item_id) on delete restrict,
+  check (btrim(result_code) <> ''),
+  check (btrim(reviewer_ref) <> ''),
+  check (btrim(reason) <> ''),
+  check (result_code in ('PENDING','MATCHED','NOT_INSURED','OUT_OF_PERIOD','SUBJECT_NOT_COVERED','DUPLICATE','WITHDRAWN','TRANSFERRED')),
+  check (result_code in ('PENDING','MATCHED') or reason is not null)
 );
 
 -- 11 承保效力與資格 · member_eligibility　成員承保資格
 create table member_eligibility (
-    review_unit_id uuid not null,
-    party_id uuid not null,
-    covered_from date,
-    covered_until date,
-    lock_version bigint not null default 1,
-    primary key (review_unit_id),
-    foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-    foreign key (party_id) references parties (party_id) on delete restrict,
-    check (covered_until is null or (covered_from is not null and covered_until > covered_from)),
-    check (lock_version >= 1)
+  review_unit_id uuid not null,
+  party_id uuid not null,
+  covered_from date,
+  covered_until date,
+  lock_version bigint not null default 1,
+  primary key (review_unit_id),
+  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+  foreign key (party_id) references parties (party_id) on delete restrict,
+  check (covered_until is null or (covered_from is not null and covered_until > covered_from)),
+  check (lock_version >= 1)
 );
 
 -- 11 承保效力與資格 · member_eligibility_evidence　成員資格憑據
 create table member_eligibility_evidence (
-    review_unit_id uuid not null,
-    evidence_id uuid not null,
-    primary key (review_unit_id, evidence_id),
-    foreign key (review_unit_id) references member_eligibility (review_unit_id) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+  review_unit_id uuid not null,
+  evidence_id uuid not null,
+  primary key (review_unit_id, evidence_id),
+  foreign key (review_unit_id) references member_eligibility (review_unit_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
 -- 12 補件與給付期限 · document_requirements　理賠應備文件
 create table document_requirements (
-    requirement_id uuid not null,
-    review_unit_id uuid not null,
-    requirement_ref text not null check (btrim(requirement_ref)<>''),
-    requested_at timestamptz not null,
-    primary key (requirement_id),
-    unique (review_unit_id,requirement_ref),
-    foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
+  requirement_id uuid not null,
+  review_unit_id uuid not null,
+  requirement_ref text not null check (btrim(requirement_ref)<>''),
+  requested_at timestamptz not null,
+  beneficiary_id uuid,
+  foreign key (beneficiary_id) references parties (party_id),
+  primary key (requirement_id),
+  unique (review_unit_id,requirement_ref),
+  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
 );
 
 -- 12 補件與給付期限 · requirement_assessments　文件需求審查
 create table requirement_assessments (
-    finding_id uuid not null,
-    requirement_id uuid not null,
-    assessed_at timestamptz not null,
-    result_code text not null check (result_code in ('MISSING','MET','SUBSTITUTE','WAIVED')),
-    reviewer_ref text not null check (btrim(reviewer_ref)<>''),
-    primary key (finding_id),
-    unique (requirement_id,assessed_at),
-    foreign key (requirement_id) references document_requirements (requirement_id) on delete restrict
+  finding_id uuid not null,
+  requirement_id uuid not null,
+  assessed_at timestamptz not null,
+  result_code text not null check (result_code in ('MISSING','MET','SUBSTITUTE','WAIVED')),
+  reviewer_ref text not null check (btrim(reviewer_ref)<>''),
+  primary key (finding_id),
+  unique (requirement_id,assessed_at),
+  foreign key (requirement_id) references document_requirements (requirement_id) on delete restrict
 );
 
 -- 12 補件與給付期限 · requirement_evidence　文件審查憑據
 create table requirement_evidence (
-    finding_id uuid not null,
-    evidence_id uuid not null,
-    primary key (finding_id,evidence_id),
-    foreign key (finding_id) references requirement_assessments (finding_id) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+  finding_id uuid not null,
+  evidence_id uuid not null,
+  primary key (finding_id,evidence_id),
+  foreign key (finding_id) references requirement_assessments (finding_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
 -- 12 補件與給付期限 · completeness_assessments　文件齊備認定
 create table completeness_assessments (
-    completeness_id uuid not null,
-    review_unit_id uuid not null,
-    assessed_at timestamptz not null,
-    complete_on date,
-    assessor_ref text not null check (btrim(assessor_ref)<>''),
-    primary key (completeness_id),
-    unique (review_unit_id,assessed_at),
-    foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
+  completeness_id uuid not null,
+  review_unit_id uuid not null,
+  assessed_at timestamptz not null,
+  complete_on date,
+  assessor_ref text not null check (btrim(assessor_ref)<>''),
+  beneficiary_id uuid,
+  foreign key (beneficiary_id) references parties (party_id),
+  primary key (completeness_id),
+  unique (review_unit_id,assessed_at),
+  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
 );
 
 -- 12 補件與給付期限 · claim_deadlines　理賠期限
 create table claim_deadlines (
-    deadline_id uuid not null,
-    completeness_id uuid not null,
-    rule_ref text not null check (btrim(rule_ref) <> ''),
-    purpose text not null check (purpose in ('REVIEW','PAYMENT')),
-    due_on date not null,
-    starts_on date not null,
-    assessed_at timestamptz not null,
-    assessor_ref text not null check (btrim(assessor_ref) <> ''),
-    primary key (deadline_id),
-    unique (completeness_id,purpose,assessed_at),
-    foreign key (completeness_id) references completeness_assessments (completeness_id) on delete restrict,
-    check (starts_on>=due_on)
+  deadline_id uuid not null,
+  completeness_id uuid not null,
+  rule_ref text not null check (btrim(rule_ref) <> ''),
+  purpose text not null check (purpose in ('REVIEW','PAYMENT')),
+  due_on date not null,
+  starts_on date not null,
+  assessed_at timestamptz not null,
+  assessor_ref text not null check (btrim(assessor_ref) <> ''),
+  primary key (deadline_id),
+  unique (completeness_id,purpose,assessed_at),
+  foreign key (completeness_id) references completeness_assessments (completeness_id) on delete restrict,
+  check (starts_on>=due_on)
 );
 
 -- 12 補件與給付期限 · deadline_evidence　期限認定憑據
 create table deadline_evidence (
-    deadline_id uuid not null,
-    evidence_id uuid not null,
-    primary key (deadline_id,evidence_id),
-    foreign key (deadline_id) references claim_deadlines (deadline_id) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+  deadline_id uuid not null,
+  evidence_id uuid not null,
+  primary key (deadline_id,evidence_id),
+  foreign key (deadline_id) references claim_deadlines (deadline_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
 -- 13 準備金 · reserve_categories　準備金類別
 create table reserve_categories (
-    category_code text not null,
-    cost_type text not null,
-    primary key (category_code),
-    check (btrim(category_code) <> ''),
-    check (btrim(cost_type) <> ''),
-    check (cost_type in ('INDEMNITY','EXPENSE'))
+  category_code text not null,
+  cost_type text not null,
+  primary key (category_code),
+  check (btrim(category_code) <> ''),
+  check (btrim(cost_type) <> ''),
+  check (cost_type in ('INDEMNITY','EXPENSE'))
 );
 
 -- 13 準備金 · claim_reserve_lines　個案賠款準備金明細
 create table claim_reserve_lines (
-    reserve_line_id uuid not null,
-    review_unit_id uuid not null,
-    category_code text not null,
-    primary key (reserve_line_id),
-    unique (review_unit_id, category_code),
-    foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-    foreign key (category_code) references reserve_categories (category_code) on delete restrict,
-    check (btrim(category_code) <> '')
+  reserve_line_id uuid not null,
+  review_unit_id uuid not null,
+  category_code text not null,
+  primary key (reserve_line_id),
+  unique (review_unit_id, category_code),
+  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+  foreign key (category_code) references reserve_categories (category_code) on delete restrict,
+  check (btrim(category_code) <> '')
 );
 
 -- 13 準備金 · reserve_movements　準備金異動
 create table reserve_movements (
-    posting_ref text not null,
-    reserve_line_id uuid not null,
-    posted_on date not null,
-    delta_amount numeric(22,4) not null,
-    primary key (posting_ref),
-    foreign key (reserve_line_id) references claim_reserve_lines (reserve_line_id) on delete restrict,
-    check (btrim(posting_ref) <> ''),
-    check (delta_amount <> 'NaN'::numeric),
-    check (delta_amount <> 0)
+  posting_ref text not null,
+  reserve_line_id uuid not null,
+  posted_on date not null,
+  delta_amount numeric(22,4) not null,
+  primary key (posting_ref),
+  foreign key (reserve_line_id) references claim_reserve_lines (reserve_line_id) on delete restrict,
+  check (btrim(posting_ref) <> ''),
+  check (delta_amount <> 'NaN'::numeric),
+  check (delta_amount <> 0)
 );
 
 -- 13 準備金 · reserve_reversals　準備金沖正
 create table reserve_reversals (
-    original_ref text not null,
-    reversing_ref text not null,
-    primary key (original_ref),
-    unique (reversing_ref),
-    foreign key (original_ref) references reserve_movements (posting_ref) on delete restrict,
-    foreign key (reversing_ref) references reserve_movements (posting_ref) on delete restrict,
-    check (btrim(original_ref) <> ''),
-    check (btrim(reversing_ref) <> ''),
-    check (original_ref <> reversing_ref)
+  original_ref text not null,
+  reversing_ref text not null,
+  primary key (original_ref),
+  unique (reversing_ref),
+  foreign key (original_ref) references reserve_movements (posting_ref) on delete restrict,
+  foreign key (reversing_ref) references reserve_movements (posting_ref) on delete restrict,
+  check (btrim(original_ref) <> ''),
+  check (btrim(reversing_ref) <> ''),
+  check (original_ref <> reversing_ref)
 );
 
 -- 14 專項查證 · death_findings　身故查證
 create table death_findings (
-    incident_party_id uuid not null,
-    checked_at timestamptz not null,
-    finding_code text not null,
-    primary key (incident_party_id, checked_at),
-    foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
-    check (btrim(finding_code) <> ''),
-    check (finding_code in ('REPORTED','CERTIFIED','DECLARED','REVOKED'))
+  incident_party_id uuid not null,
+  checked_at timestamptz not null,
+  finding_code text not null,
+  primary key (incident_party_id, checked_at),
+  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
+  check (btrim(finding_code) <> ''),
+  check (finding_code in ('REPORTED','CERTIFIED','DECLARED','REVOKED'))
 );
 
 -- 14 專項查證 · death_finding_evidence　身故查證憑據
 create table death_finding_evidence (
-    incident_party_id uuid not null,
-    checked_at timestamptz not null,
-    evidence_id uuid not null,
-    primary key (incident_party_id, checked_at, evidence_id),
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-    foreign key (incident_party_id, checked_at) references death_findings (incident_party_id, checked_at) on delete restrict
+  incident_party_id uuid not null,
+  checked_at timestamptz not null,
+  evidence_id uuid not null,
+  primary key (incident_party_id, checked_at, evidence_id),
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+  foreign key (incident_party_id, checked_at) references death_findings (incident_party_id, checked_at) on delete restrict
 );
 
 -- 14 專項查證 · functional_findings　失能及長照認定
 create table functional_findings (
-    finding_id uuid not null,
-    incident_party_id uuid not null,
-    criterion_ref text not null,
-    result_code text not null,
-    effective_on date not null,
-    primary key (finding_id),
-    foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
-    check (btrim(criterion_ref) <> ''),
-    check (btrim(result_code) <> '')
+  finding_id uuid not null,
+  incident_party_id uuid not null,
+  criterion_ref text not null,
+  result_code text not null,
+  effective_on date not null,
+  primary key (finding_id),
+  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
+  check (btrim(criterion_ref) <> ''),
+  check (btrim(result_code) <> '')
 );
 
 -- 14 專項查證 · functional_finding_evidence　失能及長照認定憑據
 create table functional_finding_evidence (
-    finding_id uuid not null,
-    evidence_id uuid not null,
-    primary key (finding_id, evidence_id),
-    foreign key (finding_id) references functional_findings (finding_id) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+  finding_id uuid not null,
+  evidence_id uuid not null,
+  primary key (finding_id, evidence_id),
+  foreign key (finding_id) references functional_findings (finding_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
 -- 14 專項查證 · survival_checks　生存查證
 create table survival_checks (
-    check_id uuid not null,
-    party_id uuid not null,
-    as_of_date date not null,
-    result_code text not null,
-    primary key (check_id),
-    foreign key (party_id) references persons (party_id) on delete restrict,
-    check (btrim(result_code) <> ''),
-    check (result_code in ('ALIVE','DECEASED','UNVERIFIED'))
+  check_id uuid not null,
+  party_id uuid not null,
+  as_of_date date not null,
+  result_code text not null,
+  primary key (check_id),
+  foreign key (party_id) references persons (party_id) on delete restrict,
+  check (btrim(result_code) <> ''),
+  check (result_code in ('ALIVE','DECEASED','UNVERIFIED'))
 );
 
 -- 14 專項查證 · survival_check_evidence　生存查證憑據
 create table survival_check_evidence (
-    check_id uuid not null,
-    evidence_id uuid not null,
-    primary key (check_id, evidence_id),
-    foreign key (check_id) references survival_checks (check_id) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+  check_id uuid not null,
+  evidence_id uuid not null,
+  primary key (check_id, evidence_id),
+  foreign key (check_id) references survival_checks (check_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
 -- 15 診療及臨床事實 · medical_encounters　就醫紀錄
 create table medical_encounters (
-    encounter_id uuid not null,
-    incident_party_id uuid not null,
-    encounter_type text not null,
-    facility_ref text,
-    started_on date not null,
-    ended_on date,
-    lock_version bigint not null default 1,
-    primary key (encounter_id),
-    foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
-    check (btrim(encounter_type) <> ''),
-    check (encounter_type in ('INPATIENT','EMERGENCY','OUTPATIENT','OTHER')),
-    check (btrim(facility_ref) <> ''),
-    check (ended_on >= started_on),
-    check (lock_version >= 1)
+  encounter_id uuid not null,
+  incident_party_id uuid not null,
+  encounter_type text not null,
+  facility_ref text,
+  started_on date not null,
+  ended_on date,
+  lock_version bigint not null default 1,
+  primary key (encounter_id),
+  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
+  check (btrim(encounter_type) <> ''),
+  check (encounter_type in ('INPATIENT','EMERGENCY','OUTPATIENT','OTHER')),
+  check (btrim(facility_ref) <> ''),
+  check (ended_on >= started_on),
+  check (lock_version >= 1)
 );
 
 -- 15 診療及臨床事實 · ward_segments　病房區段
 create table ward_segments (
-    encounter_id uuid not null,
-    started_at timestamptz not null,
-    ended_at timestamptz,
-    ward_code text not null,
-    lock_version bigint not null default 1,
-    primary key (encounter_id, started_at),
-    foreign key (encounter_id) references medical_encounters (encounter_id) on delete restrict,
-    check (btrim(ward_code) <> ''),
-    check (ended_at > started_at),
-    check (lock_version >= 1)
+  encounter_id uuid not null,
+  started_at timestamptz not null,
+  ended_at timestamptz,
+  ward_code text not null,
+  lock_version bigint not null default 1,
+  primary key (encounter_id, started_at),
+  foreign key (encounter_id) references medical_encounters (encounter_id) on delete restrict,
+  check (btrim(ward_code) <> ''),
+  check (ended_at > started_at),
+  check (lock_version >= 1)
 );
 
 -- 15 診療及臨床事實 · item_stays　請求項目與住院
 create table item_stays (
-    item_id uuid not null,
-    encounter_id uuid not null,
-    primary key (item_id, encounter_id),
-    foreign key (item_id) references submission_items (item_id) on delete restrict,
-    foreign key (encounter_id) references medical_encounters (encounter_id) on delete restrict
+  item_id uuid not null,
+  encounter_id uuid not null,
+  primary key (item_id, encounter_id),
+  foreign key (item_id) references submission_items (item_id) on delete restrict,
+  foreign key (encounter_id) references medical_encounters (encounter_id) on delete restrict
 );
 
 -- 15 診療及臨床事實 · diagnoses　診斷
 create table diagnoses (
-    incident_party_id uuid not null,
-    diagnosis_code text not null,
-    confirmed_on date not null,
-    primary key (incident_party_id, diagnosis_code, confirmed_on),
-    foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
-    check (btrim(diagnosis_code) <> '')
+  incident_party_id uuid not null,
+  diagnosis_code text not null,
+  confirmed_on date not null,
+  primary key (incident_party_id, diagnosis_code, confirmed_on),
+  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
+  check (btrim(diagnosis_code) <> '')
 );
 
 -- 15 診療及臨床事實 · diagnosis_evidence　診斷憑據
 create table diagnosis_evidence (
-    incident_party_id uuid not null,
-    diagnosis_code text not null,
-    confirmed_on date not null,
-    evidence_id uuid not null,
-    primary key (incident_party_id, diagnosis_code, confirmed_on, evidence_id),
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-    foreign key (incident_party_id, diagnosis_code, confirmed_on) references diagnoses (incident_party_id, diagnosis_code, confirmed_on) on delete restrict,
-    check (btrim(diagnosis_code) <> '')
+  incident_party_id uuid not null,
+  diagnosis_code text not null,
+  confirmed_on date not null,
+  evidence_id uuid not null,
+  primary key (incident_party_id, diagnosis_code, confirmed_on, evidence_id),
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+  foreign key (incident_party_id, diagnosis_code, confirmed_on) references diagnoses (incident_party_id, diagnosis_code, confirmed_on) on delete restrict,
+  check (btrim(diagnosis_code) <> '')
 );
 
 -- 15 診療及臨床事實 · diagnosis_versions　診斷版本
 create table diagnosis_versions (
-    fact_version_id uuid not null,
-    fact_ref text not null check (btrim(fact_ref)<>''),
-    incident_party_id uuid not null,
-    diagnosis_code text not null,
-    confirmed_on date not null,
-    recorded_at timestamptz not null,
-    state_code text not null check (state_code in ('ASSERTED','WITHDRAWN')),
-    primary key (fact_version_id),
-    unique (fact_ref,recorded_at),
-    foreign key (incident_party_id,diagnosis_code,confirmed_on) references diagnoses (incident_party_id,diagnosis_code,confirmed_on) on delete restrict
+  fact_version_id uuid not null,
+  fact_ref text not null check (btrim(fact_ref)<>''),
+  incident_party_id uuid not null,
+  diagnosis_code text not null,
+  confirmed_on date not null,
+  recorded_at timestamptz not null,
+  state_code text not null check (state_code in ('ASSERTED','WITHDRAWN')),
+  primary key (fact_version_id),
+  unique (fact_ref,recorded_at),
+  foreign key (incident_party_id,diagnosis_code,confirmed_on) references diagnoses (incident_party_id,diagnosis_code,confirmed_on) on delete restrict
 );
 
 -- 15 診療及臨床事實 · diagnosis_sources　診斷版本來源
 create table diagnosis_sources (
-    fact_version_id uuid not null,
-    evidence_id uuid not null,
-    primary key (fact_version_id,evidence_id),
-    foreign key (fact_version_id) references diagnosis_versions (fact_version_id) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+  fact_version_id uuid not null,
+  evidence_id uuid not null,
+  primary key (fact_version_id,evidence_id),
+  foreign key (fact_version_id) references diagnosis_versions (fact_version_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
 -- 15 診療及臨床事實 · procedures　手術及處置
 create table procedures (
-    procedure_id uuid not null,
-    incident_party_id uuid not null,
-    procedure_code text not null,
-    performed_on date not null,
-    lock_version bigint not null default 1,
-    primary key (procedure_id),
-    foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
-    check (btrim(procedure_code) <> ''),
-    check (lock_version >= 1)
+  procedure_id uuid not null,
+  incident_party_id uuid not null,
+  procedure_code text not null,
+  performed_on date not null,
+  lock_version bigint not null default 1,
+  primary key (procedure_id),
+  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
+  check (btrim(procedure_code) <> ''),
+  check (lock_version >= 1)
 );
 
 -- 15 診療及臨床事實 · assessments　臨床評估
 create table assessments (
-    assessment_id uuid not null,
-    incident_party_id uuid not null,
-    assessed_on date not null,
-    lock_version bigint not null default 1,
-    primary key (assessment_id),
-    foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
-    check (lock_version >= 1)
+  assessment_id uuid not null,
+  incident_party_id uuid not null,
+  assessed_on date not null,
+  lock_version bigint not null default 1,
+  primary key (assessment_id),
+  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
+  check (lock_version >= 1)
 );
 
 -- 15 診療及臨床事實 · assessment_metrics　量表指標
 create table assessment_metrics (
-    instrument_code text not null,
-    version_code text not null,
-    metric_code text not null,
-    primary key (instrument_code, version_code, metric_code),
-    check (btrim(instrument_code) <> ''),
-    check (btrim(version_code) <> ''),
-    check (btrim(metric_code) <> '')
+  instrument_code text not null,
+  version_code text not null,
+  metric_code text not null,
+  primary key (instrument_code, version_code, metric_code),
+  check (btrim(instrument_code) <> ''),
+  check (btrim(version_code) <> ''),
+  check (btrim(metric_code) <> '')
 );
 
 -- 15 診療及臨床事實 · assessment_results　量測結果
 create table assessment_results (
-    assessment_id uuid not null,
-    instrument_code text not null,
-    version_code text not null,
-    metric_code text not null,
-    measured_value numeric(16,6) not null,
-    lock_version bigint not null default 1,
-    primary key (assessment_id, instrument_code, version_code, metric_code),
-    foreign key (assessment_id) references assessments (assessment_id) on delete restrict,
-    foreign key (instrument_code, version_code, metric_code) references assessment_metrics (instrument_code, version_code, metric_code) on delete restrict,
-    check (btrim(instrument_code) <> ''),
-    check (btrim(version_code) <> ''),
-    check (btrim(metric_code) <> ''),
-    check (measured_value <> 'NaN'::numeric),
-    check (lock_version >= 1)
+  assessment_id uuid not null,
+  instrument_code text not null,
+  version_code text not null,
+  metric_code text not null,
+  measured_value numeric(16,6) not null,
+  lock_version bigint not null default 1,
+  primary key (assessment_id, instrument_code, version_code, metric_code),
+  foreign key (assessment_id) references assessments (assessment_id) on delete restrict,
+  foreign key (instrument_code, version_code, metric_code) references assessment_metrics (instrument_code, version_code, metric_code) on delete restrict,
+  check (btrim(instrument_code) <> ''),
+  check (btrim(version_code) <> ''),
+  check (btrim(metric_code) <> ''),
+  check (measured_value <> 'NaN'::numeric),
+  check (lock_version >= 1)
 );
 
 -- 15a 事故時點、治療場次與部位 · incident_windows　事故時間區間
 create table incident_windows (
-    revision_id uuid not null,
-    started_at timestamptz not null,
-    ended_at timestamptz,
-    zone_name text not null check (btrim(zone_name)<>''),
-    primary key (revision_id),
-    foreign key (revision_id) references incident_revisions (revision_id),
-    check (ended_at is null or ended_at>started_at)
+  revision_id uuid not null,
+  started_at timestamptz not null,
+  ended_at timestamptz,
+  zone_name text not null check (btrim(zone_name)<>''),
+  primary key (revision_id),
+  foreign key (revision_id) references incident_revisions (revision_id),
+  check (ended_at is null or ended_at>started_at)
 );
 
 -- 15a 事故時點、治療場次與部位 · procedure_sessions　診療場次
 create table procedure_sessions (
-    session_id uuid not null,
-    encounter_id uuid not null,
-    session_no integer not null,
-    primary key (session_id),
-    foreign key (encounter_id) references medical_encounters (encounter_id),
-    unique (encounter_id,session_no), check (session_no>0)
+  session_id uuid not null,
+  encounter_id uuid not null,
+  session_no integer not null,
+  primary key (session_id),
+  foreign key (encounter_id) references medical_encounters (encounter_id),
+  unique (encounter_id,session_no), check (session_no>0)
 );
 
 -- 15a 事故時點、治療場次與部位 · procedure_encounters　處置場次歸屬
 create table procedure_encounters (
-    procedure_id uuid not null,
-    session_id uuid not null,
-    primary key (procedure_id),
-    foreign key (procedure_id) references procedures (procedure_id),
-    foreign key (session_id) references procedure_sessions (session_id)
+  procedure_id uuid not null,
+  session_id uuid not null,
+  primary key (procedure_id),
+  foreign key (procedure_id) references procedures (procedure_id),
+  foreign key (session_id) references procedure_sessions (session_id)
 );
 
 -- 15a 事故時點、治療場次與部位 · procedure_sites　處置部位
 create table procedure_sites (
-    procedure_id uuid not null,
-    site_code text not null check (btrim(site_code)<>''),
-    side_code text not null check (btrim(side_code)<>''),
-    primary key (procedure_id,site_code,side_code),
-    foreign key (procedure_id) references procedures (procedure_id)
+  procedure_id uuid not null,
+  site_code text not null check (btrim(site_code)<>''),
+  side_code text not null check (btrim(side_code)<>''),
+  primary key (procedure_id,site_code,side_code),
+  foreign key (procedure_id) references procedures (procedure_id)
 );
 
 -- 16 收據與費用歸屬 · medical_receipts　醫療收據
 create table medical_receipts (
-    receipt_ref text not null,
-    incident_party_id uuid not null,
-    currency_code text not null,
-    lock_version bigint not null default 1,
-    primary key (receipt_ref),
-    foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
-    check (btrim(receipt_ref) <> ''),
-    check (btrim(currency_code) <> ''),
-    check (lock_version >= 1)
+  receipt_ref text not null,
+  incident_party_id uuid not null,
+  currency_code text not null,
+  lock_version bigint not null default 1,
+  primary key (receipt_ref),
+  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
+  check (btrim(receipt_ref) <> ''),
+  check (btrim(currency_code) <> ''),
+  check (lock_version >= 1)
 );
 
 -- 16 收據與費用歸屬 · receipt_lines　收據明細
 create table receipt_lines (
-    receipt_ref text not null,
-    line_no integer not null,
-    reported_care_code text,
-    expense_code text not null,
-    self_paid numeric(22,4) not null,
-    lock_version bigint not null default 1,
-    primary key (receipt_ref, line_no),
-    foreign key (receipt_ref) references medical_receipts (receipt_ref) on delete restrict,
-    check (btrim(receipt_ref) <> ''),
-    check (btrim(reported_care_code) <> ''),
-    check (btrim(expense_code) <> ''),
-    check (self_paid <> 'NaN'::numeric),
-    check (line_no > 0),
-    check (self_paid >= 0),
-    check (reported_care_code in ('INPATIENT','OUTPATIENT','EMERGENCY','OTHER')),
-    check (lock_version >= 1)
+  receipt_ref text not null,
+  line_no integer not null,
+  reported_care_code text,
+  expense_code text not null,
+  self_paid numeric(22,4) not null,
+  lock_version bigint not null default 1,
+  primary key (receipt_ref, line_no),
+  foreign key (receipt_ref) references medical_receipts (receipt_ref) on delete restrict,
+  check (btrim(receipt_ref) <> ''),
+  check (btrim(reported_care_code) <> ''),
+  check (btrim(expense_code) <> ''),
+  check (self_paid <> 'NaN'::numeric),
+  check (line_no > 0),
+  check (self_paid >= 0),
+  check (reported_care_code in ('INPATIENT','OUTPATIENT','EMERGENCY','OTHER')),
+  check (lock_version >= 1)
 );
 
 -- 16 收據與費用歸屬 · receipt_line_encounters　收據明細與就醫
 create table receipt_line_encounters (
-    receipt_ref text not null,
-    line_no integer not null,
-    encounter_id uuid not null,
-    primary key (receipt_ref, line_no, encounter_id),
-    foreign key (encounter_id) references medical_encounters (encounter_id) on delete restrict,
-    foreign key (receipt_ref, line_no) references receipt_lines (receipt_ref, line_no) on delete restrict,
-    check (btrim(receipt_ref) <> '')
+  receipt_ref text not null,
+  line_no integer not null,
+  encounter_id uuid not null,
+  primary key (receipt_ref, line_no, encounter_id),
+  foreign key (encounter_id) references medical_encounters (encounter_id) on delete restrict,
+  foreign key (receipt_ref, line_no) references receipt_lines (receipt_ref, line_no) on delete restrict,
+  check (btrim(receipt_ref) <> '')
 );
 
 -- 16 收據與費用歸屬 · item_receipt_lines　請求項目與收據明細
 create table item_receipt_lines (
-    item_id uuid not null,
-    receipt_ref text not null,
-    line_no integer not null,
-    primary key (item_id, receipt_ref, line_no),
-    foreign key (item_id) references submission_items (item_id) on delete restrict,
-    foreign key (receipt_ref, line_no) references receipt_lines (receipt_ref, line_no) on delete restrict,
-    check (btrim(receipt_ref) <> '')
+  item_id uuid not null,
+  receipt_ref text not null,
+  line_no integer not null,
+  primary key (item_id, receipt_ref, line_no),
+  foreign key (item_id) references submission_items (item_id) on delete restrict,
+  foreign key (receipt_ref, line_no) references receipt_lines (receipt_ref, line_no) on delete restrict,
+  check (btrim(receipt_ref) <> '')
 );
 
 -- 16 收據與費用歸屬 · expense_splits　費用分攤
 create table expense_splits (
-    receipt_ref text not null,
-    line_no integer not null,
-    encounter_id uuid not null,
-    amount numeric(22,4) not null,
-    primary key (receipt_ref, line_no, encounter_id),
-    foreign key (receipt_ref, line_no, encounter_id) references receipt_line_encounters (receipt_ref, line_no, encounter_id) on delete restrict,
-    check (btrim(receipt_ref) <> ''),
-    check (amount <> 'NaN'::numeric),
-    check (amount > 0)
+  receipt_ref text not null,
+  line_no integer not null,
+  encounter_id uuid not null,
+  amount numeric(22,4) not null,
+  primary key (receipt_ref, line_no, encounter_id),
+  foreign key (receipt_ref, line_no, encounter_id) references receipt_line_encounters (receipt_ref, line_no, encounter_id) on delete restrict,
+  check (btrim(receipt_ref) <> ''),
+  check (amount <> 'NaN'::numeric),
+  check (amount > 0)
 );
 
 -- 17 損失與責任 · losses　損失
 create table losses (
-    loss_id uuid not null,
-    incident_party_id uuid not null,
-    object_id uuid,
-    loss_kind text not null,
-    lock_version bigint not null default 1,
-    primary key (loss_id),
-    foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
-    foreign key (object_id) references risk_objects (object_id) on delete restrict,
-    check (btrim(loss_kind) <> ''),
-    check (loss_kind <> 'PROPERTY' or object_id is not null),
-    check (lock_version >= 1)
+  loss_id uuid not null,
+  incident_party_id uuid not null,
+  object_id uuid,
+  loss_kind text not null,
+  lock_version bigint not null default 1,
+  primary key (loss_id),
+  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
+  foreign key (object_id) references risk_objects (object_id) on delete restrict,
+  check (btrim(loss_kind) <> ''),
+  check (loss_kind <> 'PROPERTY' or object_id is not null),
+  check (lock_version >= 1)
 );
 
 -- 17 損失與責任 · item_losses　請求項目與損失
 create table item_losses (
-    item_id uuid not null,
-    loss_id uuid not null,
-    primary key (item_id, loss_id),
-    foreign key (item_id) references submission_items (item_id) on delete restrict,
-    foreign key (loss_id) references losses (loss_id) on delete restrict
+  item_id uuid not null,
+  loss_id uuid not null,
+  primary key (item_id, loss_id),
+  foreign key (item_id) references submission_items (item_id) on delete restrict,
+  foreign key (loss_id) references losses (loss_id) on delete restrict
 );
 
 -- 17 損失與責任 · review_unit_losses　審理單元與損失
 create table review_unit_losses (
-    review_unit_id uuid not null,
-    loss_id uuid not null,
-    primary key (review_unit_id, loss_id),
-    foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-    foreign key (loss_id) references losses (loss_id) on delete restrict
+  review_unit_id uuid not null,
+  loss_id uuid not null,
+  primary key (review_unit_id, loss_id),
+  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+  foreign key (loss_id) references losses (loss_id) on delete restrict
 );
 
 -- 18 給付要件認定 · assessment_cases　給付要件認定標的
 create table assessment_cases (
-    assessment_case_id uuid not null,
-    review_unit_id uuid not null,
-    criterion_ref text not null check (btrim(criterion_ref)<>''),
-    assessment_ref text not null check (btrim(assessment_ref)<>''),
-    primary key (assessment_case_id),
-    unique (review_unit_id,criterion_ref,assessment_ref),
-    foreign key (review_unit_id) references claim_review_units (review_unit_id)
+  assessment_case_id uuid not null,
+  review_unit_id uuid not null,
+  criterion_ref text not null check (btrim(criterion_ref)<>''),
+  assessment_ref text not null check (btrim(assessment_ref)<>''),
+  primary key (assessment_case_id),
+  unique (review_unit_id,criterion_ref,assessment_ref),
+  foreign key (review_unit_id) references claim_review_units (review_unit_id)
 );
 
 -- 18 給付要件認定 · benefit_eligibility_assessments　保險給付要件認定
 create table benefit_eligibility_assessments (
-    determination_id uuid not null,
-    assessment_case_id uuid not null,
-    effective_on date not null,
-    result_code text not null check (btrim(result_code)<>''),
-    assessed_at timestamptz not null,
-    assessor_ref text not null check (btrim(assessor_ref)<>''),
-    primary key (determination_id),
-    foreign key (assessment_case_id) references assessment_cases (assessment_case_id)
+  determination_id uuid not null,
+  assessment_case_id uuid not null,
+  effective_on date not null,
+  result_code text not null check (btrim(result_code)<>''),
+  assessed_at timestamptz not null,
+  assessor_ref text not null check (btrim(assessor_ref)<>''),
+  primary key (determination_id),
+  foreign key (assessment_case_id) references assessment_cases (assessment_case_id)
 );
 
 -- 18 給付要件認定 · assessment_relations　認定前後關係
 create table assessment_relations (
-    previous_id uuid not null,
-    replacement_id uuid not null,
-    relation_type text not null check (relation_type in ('PROGRESSION','CORRECTION','CONFIRMATION','REVOCATION','REASSESSMENT','COMPARISON')),
-    reason text not null check (btrim(reason)<>''),
-    primary key (previous_id,replacement_id),
-    foreign key (previous_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
-    foreign key (replacement_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
-    check (previous_id<>replacement_id)
+  previous_id uuid not null,
+  replacement_id uuid not null,
+  relation_type text not null check (relation_type in ('PROGRESSION','CORRECTION','CONFIRMATION','REVOCATION','REASSESSMENT','COMPARISON')),
+  reason text not null check (btrim(reason)<>''),
+  primary key (previous_id,replacement_id),
+  foreign key (previous_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
+  foreign key (replacement_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
+  check (previous_id<>replacement_id)
 );
 
 -- 18 給付要件認定 · assessment_evidence　給付要件認定憑據
 create table assessment_evidence (
-    determination_id uuid not null,
-    evidence_id uuid not null,
-    primary key (determination_id,evidence_id),
-    foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+  determination_id uuid not null,
+  evidence_id uuid not null,
+  primary key (determination_id,evidence_id),
+  foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
 -- 18 給付要件認定 · assessment_diagnoses　採信診斷
 create table assessment_diagnoses (
-    determination_id uuid not null,
-    fact_version_id uuid not null,
-    primary key (determination_id,fact_version_id),
-    foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
-    foreign key (fact_version_id) references diagnosis_versions (fact_version_id) on delete restrict
+  determination_id uuid not null,
+  fact_version_id uuid not null,
+  primary key (determination_id,fact_version_id),
+  foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
+  foreign key (fact_version_id) references diagnosis_versions (fact_version_id) on delete restrict
 );
 
 -- 18 給付要件認定 · assessment_procedures　採信手術
 create table assessment_procedures (
-    determination_id uuid not null,
-    procedure_id uuid not null,
-    primary key (determination_id,procedure_id),
-    foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
-    foreign key (procedure_id) references procedures (procedure_id) on delete restrict
+  determination_id uuid not null,
+  procedure_id uuid not null,
+  primary key (determination_id,procedure_id),
+  foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
+  foreign key (procedure_id) references procedures (procedure_id) on delete restrict
 );
 
 -- 18 給付要件認定 · assessment_observations　採信量測
 create table assessment_observations (
-    determination_id uuid not null,
-    assessment_id uuid not null,
-    instrument_code text not null check (btrim(instrument_code) <> ''),
-    version_code text not null check (btrim(version_code) <> ''),
-    metric_code text not null check (btrim(metric_code) <> ''),
-    primary key (determination_id,assessment_id,instrument_code,version_code,metric_code),
-    foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
-    foreign key (assessment_id) references assessments (assessment_id) on delete restrict,
-    foreign key (assessment_id,instrument_code,version_code,metric_code) references assessment_results (assessment_id,instrument_code,version_code,metric_code) on delete restrict
+  determination_id uuid not null,
+  assessment_id uuid not null,
+  instrument_code text not null check (btrim(instrument_code) <> ''),
+  version_code text not null check (btrim(version_code) <> ''),
+  metric_code text not null check (btrim(metric_code) <> ''),
+  primary key (determination_id,assessment_id,instrument_code,version_code,metric_code),
+  foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
+  foreign key (assessment_id) references assessments (assessment_id) on delete restrict,
+  foreign key (assessment_id,instrument_code,version_code,metric_code) references assessment_results (assessment_id,instrument_code,version_code,metric_code) on delete restrict
 );
 
 -- 18a 契約給付事件與持續資格 · benefit_event_groups　給付事件認定群組
 create table benefit_event_groups (
-    event_group_id uuid not null,
-    clause_version_id uuid not null,
-    purpose text not null check (btrim(purpose)<>''),
-    window_start timestamptz,
-    window_end timestamptz,
-    determined_at timestamptz not null,
-    evidence_id uuid not null,
-    primary key (event_group_id),
-    foreign key (clause_version_id) references clause_versions (clause_version_id),
-    foreign key (evidence_id) references evidence_records (evidence_id),
-    check ((window_start is null)=(window_end is null) and (window_end is null or window_end>window_start))
+  event_group_id uuid not null,
+  clause_version_id uuid not null,
+  purpose text not null check (btrim(purpose)<>''),
+  window_start timestamptz,
+  window_end timestamptz,
+  determined_at timestamptz not null,
+  evidence_id uuid not null,
+  primary key (event_group_id),
+  foreign key (clause_version_id) references clause_versions (clause_version_id),
+  foreign key (evidence_id) references evidence_records (evidence_id),
+  check ((window_start is null)=(window_end is null) and (window_end is null or window_end>window_start))
 );
 
 -- 18a 契約給付事件與持續資格 · benefit_event_encounters　群組就醫明細
 create table benefit_event_encounters (
-    event_group_id uuid not null,
-    encounter_id uuid not null,
-    primary key (event_group_id,encounter_id),
-    foreign key (event_group_id) references benefit_event_groups (event_group_id),
-    foreign key (encounter_id) references medical_encounters (encounter_id)
+  event_group_id uuid not null,
+  encounter_id uuid not null,
+  primary key (event_group_id,encounter_id),
+  foreign key (event_group_id) references benefit_event_groups (event_group_id),
+  foreign key (encounter_id) references medical_encounters (encounter_id)
 );
 
 -- 18a 契約給付事件與持續資格 · benefit_event_incidents　群組事故明細
 create table benefit_event_incidents (
-    event_group_id uuid not null,
-    revision_id uuid not null,
-    primary key (event_group_id,revision_id),
-    foreign key (event_group_id) references benefit_event_groups (event_group_id),
-    foreign key (revision_id) references incident_revisions (revision_id)
+  event_group_id uuid not null,
+  revision_id uuid not null,
+  primary key (event_group_id,revision_id),
+  foreign key (event_group_id) references benefit_event_groups (event_group_id),
+  foreign key (revision_id) references incident_revisions (revision_id)
 );
 
 -- 18a 契約給付事件與持續資格 · benefit_event_procedures　群組處置明細
 create table benefit_event_procedures (
-    event_group_id uuid not null,
-    procedure_id uuid not null,
-    primary key (event_group_id,procedure_id),
-    foreign key (event_group_id) references benefit_event_groups (event_group_id),
-    foreign key (procedure_id) references procedures (procedure_id)
+  event_group_id uuid not null,
+  procedure_id uuid not null,
+  primary key (event_group_id,procedure_id),
+  foreign key (event_group_id) references benefit_event_groups (event_group_id),
+  foreign key (procedure_id) references procedures (procedure_id)
 );
 
 -- 18a 契約給付事件與持續資格 · qualification_intervals　持續資格認定期間
 create table qualification_intervals (
-    interval_id uuid not null,
-    determination_id uuid not null,
-    purpose text not null check (btrim(purpose)<>''),
-    threshold_on date,
-    result_code text not null check (btrim(result_code)<>''),
-    valid_from date not null,
-    valid_until date,
-    recorded_at timestamptz not null,
-    evidence_id uuid not null,
-    primary key (interval_id),
-    foreign key (determination_id) references benefit_eligibility_assessments (determination_id),
-    foreign key (evidence_id) references evidence_records (evidence_id),
-    check (valid_until is null or valid_until>valid_from)
+  interval_id uuid not null,
+  determination_id uuid not null,
+  purpose text not null check (btrim(purpose)<>''),
+  threshold_on date,
+  result_code text not null check (btrim(result_code)<>''),
+  valid_from date not null,
+  valid_until date,
+  recorded_at timestamptz not null,
+  evidence_id uuid not null,
+  primary key (interval_id),
+  foreign key (determination_id) references benefit_eligibility_assessments (determination_id),
+  foreign key (evidence_id) references evidence_records (evidence_id),
+  check (valid_until is null or valid_until>valid_from)
 );
 
 -- 18b 給付選擇與互斥範圍 · election_scopes　互斥給付範圍
 create table election_scopes (
-    scope_id uuid not null,
-    scope_ref text not null check (btrim(scope_ref)<>''),
-    evidence_id uuid not null,
-    primary key (scope_id),
-    foreign key (evidence_id) references evidence_records (evidence_id),
-    unique (scope_ref)
+  scope_id uuid not null,
+  scope_ref text not null check (btrim(scope_ref)<>''),
+  evidence_id uuid not null,
+  primary key (scope_id),
+  foreign key (evidence_id) references evidence_records (evidence_id),
+  unique (scope_ref)
 );
 
 -- 18b 給付選擇與互斥範圍 · benefit_election_items　給付選項明細
 create table benefit_election_items (
-    scope_id uuid not null,
-    review_unit_id uuid not null,
-    option_code text not null check (btrim(option_code)<>''),
-    primary key (scope_id,review_unit_id),
-    foreign key (scope_id) references election_scopes (scope_id),
-    foreign key (review_unit_id) references claim_review_units (review_unit_id)
+  scope_id uuid not null,
+  review_unit_id uuid not null,
+  option_code text not null check (btrim(option_code)<>''),
+  primary key (scope_id,review_unit_id),
+  foreign key (scope_id) references election_scopes (scope_id),
+  foreign key (review_unit_id) references claim_review_units (review_unit_id)
 );
 
 -- 18b 給付選擇與互斥範圍 · benefit_elections　給付選擇歷程
 create table benefit_elections (
-    election_id uuid not null,
-    scope_id uuid not null,
-    actor_id uuid not null,
-    principal_id uuid,
-    chosen_option text check (btrim(chosen_option)<>''),
-    chosen_at timestamptz not null,
-    evidence_id uuid not null,
-    primary key (election_id),
-    foreign key (scope_id) references election_scopes (scope_id),
-    foreign key (actor_id) references parties (party_id),
-    foreign key (principal_id) references parties (party_id),
-    foreign key (evidence_id) references evidence_records (evidence_id),
-    unique (scope_id,chosen_at)
+  election_id uuid not null,
+  scope_id uuid not null,
+  actor_id uuid not null,
+  principal_id uuid,
+  chosen_option text check (btrim(chosen_option)<>''),
+  chosen_at timestamptz not null,
+  evidence_id uuid not null,
+  primary key (election_id),
+  foreign key (scope_id) references election_scopes (scope_id),
+  foreign key (actor_id) references parties (party_id),
+  foreign key (principal_id) references parties (party_id),
+  foreign key (evidence_id) references evidence_records (evidence_id),
+  unique (scope_id,chosen_at)
 );
 
 -- 18c 跨保單分攤與其他保險給付 · other_insurance_coverages　其他保險承保資料
 create table other_insurance_coverages (
-    other_id uuid not null,
-    insurer_id uuid not null,
-    contract_ref text not null check (btrim(contract_ref)<>''),
-    local_coverage_id uuid,
-    insured_id uuid not null,
-    applied_at timestamptz,
-    insured_amount numeric(22,4) check (insured_amount<>'NaN'::numeric),
-    currency_code text not null check (btrim(currency_code)<>''),
-    recorded_at timestamptz not null,
-    evidence_id uuid not null,
-    primary key (other_id),
-    foreign key (insurer_id) references organizations (party_id),
-    foreign key (local_coverage_id) references policy_coverages (coverage_id),
-    foreign key (insured_id) references parties (party_id),
-    foreign key (evidence_id) references evidence_records (evidence_id),
-    check (insured_amount>=0)
+  other_id uuid not null,
+  insurer_id uuid not null,
+  contract_ref text not null check (btrim(contract_ref)<>''),
+  local_coverage_id uuid,
+  insured_id uuid not null,
+  applied_at timestamptz,
+  insured_amount numeric(22,4) check (insured_amount<>'NaN'::numeric),
+  currency_code text not null check (btrim(currency_code)<>''),
+  recorded_at timestamptz not null,
+  evidence_id uuid not null,
+  primary key (other_id),
+  foreign key (insurer_id) references organizations (party_id),
+  foreign key (local_coverage_id) references policy_coverages (coverage_id),
+  foreign key (insured_id) references parties (party_id),
+  foreign key (evidence_id) references evidence_records (evidence_id),
+  check (insured_amount>=0)
+);
+
+-- 18d 他保付款事件 · external_payment_events　他保付款事件
+create table external_payment_events (
+  external_event_id uuid not null,
+  issuer_ref text not null check (btrim(issuer_ref)<>''),
+  source_ref text not null check (btrim(source_ref)<>''),
+  primary key (external_event_id),
+  unique (issuer_ref,source_ref)
 );
 
 -- 18c 跨保單分攤與其他保險給付 · other_insurance_payments　其他保險給付紀錄
 create table other_insurance_payments (
-    payment_id uuid not null,
-    other_id uuid not null,
-    source_ref text not null check (btrim(source_ref)<>''),
-    paid_amount numeric(22,4) not null check (paid_amount<>'NaN'::numeric),
-    recorded_at timestamptz not null,
-    proof_kind text not null check (btrim(proof_kind)<>''),
-    primary key (payment_id),
-    foreign key (other_id) references other_insurance_coverages (other_id),
-    unique (other_id,source_ref,recorded_at), check (paid_amount>=0)
+  payment_id uuid not null,
+  other_id uuid not null,
+  external_event_id uuid not null,
+  paid_amount numeric(22,4) not null check (paid_amount<>'NaN'::numeric),
+  recorded_at timestamptz not null,
+  proof_kind text not null check (btrim(proof_kind)<>''),
+  primary key (payment_id),
+  foreign key (other_id) references other_insurance_coverages (other_id),
+  foreign key (external_event_id) references external_payment_events (external_event_id), unique (external_event_id,recorded_at), check (paid_amount>=0)
 );
 
 -- 18c 跨保單分攤與其他保險給付 · other_payment_evidence　其他給付憑據
 create table other_payment_evidence (
-    payment_id uuid not null,
-    evidence_id uuid not null,
-    primary key (payment_id,evidence_id),
-    foreign key (payment_id) references other_insurance_payments (payment_id),
-    foreign key (evidence_id) references evidence_records (evidence_id)
+  payment_id uuid not null,
+  evidence_id uuid not null,
+  primary key (payment_id,evidence_id),
+  foreign key (payment_id) references other_insurance_payments (payment_id),
+  foreign key (evidence_id) references evidence_records (evidence_id)
 );
 
 -- 18c 跨保單分攤與其他保險給付 · other_payment_expenses　他保給付費用分攤
 create table other_payment_expenses (
-    payment_id uuid not null,
-    receipt_ref text not null check (btrim(receipt_ref)<>''),
-    line_no integer not null,
-    amount numeric(22,4) not null check (amount<>'NaN'::numeric),
-    primary key (payment_id,receipt_ref,line_no),
-    foreign key (payment_id) references other_insurance_payments (payment_id),
-    foreign key (receipt_ref,line_no) references receipt_lines (receipt_ref,line_no), check (amount>0)
+  payment_id uuid not null,
+  receipt_ref text not null check (btrim(receipt_ref)<>''),
+  line_no integer not null,
+  amount numeric(22,4) not null check (amount<>'NaN'::numeric),
+  primary key (payment_id,receipt_ref,line_no),
+  foreign key (payment_id) references other_insurance_payments (payment_id),
+  foreign key (receipt_ref,line_no) references receipt_lines (receipt_ref,line_no), check (amount>0)
 );
 
 -- 19 理算基準與採信 · claim_calculations　理賠理算
 create table claim_calculations (
-    run_id uuid not null,
-    review_unit_id uuid not null,
-    rule_version_id uuid not null,
-    basis_on date not null,
-    knowledge_at timestamptz not null,
-    calculated_at timestamptz not null,
-    snapshot_id uuid not null,
-    prepared_by text not null,
-    primary key (run_id),
-    foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-    foreign key (rule_version_id) references calculation_rule_versions (rule_version_id) on delete restrict,
-    foreign key (snapshot_id) references evidence_records (evidence_id) on delete restrict,
-    check (knowledge_at <= calculated_at),
-    check (btrim(prepared_by) <> '')
+  run_id uuid not null,
+  review_unit_id uuid not null,
+  rule_version_id uuid not null,
+  basis_on date not null,
+  knowledge_at timestamptz not null,
+  calculated_at timestamptz not null,
+  snapshot_id uuid not null,
+  prepared_by text not null,
+  primary key (run_id),
+  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+  foreign key (rule_version_id) references calculation_rule_versions (rule_version_id) on delete restrict,
+  foreign key (snapshot_id) references evidence_records (evidence_id) on delete restrict,
+  check (knowledge_at <= calculated_at),
+  check (btrim(prepared_by) <> '')
 );
 
 -- 5 團險與方案 · group_exclusions　團險資格排除
 create table group_exclusions (
-    run_id uuid not null,
-    reason text not null,
-    primary key (run_id),
-    foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-    check (btrim(reason) <> '')
+  run_id uuid not null,
+  reason text not null,
+  primary key (run_id),
+  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+  check (btrim(reason) <> '')
 );
 
 -- 19 理算基準與採信 · run_basis_dates　理算基準日
 create table run_basis_dates (
-    run_id uuid not null,
-    purpose text not null,
-    basis_on date not null,
-    evidence_id uuid not null,
-    primary key (run_id, purpose, basis_on),
-    foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-    check (btrim(purpose) <> '')
+  run_id uuid not null,
+  purpose text not null,
+  basis_on date not null,
+  evidence_id uuid not null,
+  primary key (run_id, purpose, basis_on),
+  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+  check (btrim(purpose) <> '')
 );
 
 -- 19 契約依據 · run_coverage_terms　理算採用承保條件
 create table run_coverage_terms (
-    run_id uuid not null,
-    coverage_term_id uuid not null,
-    primary key (run_id,coverage_term_id),
-    foreign key (run_id) references claim_calculations (run_id),
-    foreign key (coverage_term_id) references coverage_terms (coverage_term_id)
+  run_id uuid not null,
+  coverage_term_id uuid not null,
+  primary key (run_id,coverage_term_id),
+  foreign key (run_id) references claim_calculations (run_id),
+  foreign key (coverage_term_id) references coverage_terms (coverage_term_id)
 );
 
 -- 19 契約依據 · run_clauses　理算採用條款
 create table run_clauses (
-    run_id uuid not null,
-    coverage_clause_id uuid not null,
-    primary key (run_id,coverage_clause_id),
-    foreign key (run_id) references claim_calculations (run_id),
-    foreign key (coverage_clause_id) references coverage_clauses (coverage_clause_id)
+  run_id uuid not null,
+  coverage_clause_id uuid not null,
+  primary key (run_id,coverage_clause_id),
+  foreign key (run_id) references claim_calculations (run_id),
+  foreign key (coverage_clause_id) references coverage_clauses (coverage_clause_id)
 );
 
 -- 19 理算基準與採信 · run_terms　修改條款判斷
 create table run_terms (
-    run_id uuid not null,
-    modifier_id uuid not null,
-    result_code text not null,
-    reason text,
-    primary key (run_id, modifier_id),
-    foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-    foreign key (modifier_id) references policy_coverages (coverage_id) on delete restrict,
-    check (btrim(result_code) <> ''),
-    check (btrim(reason) <> ''),
-    check (result_code in ('APPLIED','EXCLUDED') and (result_code='APPLIED' or reason is not null))
+  run_id uuid not null,
+  modifier_id uuid not null,
+  result_code text not null,
+  reason text,
+  primary key (run_id, modifier_id),
+  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+  foreign key (modifier_id) references policy_coverages (coverage_id) on delete restrict,
+  check (btrim(result_code) <> ''),
+  check (btrim(reason) <> ''),
+  check (result_code in ('APPLIED','EXCLUDED') and (result_code='APPLIED' or reason is not null))
 );
 
 -- 19 理算基準與採信 · run_group_basis　團險理算依據
 create table run_group_basis (
-    run_id uuid not null,
-    assignment_id uuid not null,
-    enrollment_id uuid not null,
-    primary key (run_id),
-    foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-    foreign key (assignment_id) references party_assignments (assignment_id) on delete restrict,
-    foreign key (enrollment_id) references group_enrollments (enrollment_id) on delete restrict
+  run_id uuid not null,
+  assignment_id uuid not null,
+  enrollment_id uuid not null,
+  primary key (run_id),
+  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+  foreign key (assignment_id) references party_assignments (assignment_id) on delete restrict,
+  foreign key (enrollment_id) references group_enrollments (enrollment_id) on delete restrict
 );
 
 -- 19 理算基準與採信 · run_identities　理算採用身分查證
 create table run_identities (
-    run_id uuid not null,
-    identity_entry_id uuid not null,
-    reviewed_at timestamptz not null,
-    primary key (run_id, identity_entry_id, reviewed_at),
-    foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-    foreign key (identity_entry_id, reviewed_at) references identity_reviews (identity_entry_id, reviewed_at) on delete restrict
+  run_id uuid not null,
+  identity_entry_id uuid not null,
+  reviewed_at timestamptz not null,
+  primary key (run_id, identity_entry_id, reviewed_at),
+  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+  foreign key (identity_entry_id, reviewed_at) references identity_reviews (identity_entry_id, reviewed_at) on delete restrict
 );
 
 -- 19 理算基準與採信 · run_incidents　理算採用事故
 create table run_incidents (
-    run_id uuid not null,
-    revision_id uuid not null,
-    primary key (run_id, revision_id),
-    foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-    foreign key (revision_id) references incident_revisions (revision_id) on delete restrict
+  run_id uuid not null,
+  revision_id uuid not null,
+  primary key (run_id, revision_id),
+  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+  foreign key (revision_id) references incident_revisions (revision_id) on delete restrict
 );
 
 -- 19 理算基準與採信 · run_evidence　理算憑據
 create table run_evidence (
-    run_id uuid not null,
-    evidence_id uuid not null,
-    primary key (run_id, evidence_id),
-    foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+  run_id uuid not null,
+  evidence_id uuid not null,
+  primary key (run_id, evidence_id),
+  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
 -- 19 理算基準與採信 · run_assessments　理算採信認定
 create table run_assessments (
-    basis_role text not null check (basis_role in ('CURRENT','PRIOR','BASELINE','COMPARATIVE')),
-    run_id uuid not null,
-    determination_id uuid not null,
-    primary key (run_id,determination_id),
-    foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-    foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict
+  basis_role text not null check (basis_role in ('CURRENT','PRIOR','BASELINE','COMPARATIVE')),
+  run_id uuid not null,
+  determination_id uuid not null,
+  primary key (run_id,determination_id),
+  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+  foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict
 );
 
 -- 19a 理算採用的契約與事件依據 · run_coverage_clocks　理算保障時點
 create table run_coverage_clocks (
-    run_id uuid not null,
-    basis_at timestamptz not null,
-    zone_name text not null check (btrim(zone_name)<>''),
-    evidence_id uuid not null,
-    primary key (run_id),
-    foreign key (run_id) references claim_calculations (run_id),
-    foreign key (evidence_id) references evidence_records (evidence_id)
+  run_id uuid not null,
+  basis_at timestamptz not null,
+  zone_name text not null check (btrim(zone_name)<>''),
+  evidence_id uuid not null,
+  primary key (run_id),
+  foreign key (run_id) references claim_calculations (run_id),
+  foreign key (evidence_id) references evidence_records (evidence_id)
 );
 
 -- 19a 理算採用的契約與事件依據 · run_periods　理算契約期間
 create table run_periods (
-    run_id uuid not null,
-    span_id uuid not null,
-    schedule_id uuid,
-    primary key (run_id),
-    foreign key (run_id) references claim_calculations (run_id),
-    foreign key (span_id) references coverage_periods (span_id),
-    foreign key (schedule_id) references premium_payment_terms (schedule_id)
+  run_id uuid not null,
+  span_id uuid not null,
+  schedule_id uuid,
+  primary key (run_id),
+  foreign key (run_id) references claim_calculations (run_id),
+  foreign key (span_id) references coverage_periods (span_id),
+  foreign key (schedule_id) references premium_payment_terms (schedule_id)
 );
 
 -- 19a 理算採用的契約與事件依據 · run_contract_values　理算契約價值
 create table run_contract_values (
-    run_id uuid not null,
-    value_id uuid not null,
-    primary key (run_id,value_id),
-    foreign key (run_id) references claim_calculations (run_id),
-    foreign key (value_id) references contract_value_records (value_id)
+  run_id uuid not null,
+  value_id uuid not null,
+  primary key (run_id,value_id),
+  foreign key (run_id) references claim_calculations (run_id),
+  foreign key (value_id) references contract_value_records (value_id)
 );
 
 -- 19a 理算採用的契約與事件依據 · run_event_groups　理算事件分組
 create table run_event_groups (
-    run_id uuid not null,
-    event_group_id uuid not null,
-    primary key (run_id,event_group_id),
-    foreign key (run_id) references claim_calculations (run_id),
-    foreign key (event_group_id) references benefit_event_groups (event_group_id)
+  run_id uuid not null,
+  event_group_id uuid not null,
+  primary key (run_id,event_group_id),
+  foreign key (run_id) references claim_calculations (run_id),
+  foreign key (event_group_id) references benefit_event_groups (event_group_id)
 );
 
 -- 19a 理算採用的契約與事件依據 · run_qualifications　理算持續資格
 create table run_qualifications (
-    run_id uuid not null,
-    interval_id uuid not null,
-    primary key (run_id,interval_id),
-    foreign key (run_id) references claim_calculations (run_id),
-    foreign key (interval_id) references qualification_intervals (interval_id)
+  run_id uuid not null,
+  interval_id uuid not null,
+  primary key (run_id,interval_id),
+  foreign key (run_id) references claim_calculations (run_id),
+  foreign key (interval_id) references qualification_intervals (interval_id)
 );
 
 -- 19a 理算採用的契約與事件依據 · run_elections　理算給付選擇
 create table run_elections (
-    run_id uuid not null,
-    election_id uuid not null,
-    primary key (run_id,election_id),
-    foreign key (run_id) references claim_calculations (run_id),
-    foreign key (election_id) references benefit_elections (election_id)
+  run_id uuid not null,
+  election_id uuid not null,
+  primary key (run_id,election_id),
+  foreign key (run_id) references claim_calculations (run_id),
+  foreign key (election_id) references benefit_elections (election_id)
 );
 
 -- 20 理算與前項給付 · calculation_inputs　理算輸入
 create table calculation_inputs (
-    run_id uuid not null,
-    input_code text not null,
-    item_no integer not null,
-    number_value numeric(28,10),
-    code_value text,
-    primary key (run_id, input_code, item_no),
-    foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-    check (btrim(input_code) <> ''),
-    check (number_value <> 'NaN'::numeric),
-    check (btrim(code_value) <> ''),
-    check (item_no > 0),
-    check ((number_value is null) <> (code_value is null))
+  run_id uuid not null,
+  input_code text not null,
+  item_no integer not null,
+  number_value numeric(28,10),
+  code_value text,
+  primary key (run_id, input_code, item_no),
+  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+  check (btrim(input_code) <> ''),
+  check (number_value <> 'NaN'::numeric),
+  check (btrim(code_value) <> ''),
+  check (item_no > 0),
+  check ((number_value is null) <> (code_value is null))
 );
 
 -- 20 理算與前項給付 · input_evidence　理算輸入憑據
 create table input_evidence (
-    run_id uuid not null,
-    input_code text not null,
-    item_no integer not null,
-    evidence_id uuid not null,
-    primary key (run_id, input_code, item_no, evidence_id),
-    foreign key (run_id, input_code, item_no) references calculation_inputs (run_id, input_code, item_no) on delete restrict,
-    foreign key (run_id, evidence_id) references run_evidence (run_id, evidence_id) on delete restrict,
-    check (btrim(input_code) <> '')
+  run_id uuid not null,
+  input_code text not null,
+  item_no integer not null,
+  evidence_id uuid not null,
+  primary key (run_id, input_code, item_no, evidence_id),
+  foreign key (run_id, input_code, item_no) references calculation_inputs (run_id, input_code, item_no) on delete restrict,
+  foreign key (run_id, evidence_id) references run_evidence (run_id, evidence_id) on delete restrict,
+  check (btrim(input_code) <> '')
 );
 
 -- 20 理算與前項給付 · calculation_items　理算明細
 create table calculation_items (
-    run_id uuid not null,
-    line_no integer not null,
-    component_code text not null,
-    amount numeric(22,4) not null,
-    primary key (run_id, line_no),
-    foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-    check (btrim(component_code) <> ''),
-    check (amount <> 'NaN'::numeric),
-    check (line_no > 0)
+  run_id uuid not null,
+  line_no integer not null,
+  component_code text not null,
+  amount numeric(22,4) not null,
+  primary key (run_id, line_no),
+  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+  check (btrim(component_code) <> ''),
+  check (amount <> 'NaN'::numeric),
+  check (line_no > 0)
 );
 
 -- 20 理算與前項給付 · calculation_adjustments　理算調整
 create table calculation_adjustments (
-    run_id uuid not null,
-    adjustment_no integer not null,
-    delta_amount numeric(22,4) not null,
-    reason text not null,
-    actor_ref text not null,
-    primary key (run_id, adjustment_no),
-    foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-    check (delta_amount <> 'NaN'::numeric),
-    check (btrim(reason) <> ''),
-    check (btrim(actor_ref) <> ''),
-    check (adjustment_no > 0 and delta_amount <> 0)
+  run_id uuid not null,
+  adjustment_no integer not null,
+  delta_amount numeric(22,4) not null,
+  reason text not null,
+  actor_ref text not null,
+  primary key (run_id, adjustment_no),
+  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+  check (delta_amount <> 'NaN'::numeric),
+  check (btrim(reason) <> ''),
+  check (btrim(actor_ref) <> ''),
+  check (adjustment_no > 0 and delta_amount <> 0)
 );
 
 -- 20 理算與前項給付 · run_expenses　理算認列費用
 create table run_expenses (
-    run_id uuid not null,
-    receipt_ref text not null,
-    line_no integer not null,
-    encounter_id uuid not null,
-    recognized numeric(22,4) not null,
-    primary key (run_id, receipt_ref, line_no, encounter_id),
-    foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-    foreign key (receipt_ref, line_no, encounter_id) references expense_splits (receipt_ref, line_no, encounter_id) on delete restrict,
-    check (btrim(receipt_ref) <> ''),
-    check (recognized <> 'NaN'::numeric),
-    check (recognized > 0)
+  run_id uuid not null,
+  receipt_ref text not null,
+  line_no integer not null,
+  encounter_id uuid not null,
+  recognized numeric(22,4) not null,
+  primary key (run_id, receipt_ref, line_no, encounter_id),
+  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+  foreign key (receipt_ref, line_no, encounter_id) references expense_splits (receipt_ref, line_no, encounter_id) on delete restrict,
+  check (btrim(receipt_ref) <> ''),
+  check (recognized <> 'NaN'::numeric),
+  check (recognized > 0)
 );
 
 -- 20 理算與前項給付 · benefit_eligibility_periods　持續給付資格期間
 create table benefit_eligibility_periods (
-    run_id uuid not null,
-    valid_from date not null,
-    valid_until date,
-    state_code text not null,
-    primary key (run_id, valid_from),
-    foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-    check (btrim(state_code) <> ''),
-    check (state_code in ('FULL','PARTIAL','SUSPENDED')),
-    check (valid_until > valid_from)
+  run_id uuid not null,
+  valid_from date not null,
+  valid_until date,
+  state_code text not null,
+  primary key (run_id, valid_from),
+  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+  check (btrim(state_code) <> ''),
+  check (state_code in ('FULL','PARTIAL','SUSPENDED')),
+  check (valid_until > valid_from)
 );
 
 -- 20 理算與前項給付 · run_limits　理算限額用量
 create table run_limits (
-    run_id uuid not null,
-    account_ref text not null,
-    target_usage numeric(22,4) not null,
-    basis_ref text not null,
-    primary key (run_id, account_ref),
-    foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-    foreign key (account_ref) references limit_accounts (account_ref) on delete restrict,
-    check (btrim(account_ref) <> ''),
-    check (target_usage <> 'NaN'::numeric),
-    check (target_usage>=0),
-    check (btrim(basis_ref) <> '')
+  run_id uuid not null,
+  account_ref text not null,
+  target_usage numeric(22,4) not null,
+  basis_ref text not null,
+  primary key (run_id, account_ref),
+  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+  foreign key (account_ref) references limit_accounts (account_ref) on delete restrict,
+  check (btrim(account_ref) <> ''),
+  check (target_usage <> 'NaN'::numeric),
+  check (target_usage>=0),
+  check (btrim(basis_ref) <> '')
 );
 
 -- 20 理算與前項給付 · limit_bases　限額分攤依據
 create table limit_bases (
-    run_id uuid not null,
-    program_ref text not null check (btrim(program_ref) <> ''),
-    basis_on date not null,
-    evidence_id uuid not null,
-    source_line text not null check (btrim(source_line) <> ''),
-    usage_qty numeric(22,4) not null,
-    primary key (run_id,program_ref,evidence_id,source_line),
-    foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-    foreign key (program_ref) references limit_programs (program_ref) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-    check (usage_qty>=0 and usage_qty<'NaN'::numeric)
+  run_id uuid not null,
+  program_ref text not null check (btrim(program_ref) <> ''),
+  basis_on date not null,
+  evidence_id uuid not null,
+  source_line text not null check (btrim(source_line) <> ''),
+  usage_qty numeric(22,4) not null,
+  primary key (run_id,program_ref,evidence_id,source_line),
+  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+  foreign key (program_ref) references limit_programs (program_ref) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+  check (usage_qty>=0 and usage_qty<'NaN'::numeric)
 );
 
 -- 20a 分攤與理算步驟 · run_other_payments　理算採用他保給付
 create table run_other_payments (
-    run_id uuid not null,
-    payment_id uuid not null,
-    recognized numeric(22,4) not null check (recognized<>'NaN'::numeric),
-    primary key (run_id,payment_id),
-    foreign key (run_id) references claim_calculations (run_id),
-    foreign key (payment_id) references other_insurance_payments (payment_id),
-    check (recognized>=0)
+  run_id uuid not null,
+  payment_id uuid not null,
+  recognized numeric(22,4) not null check (recognized<>'NaN'::numeric),
+  exchange_evidence_id uuid,
+  foreign key (exchange_evidence_id) references evidence_records (evidence_id),
+  primary key (run_id,payment_id),
+  foreign key (run_id) references claim_calculations (run_id),
+  foreign key (payment_id) references other_insurance_payments (payment_id),
+  check (recognized>=0)
 );
 
 -- 20a 分攤與理算步驟 · coordination_shares　跨契約責任分攤
 create table coordination_shares (
-    run_id uuid not null,
-    other_id uuid not null,
-    priority_no integer not null,
-    share_amount numeric(22,4) not null check (share_amount<>'NaN'::numeric),
-    refund_amount numeric(22,4) check (refund_amount<>'NaN'::numeric),
-    evidence_id uuid not null,
-    primary key (run_id,other_id),
-    foreign key (run_id) references claim_calculations (run_id),
-    foreign key (other_id) references other_insurance_coverages (other_id),
-    foreign key (evidence_id) references evidence_records (evidence_id),
-    check (priority_no>0 and share_amount>=0 and refund_amount>=0)
+  run_id uuid not null,
+  other_id uuid not null,
+  priority_no integer not null,
+  share_amount numeric(22,4) not null check (share_amount<>'NaN'::numeric),
+  refund_amount numeric(22,4) check (refund_amount<>'NaN'::numeric),
+  evidence_id uuid not null,
+  primary key (run_id,other_id),
+  foreign key (run_id) references claim_calculations (run_id),
+  foreign key (other_id) references other_insurance_coverages (other_id),
+  foreign key (evidence_id) references evidence_records (evidence_id),
+  check (priority_no>0 and share_amount>=0 and refund_amount>=0)
 );
 
 -- 20a 分攤與理算步驟 · calculation_steps　理算運算步驟
 create table calculation_steps (
-    run_id uuid not null,
-    step_no integer not null,
-    operation_code text not null check (btrim(operation_code)<>''),
-    rounding_code text not null check (btrim(rounding_code)<>''),
-    result_value numeric(28,10) not null check (result_value<>'NaN'::numeric),
-    line_no integer,
-    primary key (run_id,step_no),
-    foreign key (run_id) references claim_calculations (run_id),
-    foreign key (run_id,line_no) references calculation_items (run_id,line_no), check (step_no>0)
+  run_id uuid not null,
+  step_no integer not null,
+  operation_code text not null check (btrim(operation_code)<>''),
+  rounding_code text not null check (btrim(rounding_code)<>''),
+  result_value numeric(28,10) not null check (result_value<>'NaN'::numeric),
+  line_no integer,
+  primary key (run_id,step_no),
+  foreign key (run_id) references claim_calculations (run_id),
+  foreign key (run_id,line_no) references calculation_items (run_id,line_no), check (step_no>0)
 );
 
 -- 20a 分攤與理算步驟 · step_dependencies　理算步驟相依
 create table step_dependencies (
-    run_id uuid not null,
-    step_no integer not null,
-    operand_no integer not null,
-    prior_step integer not null,
-    primary key (run_id,step_no,operand_no),
-    foreign key (run_id,step_no) references calculation_steps (run_id,step_no), foreign key (run_id,prior_step) references calculation_steps (run_id,step_no), check (prior_step<step_no and operand_no>0)
+  run_id uuid not null,
+  step_no integer not null,
+  operand_no integer not null,
+  prior_step integer not null,
+  primary key (run_id,step_no,operand_no),
+  foreign key (run_id,step_no) references calculation_steps (run_id,step_no), foreign key (run_id,prior_step) references calculation_steps (run_id,step_no), check (prior_step<step_no and operand_no>0)
 );
 
 -- 20a 分攤與理算步驟 · step_inputs　理算步驟原始輸入
 create table step_inputs (
-    run_id uuid not null,
-    step_no integer not null,
-    operand_no integer not null,
-    input_code text not null check (btrim(input_code)<>''),
-    item_no integer not null,
-    primary key (run_id,step_no,operand_no),
-    foreign key (run_id,step_no) references calculation_steps (run_id,step_no), foreign key (run_id,input_code,item_no) references calculation_inputs (run_id,input_code,item_no), check (operand_no>0)
+  run_id uuid not null,
+  step_no integer not null,
+  operand_no integer not null,
+  input_code text not null check (btrim(input_code)<>''),
+  item_no integer not null,
+  primary key (run_id,step_no,operand_no),
+  foreign key (run_id,step_no) references calculation_steps (run_id,step_no), foreign key (run_id,input_code,item_no) references calculation_inputs (run_id,input_code,item_no), check (operand_no>0)
+);
+
+-- 20b 分段理算與契約更正 · calculation_segments　理算期間明細
+create table calculation_segments (
+  run_id uuid not null,
+  step_no integer not null,
+  span_id uuid not null,
+  coverage_term_id uuid not null,
+  from_on date not null,
+  until_on date not null,
+  primary key (run_id,step_no),
+  foreign key (span_id) references coverage_periods (span_id),
+  foreign key (coverage_term_id) references coverage_terms (coverage_term_id),
+  foreign key (run_id,step_no) references calculation_steps (run_id,step_no), check (until_on>from_on)
+);
+
+-- 20b 分段理算與契約更正 · run_corrections　理算採用更正
+create table run_corrections (
+  run_id uuid not null,
+  coverage_term_id uuid not null,
+  impact_code text not null check (btrim(impact_code)<>''),
+  evidence_id uuid not null,
+  primary key (run_id,coverage_term_id,evidence_id),
+  foreign key (run_id) references claim_calculations (run_id),
+  foreign key (coverage_term_id) references coverage_terms (coverage_term_id),
+  foreign key (evidence_id) references evidence_records (evidence_id)
 );
 
 -- 21 覆核與例外 · review_candidates　候選手術
 create table review_candidates (
-    claim_id uuid not null,
-    coverage_id uuid not null,
-    benefit_ref text not null check (btrim(benefit_ref) <> ''),
-    procedure_id uuid not null,
-    evidence_id uuid not null,
-    primary key (claim_id,coverage_id,benefit_ref,procedure_id),
-    foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-    foreign key (procedure_id) references procedures (procedure_id) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-    foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref) on delete restrict
+  claim_id uuid not null,
+  coverage_id uuid not null,
+  benefit_ref text not null check (btrim(benefit_ref) <> ''),
+  procedure_id uuid not null,
+  evidence_id uuid not null,
+  primary key (claim_id,coverage_id,benefit_ref,procedure_id),
+  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+  foreign key (procedure_id) references procedures (procedure_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+  foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref) on delete restrict
 );
 
 -- 21 覆核與例外 · candidate_results　候選手術處理結果
 create table candidate_results (
-    claim_id uuid not null,
-    coverage_id uuid not null,
-    benefit_ref text not null check (btrim(benefit_ref) <> ''),
-    procedure_id uuid not null,
-    review_unit_id uuid,
-    reason text check (btrim(reason) <> ''),
-    reviewed_at timestamptz not null,
-    reviewer_ref text not null check (btrim(reviewer_ref)<>''),
-    primary key (claim_id,coverage_id,benefit_ref,procedure_id,reviewed_at),
-    foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-    foreign key (procedure_id) references procedures (procedure_id) on delete restrict,
-    foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-    foreign key (claim_id,coverage_id,benefit_ref,procedure_id) references review_candidates (claim_id,coverage_id,benefit_ref,procedure_id) on delete restrict,
-    check ((review_unit_id is null)<>(reason is null))
+  claim_id uuid not null,
+  coverage_id uuid not null,
+  benefit_ref text not null check (btrim(benefit_ref) <> ''),
+  procedure_id uuid not null,
+  review_unit_id uuid,
+  reason text check (btrim(reason) <> ''),
+  reviewed_at timestamptz not null,
+  reviewer_ref text not null check (btrim(reviewer_ref)<>''),
+  primary key (claim_id,coverage_id,benefit_ref,procedure_id,reviewed_at),
+  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+  foreign key (procedure_id) references procedures (procedure_id) on delete restrict,
+  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+  foreign key (claim_id,coverage_id,benefit_ref,procedure_id) references review_candidates (claim_id,coverage_id,benefit_ref,procedure_id) on delete restrict,
+  check ((review_unit_id is null)<>(reason is null))
 );
 
 -- 21 覆核與例外 · run_reviews　理算覆核
 create table run_reviews (
-    run_id uuid not null,
-    step_no integer not null,
-    stage_code text not null,
-    actor_ref text not null,
-    reviewed_at timestamptz not null,
-    authority_ref text not null,
-    result_code text not null,
-    primary key (run_id, step_no),
-    foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-    check (btrim(stage_code) <> ''),
-    check (btrim(actor_ref) <> ''),
-    check (btrim(authority_ref) <> ''),
-    check (btrim(result_code) <> ''),
-    check (step_no > 0 and result_code in ('AUTHORIZED','RETURNED'))
+  run_id uuid not null,
+  step_no integer not null,
+  stage_code text not null,
+  actor_ref text not null,
+  reviewed_at timestamptz not null,
+  authority_ref text not null,
+  result_code text not null,
+  primary key (run_id, step_no),
+  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+  check (btrim(stage_code) <> ''),
+  check (btrim(actor_ref) <> ''),
+  check (btrim(authority_ref) <> ''),
+  check (btrim(result_code) <> ''),
+  check (step_no > 0 and result_code in ('AUTHORIZED','RETURNED'))
 );
 
 -- 21 覆核與例外 · rule_conclusions　規則建議結果
 create table rule_conclusions (
-    run_id uuid not null,
-    outcome text not null check (outcome in ('APPROVED','PARTIAL','DENIED')),
-    evidence_id uuid not null,
-    primary key (run_id),
-    foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+  run_id uuid not null,
+  outcome text not null check (outcome in ('APPROVED','PARTIAL','DENIED')),
+  evidence_id uuid not null,
+  primary key (run_id),
+  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
 -- 21 覆核與例外 · decision_exceptions　例外核准
 create table decision_exceptions (
-    run_id uuid not null,
-    approved_code text not null check (approved_code in ('APPROVED','PARTIAL','DENIED')),
-    authority_ref text not null check (btrim(authority_ref)<>''),
-    reason text not null check (btrim(reason)<>''),
-    evidence_id uuid not null,
-    primary key (run_id),
-    foreign key (run_id) references rule_conclusions (run_id) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+  run_id uuid not null,
+  approved_code text not null check (approved_code in ('APPROVED','PARTIAL','DENIED')),
+  authority_ref text not null check (btrim(authority_ref)<>''),
+  reason text not null check (btrim(reason)<>''),
+  evidence_id uuid not null,
+  primary key (run_id),
+  foreign key (run_id) references rule_conclusions (run_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
 -- 22 核賠與通知 · claim_decisions　理賠決定
 create table claim_decisions (
-    decision_id uuid not null,
-    cash_entitlement numeric(22,4),
-    prior_decision_id uuid,
-    run_id uuid not null,
-    decided_at timestamptz not null,
-    decision_code text not null,
-    reason text,
-    reviewer_ref text not null,
-    primary key (decision_id),
-    unique (run_id),
-    foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-    foreign key (prior_decision_id) references claim_decisions (decision_id) on delete restrict,
-    check (cash_entitlement <> 'NaN'::numeric),
-    check (cash_entitlement >= 0),
-    check (decision_code <> 'DENIED' or coalesce(cash_entitlement,0) = 0),
-    check (btrim(decision_code) <> ''),
-    check (btrim(reason) <> ''),
-    check (btrim(reviewer_ref) <> ''),
-    check (decision_code in ('APPROVED','PARTIAL','DENIED')),
-    check (decision_code = 'APPROVED' or reason is not null)
+  decision_id uuid not null,
+  cash_entitlement numeric(22,4),
+  prior_decision_id uuid,
+  run_id uuid not null,
+  decided_at timestamptz not null,
+  decision_code text not null,
+  reason text,
+  reviewer_ref text not null,
+  primary key (decision_id),
+  unique (run_id),
+  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+  foreign key (prior_decision_id) references claim_decisions (decision_id) on delete restrict,
+  check (cash_entitlement <> 'NaN'::numeric),
+  check (cash_entitlement >= 0),
+  check (decision_code <> 'DENIED' or coalesce(cash_entitlement,0) = 0),
+  check (btrim(decision_code) <> ''),
+  check (btrim(reason) <> ''),
+  check (btrim(reviewer_ref) <> ''),
+  check (decision_code in ('APPROVED','PARTIAL','DENIED')),
+  check (decision_code = 'APPROVED' or reason is not null)
 );
 
 -- 22 核賠與通知 · decision_evidence　理賠決定憑據
 create table decision_evidence (
-    decision_id uuid not null,
-    evidence_id uuid not null,
-    weight_code text not null,
-    reason text,
-    primary key (decision_id, evidence_id),
-    foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-    check (btrim(weight_code) <> ''),
-    check (btrim(reason) <> ''),
-    check (weight_code in ('ACCEPTED','PARTIAL','EXCLUDED')),
-    check (weight_code='ACCEPTED' or reason is not null)
+  decision_id uuid not null,
+  evidence_id uuid not null,
+  weight_code text not null,
+  reason text,
+  primary key (decision_id, evidence_id),
+  foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+  check (btrim(weight_code) <> ''),
+  check (btrim(reason) <> ''),
+  check (weight_code in ('ACCEPTED','PARTIAL','EXCLUDED')),
+  check (weight_code='ACCEPTED' or reason is not null)
 );
 
 -- 22 核賠與通知 · decision_deaths　核賠採用身故查證
 create table decision_deaths (
-    decision_id uuid not null,
-    incident_party_id uuid not null,
-    checked_at timestamptz not null,
-    primary key (decision_id),
-    foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
-    foreign key (incident_party_id, checked_at) references death_findings (incident_party_id, checked_at) on delete restrict
+  decision_id uuid not null,
+  incident_party_id uuid not null,
+  checked_at timestamptz not null,
+  primary key (decision_id),
+  foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
+  foreign key (incident_party_id, checked_at) references death_findings (incident_party_id, checked_at) on delete restrict
 );
 
 -- 22 核賠與通知 · decision_causes　核賠採用事故原因
 create table decision_causes (
-    decision_id uuid not null,
-    incident_id uuid not null,
-    cause_code text not null,
-    finding_code text not null,
-    primary key (decision_id, incident_id, cause_code),
-    foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
-    foreign key (incident_id, cause_code) references incident_causes (incident_id, cause_code) on delete restrict,
-    check (btrim(cause_code) <> ''),
-    check (btrim(finding_code) <> '')
+  decision_id uuid not null,
+  incident_id uuid not null,
+  cause_code text not null,
+  finding_code text not null,
+  primary key (decision_id, incident_id, cause_code),
+  foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
+  foreign key (incident_id, cause_code) references incident_causes (incident_id, cause_code) on delete restrict,
+  check (btrim(cause_code) <> ''),
+  check (btrim(finding_code) <> '')
 );
 
 -- 22 核賠與通知 · decision_findings　核賠採用失能與長照認定
 create table decision_findings (
-    decision_id uuid not null,
-    finding_id uuid not null,
-    basis_role text not null,
-    primary key (decision_id, finding_id),
-    foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
-    foreign key (finding_id) references functional_findings (finding_id) on delete restrict,
-    check (btrim(basis_role) <> ''),
-    check (basis_role in ('CURRENT','PRIOR'))
+  decision_id uuid not null,
+  finding_id uuid not null,
+  basis_role text not null,
+  primary key (decision_id, finding_id),
+  foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
+  foreign key (finding_id) references functional_findings (finding_id) on delete restrict,
+  check (btrim(basis_role) <> ''),
+  check (basis_role in ('CURRENT','PRIOR'))
 );
 
 -- 22 核賠與通知 · decision_survival　核賠採用生存查證
 create table decision_survival (
-    decision_id uuid not null,
-    check_id uuid not null,
-    primary key (decision_id),
-    foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
-    foreign key (check_id) references survival_checks (check_id) on delete restrict
+  decision_id uuid not null,
+  check_id uuid not null,
+  primary key (decision_id),
+  foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
+  foreign key (check_id) references survival_checks (check_id) on delete restrict
 );
 
 -- 22 核賠與通知 · decision_losses　核定損失
 create table decision_losses (
-    decision_id uuid not null,
-    loss_id uuid not null,
-    assessed_amount numeric(22,4) not null,
-    liability_mode text,
-    primary key (decision_id, loss_id),
-    foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
-    foreign key (loss_id) references losses (loss_id) on delete restrict,
-    check (assessed_amount <> 'NaN'::numeric),
-    check (assessed_amount >= 0),
-    check (btrim(liability_mode) <> ''),
-    check (liability_mode in ('PROPORTIONAL','JOINT'))
+  decision_id uuid not null,
+  loss_id uuid not null,
+  assessed_amount numeric(22,4) not null,
+  liability_mode text,
+  primary key (decision_id, loss_id),
+  foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
+  foreign key (loss_id) references losses (loss_id) on delete restrict,
+  check (assessed_amount <> 'NaN'::numeric),
+  check (assessed_amount >= 0),
+  check (btrim(liability_mode) <> ''),
+  check (liability_mode in ('PROPORTIONAL','JOINT'))
 );
 
 -- 17 損失與責任 · loss_assessment_evidence　定損憑據
 create table loss_assessment_evidence (
-    decision_id uuid not null,
-    loss_id uuid not null,
-    evidence_id uuid not null,
-    primary key (decision_id, loss_id, evidence_id),
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-    foreign key (decision_id, loss_id) references decision_losses (decision_id, loss_id) on delete restrict
+  decision_id uuid not null,
+  loss_id uuid not null,
+  evidence_id uuid not null,
+  primary key (decision_id, loss_id, evidence_id),
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+  foreign key (decision_id, loss_id) references decision_losses (decision_id, loss_id) on delete restrict
 );
 
 -- 17 損失與責任 · liability_shares　賠償責任分攤
 create table liability_shares (
-    decision_id uuid not null,
-    loss_id uuid not null,
-    party_id uuid not null,
-    share_ratio numeric(16,6) not null,
-    primary key (decision_id, loss_id, party_id),
-    foreign key (party_id) references parties (party_id) on delete restrict,
-    foreign key (decision_id, loss_id) references decision_losses (decision_id, loss_id) on delete restrict,
-    check (share_ratio <> 'NaN'::numeric),
-    check (share_ratio between 0 and 1)
+  decision_id uuid not null,
+  loss_id uuid not null,
+  party_id uuid not null,
+  share_ratio numeric(16,6) not null,
+  primary key (decision_id, loss_id, party_id),
+  foreign key (party_id) references parties (party_id) on delete restrict,
+  foreign key (decision_id, loss_id) references decision_losses (decision_id, loss_id) on delete restrict,
+  check (share_ratio <> 'NaN'::numeric),
+  check (share_ratio between 0 and 1)
 );
 
 -- 22 核賠與通知 · decision_seals　理賠決定封存
 create table decision_seals (
-    decision_id uuid not null,
-    sealed_at timestamptz not null,
-    primary key (decision_id),
-    foreign key (decision_id) references claim_decisions (decision_id) on delete restrict
+  decision_id uuid not null,
+  sealed_at timestamptz not null,
+  primary key (decision_id),
+  foreign key (decision_id) references claim_decisions (decision_id) on delete restrict
 );
 
 -- 20 理算與前項給付 · calculation_prior_awards　理算引用的其他項目核定
 create table calculation_prior_awards (
-    run_id uuid not null,
-    source_decision_id uuid not null,
-    line_no integer,
-    primary key (run_id,source_decision_id),
-    unique (run_id,line_no),
-    foreign key (run_id) references claim_calculations (run_id),
-    foreign key (source_decision_id) references decision_seals (decision_id),
-    foreign key (run_id,line_no) references calculation_items (run_id,line_no)
+  run_id uuid not null,
+  source_decision_id uuid not null,
+  line_no integer,
+  primary key (run_id,source_decision_id),
+  unique (run_id,line_no),
+  foreign key (run_id) references claim_calculations (run_id),
+  foreign key (source_decision_id) references decision_seals (decision_id),
+  foreign key (run_id,line_no) references calculation_items (run_id,line_no)
 );
 
 -- 22 核賠與通知 · decision_notices　理賠決定通知
 create table decision_notices (
-    decision_id uuid not null,
-    recipient_id uuid not null,
-    evidence_id uuid not null,
-    primary key (decision_id, recipient_id, evidence_id),
-    foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
-    foreign key (recipient_id) references parties (party_id) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+  decision_id uuid not null,
+  recipient_id uuid not null,
+  evidence_id uuid not null,
+  primary key (decision_id, recipient_id, evidence_id),
+  foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
+  foreign key (recipient_id) references parties (party_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
 -- 22 核賠與通知 · limit_movements　限額異動
 create table limit_movements (
-    decision_id uuid not null,
-    account_ref text not null,
-    delta_amount numeric(22,4) not null,
-    primary key (decision_id, account_ref),
-    foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
-    foreign key (account_ref) references limit_accounts (account_ref) on delete restrict,
-    check (btrim(account_ref) <> ''),
-    check (delta_amount <> 'NaN'::numeric)
+  decision_id uuid not null,
+  account_ref text not null,
+  delta_amount numeric(22,4) not null,
+  primary key (decision_id, account_ref),
+  foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
+  foreign key (account_ref) references limit_accounts (account_ref) on delete restrict,
+  check (btrim(account_ref) <> ''),
+  check (delta_amount <> 'NaN'::numeric)
 );
 
 -- 22a 額度保留、履行與承保異動 · limit_holds　額度預占與保留
 create table limit_holds (
-    hold_id uuid not null,
-    account_ref text not null check (btrim(account_ref)<>''),
-    entitlement_ref text not null check (btrim(entitlement_ref)<>''),
-    evidence_id uuid not null,
-    primary key (hold_id),
-    foreign key (account_ref) references limit_accounts (account_ref),
-    foreign key (evidence_id) references evidence_records (evidence_id),
-    unique (account_ref,entitlement_ref)
+  hold_id uuid not null,
+  account_ref text not null check (btrim(account_ref)<>''),
+  entitlement_ref text not null check (btrim(entitlement_ref)<>''),
+  evidence_id uuid not null,
+  primary key (hold_id),
+  foreign key (account_ref) references limit_accounts (account_ref),
+  foreign key (evidence_id) references evidence_records (evidence_id),
+  unique (account_ref,entitlement_ref)
 );
 
 -- 22a 額度保留、履行與承保異動 · limit_hold_events　額度保留異動
 create table limit_hold_events (
-    hold_id uuid not null,
-    recorded_at timestamptz not null,
-    state_code text not null check (btrim(state_code)<>''),
-    held_qty numeric(22,4) not null check (held_qty<>'NaN'::numeric),
-    decision_id uuid,
-    evidence_id uuid not null,
-    primary key (hold_id,recorded_at),
-    foreign key (hold_id) references limit_holds (hold_id),
-    foreign key (decision_id) references claim_decisions (decision_id),
-    foreign key (evidence_id) references evidence_records (evidence_id),
-    check ((state_code in ('PENDING','RESERVED') and held_qty>0 and decision_id is null) or (state_code='RELEASED' and held_qty=0 and decision_id is null) or (state_code='POSTED' and held_qty=0 and decision_id is not null))
+  hold_id uuid not null,
+  recorded_at timestamptz not null,
+  state_code text not null check (btrim(state_code)<>''),
+  held_qty numeric(22,4) not null check (held_qty<>'NaN'::numeric),
+  decision_id uuid,
+  evidence_id uuid not null,
+  primary key (hold_id,recorded_at),
+  foreign key (hold_id) references limit_holds (hold_id),
+  foreign key (decision_id) references claim_decisions (decision_id),
+  foreign key (evidence_id) references evidence_records (evidence_id),
+  check ((state_code in ('PENDING','RESERVED') and held_qty>0 and decision_id is null) or (state_code='RELEASED' and held_qty=0 and decision_id is null) or (state_code='POSTED' and held_qty=0 and decision_id is not null))
 );
 
 -- 22a 額度保留、履行與承保異動 · coverage_amount_movements　承保金額異動
 create table coverage_amount_movements (
-    movement_id uuid not null,
-    coverage_term_id uuid not null,
-    amount_type text not null check (btrim(amount_type)<>''),
-    movement_kind text not null check (btrim(movement_kind)<>''),
-    delta_amount numeric(22,4) not null check (delta_amount<>'NaN'::numeric),
-    effective_at timestamptz not null,
-    recorded_at timestamptz not null,
-    decision_id uuid,
-    evidence_id uuid not null,
-    primary key (movement_id),
-    foreign key (decision_id) references claim_decisions (decision_id),
-    foreign key (evidence_id) references evidence_records (evidence_id),
-    foreign key (coverage_term_id,amount_type) references coverage_amounts (coverage_term_id,amount_type), check ((movement_kind='USE' and delta_amount<0 and decision_id is not null) or (movement_kind in ('RESTORE','REVERSAL') and delta_amount>0) or (movement_kind='ADJUST' and delta_amount<>0))
+  movement_id uuid not null,
+  coverage_term_id uuid not null,
+  amount_type text not null check (btrim(amount_type)<>''),
+  movement_kind text not null check (btrim(movement_kind)<>''),
+  delta_amount numeric(22,4) not null check (delta_amount<>'NaN'::numeric),
+  effective_at timestamptz not null,
+  recorded_at timestamptz not null,
+  decision_id uuid,
+  evidence_id uuid not null,
+  primary key (movement_id),
+  foreign key (decision_id) references claim_decisions (decision_id),
+  foreign key (evidence_id) references evidence_records (evidence_id),
+  foreign key (coverage_term_id,amount_type) references coverage_amounts (coverage_term_id,amount_type), check ((movement_kind='USE' and delta_amount<0 and decision_id is not null) or (movement_kind in ('RESTORE','REVERSAL') and delta_amount>0) or (movement_kind='ADJUST' and delta_amount<>0))
 );
 
 -- 22a 額度保留、履行與承保異動 · decision_effects　給付引致承保效力異動
 create table decision_effects (
-    coverage_id uuid not null,
-    effective_on date not null,
-    recorded_at timestamptz not null,
-    decision_id uuid not null,
-    evidence_id uuid not null,
-    primary key (coverage_id,effective_on,recorded_at),
-    foreign key (decision_id) references claim_decisions (decision_id),
-    foreign key (evidence_id) references evidence_records (evidence_id),
-    foreign key (coverage_id,effective_on,recorded_at) references coverage_effectivity (coverage_id,effective_on,recorded_at)
+  coverage_id uuid not null,
+  effective_on date not null,
+  recorded_at timestamptz not null,
+  decision_id uuid not null,
+  evidence_id uuid not null,
+  primary key (coverage_id,effective_on,recorded_at),
+  foreign key (decision_id) references claim_decisions (decision_id),
+  foreign key (evidence_id) references evidence_records (evidence_id),
+  foreign key (coverage_id,effective_on,recorded_at) references coverage_effectivity (coverage_id,effective_on,recorded_at)
+);
+
+-- 22b 受益權分配決定與封存 · allocation_decisions　分配決定
+create table allocation_decisions (
+  decision_id uuid not null,
+  award_id uuid not null,
+  prior_decision_id uuid,
+  decided_at timestamptz not null,
+  reviewer_ref text not null check (btrim(reviewer_ref)<>''),
+  reason_code text not null check (btrim(reason_code)<>''),
+  primary key (decision_id),
+  foreign key (award_id) references claim_decisions (decision_id),
+  foreign key (prior_decision_id) references allocation_decisions (decision_id)
+);
+
+-- 22b 受益權分配決定與封存 · allocation_evidence　分配決定憑據
+create table allocation_evidence (
+  decision_id uuid not null,
+  evidence_id uuid not null,
+  primary key (decision_id,evidence_id),
+  foreign key (decision_id) references allocation_decisions (decision_id),
+  foreign key (evidence_id) references evidence_records (evidence_id)
+);
+
+-- 22b 受益權分配決定與封存 · allocation_seals　分配封存
+create table allocation_seals (
+  decision_id uuid not null,
+  sealed_at timestamptz not null,
+  primary key (decision_id),
+  foreign key (decision_id) references allocation_decisions (decision_id)
 );
 
 -- 23 給付權利與義務 · beneficiary_findings　給付權利人認定
 create table beneficiary_findings (
-    decision_id uuid not null,
-    beneficiary_id uuid not null,
-    basis_code text not null,
-    result_code text not null,
-    right_amount numeric(22,4),
-    primary key (decision_id, beneficiary_id),
-    foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
-    foreign key (beneficiary_id) references parties (party_id) on delete restrict,
-    check (btrim(basis_code) <> ''),
-    check (btrim(result_code) <> ''),
-    check (result_code in ('ELIGIBLE','WAIVED','INELIGIBLE')),
-    check (right_amount <> 'NaN'::numeric),
-    check (right_amount is null or (result_code='ELIGIBLE' and right_amount>0))
+  decision_id uuid not null,
+  beneficiary_id uuid not null,
+  basis_code text not null,
+  result_code text not null,
+  right_amount numeric(22,4),
+  primary key (decision_id, beneficiary_id),
+  foreign key (decision_id) references allocation_decisions (decision_id) on delete restrict,
+  foreign key (beneficiary_id) references parties (party_id) on delete restrict,
+  check (btrim(basis_code) <> ''),
+  check (btrim(result_code) <> ''),
+  check (result_code in ('ELIGIBLE','WAIVED','INELIGIBLE')),
+  check (right_amount <> 'NaN'::numeric),
+  check (right_amount is null or (result_code='ELIGIBLE' and right_amount>0))
 );
 
 -- 23 給付權利與義務 · beneficiary_finding_evidence　給付權利認定憑據
 create table beneficiary_finding_evidence (
-    decision_id uuid not null,
-    beneficiary_id uuid not null,
-    evidence_id uuid not null,
-    primary key (decision_id, beneficiary_id, evidence_id),
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-    foreign key (decision_id, beneficiary_id) references beneficiary_findings (decision_id, beneficiary_id) on delete restrict
+  decision_id uuid not null,
+  beneficiary_id uuid not null,
+  evidence_id uuid not null,
+  primary key (decision_id, beneficiary_id, evidence_id),
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+  foreign key (decision_id, beneficiary_id) references beneficiary_findings (decision_id, beneficiary_id) on delete restrict
 );
 
 -- 23 給付權利與義務 · benefit_obligations　保險給付義務
 create table benefit_obligations (
-    obligation_id uuid not null,
-    review_unit_id uuid not null,
-    obligation_ref text not null check (btrim(obligation_ref)<>''),
-    primary key (obligation_id),
-    unique (review_unit_id,obligation_ref),
-    foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
+  obligation_id uuid not null,
+  review_unit_id uuid not null,
+  obligation_ref text not null check (btrim(obligation_ref)<>''),
+  primary key (obligation_id),
+  unique (review_unit_id,obligation_ref),
+  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
 );
 
 -- 23 給付權利與義務 · period_rights　各版給付權利
 create table period_rights (
-    decision_id uuid not null,
-    beneficiary_id uuid not null,
-    obligation_id uuid not null,
-    foreign key (obligation_id) references benefit_obligations (obligation_id) on delete restrict,
-    amount numeric(22,4) not null,
-    primary key (decision_id,beneficiary_id,obligation_id),
-    foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
-    foreign key (beneficiary_id) references parties (party_id) on delete restrict,
-    check (amount>0 and amount<'NaN'::numeric),
-    foreign key (decision_id,beneficiary_id) references beneficiary_findings (decision_id,beneficiary_id) on delete restrict
+  decision_id uuid not null,
+  beneficiary_id uuid not null,
+  obligation_id uuid not null,
+  foreign key (obligation_id) references benefit_obligations (obligation_id) on delete restrict,
+  amount numeric(22,4) not null,
+  primary key (decision_id,beneficiary_id,obligation_id),
+  foreign key (decision_id) references allocation_decisions (decision_id) on delete restrict,
+  foreign key (beneficiary_id) references parties (party_id) on delete restrict,
+  check (amount>0 and amount<'NaN'::numeric),
+  foreign key (decision_id,beneficiary_id) references beneficiary_findings (decision_id,beneficiary_id) on delete restrict
 );
 
 -- 23 給付權利與義務 · awarded_benefits　核定給付內容
 create table awarded_benefits (
-    benefit_id uuid not null,
-    decision_id uuid not null,
-    benefit_kind text not null,
-    primary key (benefit_id),
-    unique (decision_id, benefit_kind),
-    foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
-    check (btrim(benefit_kind) <> ''),
-    check (benefit_kind in ('CASH','WAIVER'))
+  benefit_id uuid not null,
+  decision_id uuid not null,
+  benefit_kind text not null,
+  primary key (benefit_id),
+  unique (decision_id, benefit_kind),
+  foreign key (decision_id) references allocation_decisions (decision_id) on delete restrict,
+  check (btrim(benefit_kind) <> ''),
+  check (benefit_kind in ('CASH','WAIVER'))
 );
 
 -- 23 給付權利與義務 · premium_waivers　保費豁免
 create table premium_waivers (
-    benefit_id uuid not null,
-    premium_ref text not null,
-    starts_on date not null,
-    ends_before date,
-    primary key (benefit_id, premium_ref, starts_on),
-    foreign key (benefit_id) references awarded_benefits (benefit_id) on delete restrict,
-    check (btrim(premium_ref) <> ''),
-    check (ends_before > starts_on)
+  benefit_id uuid not null,
+  premium_ref text not null,
+  starts_on date not null,
+  ends_before date,
+  primary key (benefit_id, premium_ref, starts_on),
+  foreign key (benefit_id) references awarded_benefits (benefit_id) on delete restrict,
+  check (btrim(premium_ref) <> ''),
+  check (ends_before > starts_on)
 );
 
 -- 23 給付權利與義務 · waiver_events　豁免狀態異動
 create table waiver_events (
-    benefit_id uuid not null,
-    premium_ref text not null,
-    starts_on date not null,
-    effective_on date not null,
-    state_code text not null,
-    evidence_id uuid not null,
-    primary key (benefit_id, premium_ref, starts_on, effective_on),
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-    foreign key (benefit_id, premium_ref, starts_on) references premium_waivers (benefit_id, premium_ref, starts_on) on delete restrict,
-    check (btrim(premium_ref) <> ''),
-    check (btrim(state_code) <> ''),
-    check (effective_on>=starts_on and state_code in ('APPLIED','SUSPENDED','RESUMED','REVOKED'))
+  benefit_id uuid not null,
+  premium_ref text not null,
+  starts_on date not null,
+  effective_on date not null,
+  state_code text not null,
+  evidence_id uuid not null,
+  primary key (benefit_id, premium_ref, starts_on, effective_on),
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+  foreign key (benefit_id, premium_ref, starts_on) references premium_waivers (benefit_id, premium_ref, starts_on) on delete restrict,
+  check (btrim(premium_ref) <> ''),
+  check (btrim(state_code) <> ''),
+  check (effective_on>=starts_on and state_code in ('APPLIED','SUSPENDED','RESUMED','REVOKED'))
 );
 
 -- 23 給付權利與義務 · fund_redemptions　基金贖回
 create table fund_redemptions (
-    trade_ref text not null,
-    decision_id uuid not null,
-    fund_ref text not null,
-    valuation_on date not null,
-    units numeric(16,6) not null,
-    proceeds numeric(22,4) not null,
-    primary key (trade_ref),
-    foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
-    check (btrim(trade_ref) <> ''),
-    check (btrim(fund_ref) <> ''),
-    check (units <> 'NaN'::numeric),
-    check (proceeds <> 'NaN'::numeric),
-    check (units > 0 and proceeds >= 0)
+  trade_ref text not null,
+  decision_id uuid not null,
+  fund_ref text not null,
+  valuation_on date not null,
+  units numeric(16,6) not null,
+  proceeds numeric(22,4) not null,
+  primary key (trade_ref),
+  foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
+  check (btrim(trade_ref) <> ''),
+  check (btrim(fund_ref) <> ''),
+  check (units <> 'NaN'::numeric),
+  check (proceeds <> 'NaN'::numeric),
+  check (units > 0 and proceeds >= 0)
 );
 
 -- 23a 擔保權與清償順位 · security_interests　標的擔保權
 create table security_interests (
-    interest_id uuid not null,
-    subject_id uuid not null,
-    creditor_id uuid not null,
-    debtor_id uuid not null,
-    evidence_id uuid not null,
-    primary key (interest_id),
-    foreign key (subject_id) references insured_subjects (subject_id),
-    foreign key (creditor_id) references parties (party_id),
-    foreign key (debtor_id) references parties (party_id),
-    foreign key (evidence_id) references evidence_records (evidence_id)
+  interest_id uuid not null,
+  subject_id uuid not null,
+  creditor_id uuid not null,
+  debtor_id uuid not null,
+  evidence_id uuid not null,
+  primary key (interest_id),
+  foreign key (subject_id) references insured_subjects (subject_id),
+  foreign key (creditor_id) references parties (party_id),
+  foreign key (debtor_id) references parties (party_id),
+  foreign key (evidence_id) references evidence_records (evidence_id)
 );
 
 -- 23a 擔保權與清償順位 · priority_settlements　優先清償明細
 create table priority_settlements (
-    decision_id uuid not null,
-    interest_id uuid not null,
-    priority_no integer not null,
-    outstanding numeric(22,4) not null check (outstanding<>'NaN'::numeric),
-    allocated numeric(22,4) not null check (allocated<>'NaN'::numeric),
-    evidence_id uuid not null,
-    primary key (decision_id,interest_id),
-    foreign key (decision_id) references claim_decisions (decision_id),
-    foreign key (interest_id) references security_interests (interest_id),
-    foreign key (evidence_id) references evidence_records (evidence_id),
-    check (priority_no>0 and allocated>=0 and allocated<=outstanding)
+  decision_id uuid not null,
+  interest_id uuid not null,
+  priority_no integer not null,
+  outstanding numeric(22,4) not null check (outstanding<>'NaN'::numeric),
+  allocated numeric(22,4) not null check (allocated<>'NaN'::numeric),
+  evidence_id uuid not null,
+  primary key (decision_id,interest_id),
+  foreign key (decision_id) references allocation_decisions (decision_id),
+  foreign key (interest_id) references security_interests (interest_id),
+  foreign key (evidence_id) references evidence_records (evidence_id),
+  check (priority_no>0 and allocated>=0 and allocated<=outstanding)
 );
 
 -- 24 分期與分配 · benefit_installments　保險給付期次
 create table benefit_installments (
-    installment_id uuid not null,
-    benefit_id uuid not null,
-    installment_no integer not null,
-    due_on date not null,
-    approved_amount numeric(22,4) not null,
-    entitlement_on date not null,
-    obligation_id uuid not null,
-    foreign key (obligation_id) references benefit_obligations (obligation_id) on delete restrict,
-    primary key (installment_id),
-    unique (benefit_id, installment_no),
-    foreign key (benefit_id) references awarded_benefits (benefit_id) on delete restrict,
-    check (approved_amount <> 'NaN'::numeric),
-    check (installment_no > 0 and approved_amount > 0)
+  installment_id uuid not null,
+  benefit_id uuid not null,
+  installment_no integer not null,
+  due_on date not null,
+  approved_amount numeric(22,4) not null,
+  entitlement_on date not null,
+  obligation_id uuid not null,
+  foreign key (obligation_id) references benefit_obligations (obligation_id) on delete restrict,
+  primary key (installment_id),
+  unique (benefit_id, installment_no),
+  foreign key (benefit_id) references awarded_benefits (benefit_id) on delete restrict,
+  check (approved_amount <> 'NaN'::numeric),
+  check (installment_no > 0 and approved_amount > 0)
 );
 
 -- 24 分期與分配 · installment_survival　期次生存查證
 create table installment_survival (
-    installment_id uuid not null,
-    check_id uuid not null,
-    primary key (installment_id, check_id),
-    foreign key (installment_id) references benefit_installments (installment_id) on delete restrict,
-    foreign key (check_id) references survival_checks (check_id) on delete restrict
+  installment_id uuid not null,
+  check_id uuid not null,
+  primary key (installment_id, check_id),
+  foreign key (installment_id) references benefit_installments (installment_id) on delete restrict,
+  foreign key (check_id) references survival_checks (check_id) on delete restrict
 );
 
 -- 24 分期與分配 · installment_findings　期次失能與長照認定
 create table installment_findings (
-    installment_id uuid not null,
-    finding_id uuid not null,
-    primary key (installment_id, finding_id),
-    foreign key (installment_id) references benefit_installments (installment_id) on delete restrict,
-    foreign key (finding_id) references functional_findings (finding_id) on delete restrict
+  installment_id uuid not null,
+  finding_id uuid not null,
+  primary key (installment_id, finding_id),
+  foreign key (installment_id) references benefit_installments (installment_id) on delete restrict,
+  foreign key (finding_id) references functional_findings (finding_id) on delete restrict
 );
 
 -- 24 分期與分配 · installment_events　期次付款管制
 create table installment_events (
-    installment_id uuid not null,
-    event_no integer not null,
-    state_code text not null,
-    evidence_id uuid not null,
-    primary key (installment_id, event_no),
-    foreign key (installment_id) references benefit_installments (installment_id) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-    check (btrim(state_code) <> ''),
-    check (event_no>0 and state_code in ('HELD','RELEASED','CANCELLED'))
+  installment_id uuid not null,
+  event_no integer not null,
+  state_code text not null,
+  evidence_id uuid not null,
+  primary key (installment_id, event_no),
+  foreign key (installment_id) references benefit_installments (installment_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+  check (btrim(state_code) <> ''),
+  check (event_no>0 and state_code in ('HELD','RELEASED','CANCELLED'))
 );
 
 -- 24 分期與分配 · benefit_allocations　給付權利人分配明細
 create table benefit_allocations (
-    allocation_id uuid not null,
-    installment_id uuid not null,
-    beneficiary_id uuid not null,
-    principal numeric(22,4) not null,
-    primary key (allocation_id),
-    unique (installment_id, beneficiary_id),
-    foreign key (installment_id) references benefit_installments (installment_id) on delete restrict,
-    foreign key (beneficiary_id) references parties (party_id) on delete restrict,
-    check (principal <> 'NaN'::numeric),
-    check (principal > 0)
+  allocation_id uuid not null,
+  installment_id uuid not null,
+  beneficiary_id uuid not null,
+  principal numeric(22,4) not null,
+  primary key (allocation_id),
+  unique (installment_id, beneficiary_id),
+  foreign key (installment_id) references benefit_installments (installment_id) on delete restrict,
+  foreign key (beneficiary_id) references parties (party_id) on delete restrict,
+  check (principal <> 'NaN'::numeric),
+  check (principal > 0)
 );
 
 -- 24 分期與分配 · settlement_adjustments　給付結算調整
 create table settlement_adjustments (
-    allocation_id uuid not null,
-    adjustment_ref text not null,
-    adjustment_code text not null,
-    amount numeric(22,4) not null,
-    primary key (allocation_id, adjustment_ref),
-    foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
-    check (btrim(adjustment_ref) <> ''),
-    check (btrim(adjustment_code) <> ''),
-    check (amount <> 'NaN'::numeric),
-    check (amount <> 0),
-    check (adjustment_code in ('REVISION','INTEREST','TAX','OFFSET'))
+  allocation_id uuid not null,
+  adjustment_ref text not null,
+  adjustment_code text not null,
+  amount numeric(22,4) not null,
+  primary key (allocation_id, adjustment_ref),
+  foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
+  check (btrim(adjustment_ref) <> ''),
+  check (btrim(adjustment_code) <> ''),
+  check (amount <> 'NaN'::numeric),
+  check (amount <> 0),
+  check (adjustment_code in ('REVISION','INTEREST','TAX','OFFSET'))
 );
 
 -- 25 遲延利息 · late_interest_calculations　遲延利息理算
 create table late_interest_calculations (
-    calculation_id uuid not null,
-    deadline_id uuid not null,
-    allocation_id uuid not null,
-    foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
-    until_on date not null,
-    calculated_at timestamptz not null,
-    evidence_id uuid not null,
-    primary key (calculation_id),
-    unique (allocation_id,calculated_at),
-    foreign key (deadline_id) references claim_deadlines (deadline_id) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+  calculation_id uuid not null,
+  deadline_id uuid not null,
+  allocation_id uuid not null,
+  foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
+  until_on date not null,
+  calculated_at timestamptz not null,
+  evidence_id uuid not null,
+  primary key (calculation_id),
+  unique (allocation_id,calculated_at),
+  foreign key (deadline_id) references claim_deadlines (deadline_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
 -- 25 遲延利息 · interest_suspensions　停計期間
 create table interest_suspensions (
-    calculation_id uuid not null,
-    from_on date not null,
-    until_on date not null,
-    reason_code text not null check (btrim(reason_code) <> ''),
-    evidence_id uuid not null,
-    primary key (calculation_id,from_on),
-    foreign key (calculation_id) references late_interest_calculations (calculation_id) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-    check (until_on>from_on)
+  calculation_id uuid not null,
+  from_on date not null,
+  until_on date not null,
+  reason_code text not null check (btrim(reason_code) <> ''),
+  evidence_id uuid not null,
+  primary key (calculation_id,from_on),
+  foreign key (calculation_id) references late_interest_calculations (calculation_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+  check (until_on>from_on)
 );
 
 -- 25 遲延利息 · interest_segments　計息區段
 create table interest_segments (
-    calculation_id uuid not null,
-    from_on date not null,
-    until_on date not null,
-    principal numeric(22,4) not null,
-    annual_rate numeric(18,12) not null,
-    amount numeric(22,4) not null,
-    primary key (calculation_id,from_on),
-    foreign key (calculation_id) references late_interest_calculations (calculation_id) on delete restrict,
-    check (until_on>from_on and principal>0 and principal<'NaN'::numeric and annual_rate>=0 and annual_rate<'NaN'::numeric and amount>=0 and amount<'NaN'::numeric)
+  calculation_id uuid not null,
+  from_on date not null,
+  until_on date not null,
+  principal numeric(22,4) not null,
+  annual_rate numeric(18,12) not null,
+  amount numeric(22,4) not null,
+  primary key (calculation_id,from_on),
+  foreign key (calculation_id) references late_interest_calculations (calculation_id) on delete restrict,
+  check (until_on>from_on and principal>0 and principal<'NaN'::numeric and annual_rate>=0 and annual_rate<'NaN'::numeric and amount>=0 and amount<'NaN'::numeric)
+);
+
+-- 25a 債權抵銷與付款前結算 · offset_debts　可抵銷債權
+create table offset_debts (
+  debt_id uuid not null,
+  debtor_id uuid not null,
+  debt_ref text not null check (btrim(debt_ref)<>''),
+  debt_kind text not null check (btrim(debt_kind)<>''),
+  currency_code text not null check (btrim(currency_code)<>''),
+  amount numeric(22,4) not null check (amount<>'NaN'::numeric),
+  evidence_id uuid not null,
+  primary key (debt_id),
+  foreign key (debtor_id) references parties (party_id),
+  foreign key (evidence_id) references evidence_records (evidence_id),
+  unique (debt_ref), check (amount>0)
+);
+
+-- 25a 債權抵銷與付款前結算 · offset_applications　債權抵銷明細
+create table offset_applications (
+  allocation_id uuid not null,
+  adjustment_ref text not null check (btrim(adjustment_ref)<>''),
+  debt_id uuid not null,
+  effective_on date not null,
+  primary key (allocation_id,adjustment_ref),
+  foreign key (debt_id) references offset_debts (debt_id),
+  foreign key (allocation_id,adjustment_ref) references settlement_adjustments (allocation_id,adjustment_ref)
+);
+
+-- 25a 債權抵銷與付款前結算 · settlements　結算核准
+create table settlements (
+  settlement_id uuid not null,
+  approved_at timestamptz not null,
+  approver_ref text not null check (btrim(approver_ref)<>''),
+  primary key (settlement_id)
+);
+
+-- 25a 債權抵銷與付款前結算 · settlement_items　結算明細
+create table settlement_items (
+  settlement_id uuid not null,
+  allocation_id uuid not null,
+  principal_open numeric(22,4) not null check (principal_open<>'NaN'::numeric),
+  interest_open numeric(22,4) not null check (interest_open<>'NaN'::numeric),
+  primary key (settlement_id,allocation_id),
+  foreign key (settlement_id) references settlements (settlement_id),
+  foreign key (allocation_id) references benefit_allocations (allocation_id),
+  check (principal_open>=0 and interest_open>=0 and principal_open+interest_open>0)
 );
 
 -- 26 付款與退匯 · settlement_authorizations　結算調整授權
 create table settlement_authorizations (
-    authorization_ref text not null,
-    allocation_id uuid not null,
-    adjustment_code text not null,
-    amount numeric(22,4) not null,
-    approver_ref text not null,
-    evidence_id uuid not null,
-    accrual_from date,
-    accrual_until date,
-    primary key (authorization_ref),
-    foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-    check (btrim(authorization_ref) <> ''),
-    check (btrim(adjustment_code) <> ''),
-    check (amount <> 'NaN'::numeric),
-    check (btrim(approver_ref) <> ''),
-    check (((adjustment_code='INTEREST' and amount<>0 and accrual_from is not null and accrual_until is not null and accrual_until>accrual_from) or (adjustment_code in ('TAX','OFFSET') and amount<0 and accrual_from is null and accrual_until is null)))
+  authorization_ref text not null,
+  allocation_id uuid not null,
+  adjustment_code text not null,
+  amount numeric(22,4) not null,
+  approver_ref text not null,
+  evidence_id uuid not null,
+  accrual_from date,
+  accrual_until date,
+  primary key (authorization_ref),
+  foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+  check (btrim(authorization_ref) <> ''),
+  check (btrim(adjustment_code) <> ''),
+  check (amount <> 'NaN'::numeric),
+  check (btrim(approver_ref) <> ''),
+  check (((adjustment_code='INTEREST' and amount<>0 and accrual_from is not null and accrual_until is not null and accrual_until>accrual_from) or (adjustment_code in ('TAX','OFFSET') and amount<0 and accrual_from is null and accrual_until is null)))
 );
 
 -- 25 遲延利息 · late_interest_decisions　遲延利息核定
 create table late_interest_decisions (
-    calculation_id uuid not null,
-    decided_at timestamptz not null,
-    reviewer_ref text not null check (btrim(reviewer_ref) <> ''),
-    amount numeric(22,4) not null,
-    reason text check (btrim(reason) <> ''),
-    authorization_ref text check (btrim(authorization_ref) <> ''),
-    primary key (calculation_id),
-    foreign key (calculation_id) references late_interest_calculations (calculation_id) on delete restrict,
-    foreign key (authorization_ref) references settlement_authorizations (authorization_ref) on delete restrict,
-    unique (authorization_ref),
-    check (amount>=0 and amount<'NaN'::numeric)
+  calculation_id uuid not null,
+  decided_at timestamptz not null,
+  reviewer_ref text not null check (btrim(reviewer_ref) <> ''),
+  amount numeric(22,4) not null,
+  reason text check (btrim(reason) <> ''),
+  authorization_ref text check (btrim(authorization_ref) <> ''),
+  primary key (calculation_id),
+  foreign key (calculation_id) references late_interest_calculations (calculation_id) on delete restrict,
+  foreign key (authorization_ref) references settlement_authorizations (authorization_ref) on delete restrict,
+  unique (authorization_ref),
+  check (amount>=0 and amount<'NaN'::numeric)
 );
 
 -- 26 付款與退匯 · payment_instructions　付款指示
 create table payment_instructions (
-    instruction_id uuid not null,
-    idempotency_key text not null,
-    payee_id uuid not null,
-    currency_code text not null,
-    requested_amount numeric(22,4) not null,
-    primary key (instruction_id),
-    unique (idempotency_key),
-    foreign key (payee_id) references parties (party_id) on delete restrict,
-    check (btrim(idempotency_key) <> ''),
-    check (btrim(currency_code) <> ''),
-    check (requested_amount <> 'NaN'::numeric),
-    check (requested_amount > 0)
+  instruction_id uuid not null,
+  idempotency_key text not null,
+  payee_id uuid not null,
+  currency_code text not null,
+  requested_amount numeric(22,4) not null,
+  primary key (instruction_id),
+  unique (idempotency_key),
+  foreign key (payee_id) references parties (party_id) on delete restrict,
+  check (btrim(idempotency_key) <> ''),
+  check (btrim(currency_code) <> ''),
+  check (requested_amount <> 'NaN'::numeric),
+  check (requested_amount > 0)
 );
 
 -- 26 付款與退匯 · fx_confirmations　匯率確認
 create table fx_confirmations (
-    instruction_id uuid not null,
-    rate numeric(16,6) not null,
-    rounding_scale integer not null,
-    evidence_id uuid not null,
-    primary key (instruction_id),
-    foreign key (instruction_id) references payment_instructions (instruction_id) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-    check (rate <> 'NaN'::numeric),
-    check (rate>0 and rounding_scale between 0 and 4)
+  instruction_id uuid not null,
+  rate numeric(16,6) not null,
+  rounding_scale integer not null,
+  evidence_id uuid not null,
+  primary key (instruction_id),
+  foreign key (instruction_id) references payment_instructions (instruction_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+  check (rate <> 'NaN'::numeric),
+  check (rate>0 and rounding_scale between 0 and 4)
 );
 
 -- 26 付款與退匯 · instruction_lines　付款指示明細
 create table instruction_lines (
-    instruction_id uuid not null,
-    allocation_id uuid not null,
-    reserved_amount numeric(22,4) not null,
-    interest_amount numeric(22,4) not null check (interest_amount between 0 and reserved_amount),
-    primary key (instruction_id, allocation_id),
-    foreign key (instruction_id) references payment_instructions (instruction_id) on delete restrict,
-    foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
-    check (reserved_amount <> 'NaN'::numeric),
-    check (reserved_amount > 0)
+  instruction_id uuid not null,
+  allocation_id uuid not null,
+  reserved_amount numeric(22,4) not null,
+  interest_amount numeric(22,4) not null check (interest_amount between 0 and reserved_amount),
+  settlement_id uuid not null,
+  foreign key (settlement_id,allocation_id) references settlement_items (settlement_id,allocation_id),
+  primary key (instruction_id, allocation_id),
+  foreign key (instruction_id) references payment_instructions (instruction_id) on delete restrict,
+  foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
+  check (reserved_amount <> 'NaN'::numeric),
+  check (reserved_amount > 0)
 );
 
 -- 26 付款與退匯 · payment_events　付款狀態異動
 create table payment_events (
-    instruction_id uuid not null,
-    event_no integer not null,
-    state_code text not null,
-    occurred_at timestamptz not null,
-    actor_ref text not null,
-    reason text,
-    primary key (instruction_id, event_no),
-    foreign key (instruction_id) references payment_instructions (instruction_id) on delete restrict,
-    check (btrim(state_code) <> ''),
-    check (btrim(actor_ref) <> ''),
-    check (btrim(reason) <> ''),
-    check (event_no > 0)
+  instruction_id uuid not null,
+  event_no integer not null,
+  state_code text not null,
+  occurred_at timestamptz not null,
+  actor_ref text not null,
+  reason text,
+  primary key (instruction_id, event_no),
+  foreign key (instruction_id) references payment_instructions (instruction_id) on delete restrict,
+  check (btrim(state_code) <> ''),
+  check (btrim(actor_ref) <> ''),
+  check (btrim(reason) <> ''),
+  check (event_no > 0)
 );
 
 -- 26 付款與退匯 · payouts　實際付款
 create table payouts (
-    payment_ref text not null,
-    instruction_id uuid not null,
-    payee_id uuid not null,
-    paid_on date not null,
-    currency_code text not null,
-    paid_amount numeric(22,4) not null,
-    primary key (payment_ref),
-    unique (instruction_id),
-    foreign key (instruction_id) references payment_instructions (instruction_id) on delete restrict,
-    foreign key (payee_id) references parties (party_id) on delete restrict,
-    check (btrim(payment_ref) <> ''),
-    check (btrim(currency_code) <> ''),
-    check (paid_amount <> 'NaN'::numeric),
-    check (paid_amount > 0)
+  payment_ref text not null,
+  instruction_id uuid not null,
+  payee_id uuid not null,
+  paid_on date not null,
+  currency_code text not null,
+  paid_amount numeric(22,4) not null,
+  primary key (payment_ref),
+  unique (instruction_id),
+  foreign key (instruction_id) references payment_instructions (instruction_id) on delete restrict,
+  foreign key (payee_id) references parties (party_id) on delete restrict,
+  check (btrim(payment_ref) <> ''),
+  check (btrim(currency_code) <> ''),
+  check (paid_amount <> 'NaN'::numeric),
+  check (paid_amount > 0)
 );
 
 -- 26 付款與退匯 · payout_lines　實付明細
 create table payout_lines (
-    payment_ref text not null,
-    allocation_id uuid not null,
-    settled_amount numeric(22,4) not null,
-    primary key (payment_ref, allocation_id),
-    foreign key (payment_ref) references payouts (payment_ref) on delete restrict,
-    foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
-    check (btrim(payment_ref) <> ''),
-    check (settled_amount <> 'NaN'::numeric),
-    check (settled_amount > 0)
+  payment_ref text not null,
+  allocation_id uuid not null,
+  settled_amount numeric(22,4) not null,
+  primary key (payment_ref, allocation_id),
+  foreign key (payment_ref) references payouts (payment_ref) on delete restrict,
+  foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
+  check (btrim(payment_ref) <> ''),
+  check (settled_amount <> 'NaN'::numeric),
+  check (settled_amount > 0)
 );
 
 -- 26 付款與退匯 · payout_reversals　付款沖正
 create table payout_reversals (
-    payment_ref text not null,
-    reversal_ref text not null,
-    reversed_on date not null,
-    reason text not null,
-    primary key (payment_ref),
-    unique (reversal_ref),
-    foreign key (payment_ref) references payouts (payment_ref) on delete restrict,
-    check (btrim(payment_ref) <> ''),
-    check (btrim(reversal_ref) <> ''),
-    check (btrim(reason) <> '')
+  payment_ref text not null,
+  reversal_ref text not null,
+  reversed_on date not null,
+  reason text not null,
+  primary key (payment_ref),
+  unique (reversal_ref),
+  foreign key (payment_ref) references payouts (payment_ref) on delete restrict,
+  check (btrim(payment_ref) <> ''),
+  check (btrim(reversal_ref) <> ''),
+  check (btrim(reason) <> '')
 );
 
 -- 26 付款與退匯 · interest_returns　溢付利息收回
 create table interest_returns (
-    receipt_ref text not null check (btrim(receipt_ref)<>''),
-    allocation_id uuid not null,
-    received_on date not null,
-    amount numeric(22,4) not null check (amount>0 and amount<'NaN'::numeric),
-    primary key (receipt_ref),
-    foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict
+  receipt_ref text not null check (btrim(receipt_ref)<>''),
+  allocation_id uuid not null,
+  received_on date not null,
+  amount numeric(22,4) not null check (amount>0 and amount<'NaN'::numeric),
+  primary key (receipt_ref),
+  foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict
 );
 
 -- 26a 實付與承保效力 · payout_effects　實付引致承保效力異動
 create table payout_effects (
-    coverage_id uuid not null,
-    effective_on date not null,
-    recorded_at timestamptz not null,
-    payment_ref text not null check (btrim(payment_ref)<>''),
-    allocation_id uuid not null,
-    evidence_id uuid not null,
-    primary key (coverage_id,effective_on,recorded_at),
-    foreign key (evidence_id) references evidence_records (evidence_id),
-    foreign key (coverage_id,effective_on,recorded_at) references coverage_effectivity (coverage_id,effective_on,recorded_at), foreign key (payment_ref,allocation_id) references payout_lines (payment_ref,allocation_id)
+  coverage_id uuid not null,
+  effective_on date not null,
+  recorded_at timestamptz not null,
+  payment_ref text not null check (btrim(payment_ref)<>''),
+  allocation_id uuid not null,
+  evidence_id uuid not null,
+  primary key (coverage_id,effective_on,recorded_at),
+  foreign key (evidence_id) references evidence_records (evidence_id),
+  foreign key (coverage_id,effective_on,recorded_at) references coverage_effectivity (coverage_id,effective_on,recorded_at), foreign key (payment_ref,allocation_id) references payout_lines (payment_ref,allocation_id)
 );
 
 -- 27 追收與抵銷 · claim_recoveries　理賠回收
 create table claim_recoveries (
-    recovery_id uuid not null,
-    review_unit_id uuid not null,
-    recovery_kind text not null,
-    counterparty_id uuid not null,
-    basis_ref text not null,
-    expected_amount numeric(22,4) not null,
-    primary key (recovery_id),
-    foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-    foreign key (counterparty_id) references parties (party_id) on delete restrict,
-    check (btrim(recovery_kind) <> ''),
-    check (btrim(basis_ref) <> ''),
-    check (expected_amount <> 'NaN'::numeric),
-    check (expected_amount > 0)
+  recovery_id uuid not null,
+  review_unit_id uuid not null,
+  recovery_kind text not null,
+  counterparty_id uuid not null,
+  basis_ref text not null,
+  expected_amount numeric(22,4) not null,
+  primary key (recovery_id),
+  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+  foreign key (counterparty_id) references parties (party_id) on delete restrict,
+  check (btrim(recovery_kind) <> ''),
+  check (btrim(basis_ref) <> ''),
+  check (expected_amount <> 'NaN'::numeric),
+  check (expected_amount > 0)
 );
 
 -- 27 追收與抵銷 · decision_recoveries　改判追收
 create table decision_recoveries (
-    recovery_id uuid not null,
-    decision_id uuid not null,
-    primary key (recovery_id),
-    foreign key (recovery_id) references claim_recoveries (recovery_id) on delete restrict,
-    foreign key (decision_id) references claim_decisions (decision_id) on delete restrict
+  recovery_id uuid not null,
+  decision_id uuid not null,
+  primary key (recovery_id),
+  foreign key (recovery_id) references claim_recoveries (recovery_id) on delete restrict,
+  foreign key (decision_id) references allocation_decisions (decision_id) on delete restrict
 );
 
 -- 27 追收與抵銷 · recovery_sources　追收來源
 create table recovery_sources (
-    recovery_id uuid not null,
-    payment_ref text not null,
-    allocation_id uuid not null,
-    amount numeric(22,4) not null,
-    primary key (recovery_id, payment_ref, allocation_id),
-    foreign key (recovery_id) references claim_recoveries (recovery_id) on delete restrict,
-    foreign key (payment_ref, allocation_id) references payout_lines (payment_ref, allocation_id) on delete restrict,
-    check (btrim(payment_ref) <> ''),
-    check (amount <> 'NaN'::numeric),
-    check (amount > 0)
+  recovery_id uuid not null,
+  payment_ref text not null,
+  allocation_id uuid not null,
+  amount numeric(22,4) not null,
+  primary key (recovery_id, payment_ref, allocation_id),
+  foreign key (recovery_id) references claim_recoveries (recovery_id) on delete restrict,
+  foreign key (payment_ref, allocation_id) references payout_lines (payment_ref, allocation_id) on delete restrict,
+  check (btrim(payment_ref) <> ''),
+  check (amount <> 'NaN'::numeric),
+  check (amount > 0)
 );
 
 -- 27 追收與抵銷 · decision_offsets　改判沖減
 create table decision_offsets (
-    allocation_id uuid not null,
-    adjustment_ref text not null,
-    decision_id uuid not null,
-    primary key (allocation_id, adjustment_ref),
-    foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
-    foreign key (allocation_id, adjustment_ref) references settlement_adjustments (allocation_id, adjustment_ref) on delete restrict,
-    check (btrim(adjustment_ref) <> '')
+  allocation_id uuid not null,
+  adjustment_ref text not null,
+  decision_id uuid not null,
+  primary key (allocation_id, adjustment_ref),
+  foreign key (decision_id) references allocation_decisions (decision_id) on delete restrict,
+  foreign key (allocation_id, adjustment_ref) references settlement_adjustments (allocation_id, adjustment_ref) on delete restrict,
+  check (btrim(adjustment_ref) <> '')
 );
 
 -- 27 追收與抵銷 · collection_authorities　代領授權
 create table collection_authorities (
-    instruction_id uuid not null,
-    allocation_id uuid not null,
-    evidence_id uuid not null,
-    primary key (instruction_id, allocation_id, evidence_id),
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-    foreign key (instruction_id, allocation_id) references instruction_lines (instruction_id, allocation_id) on delete restrict
+  instruction_id uuid not null,
+  allocation_id uuid not null,
+  evidence_id uuid not null,
+  primary key (instruction_id, allocation_id, evidence_id),
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+  foreign key (instruction_id, allocation_id) references instruction_lines (instruction_id, allocation_id) on delete restrict
 );
 
 -- 27 追收與抵銷 · recovery_releases　追收沖銷
 create table recovery_releases (
-    decision_id uuid not null,
-    recovery_id uuid not null,
-    payment_ref text not null check (btrim(payment_ref) <> ''),
-    allocation_id uuid not null,
-    amount numeric(22,4) not null,
-    primary key (decision_id,recovery_id,payment_ref,allocation_id),
-    foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
-    foreign key (recovery_id) references claim_recoveries (recovery_id) on delete restrict,
-    foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
-    check (amount>0 and amount<'NaN'::numeric),
-    foreign key (recovery_id,payment_ref,allocation_id) references recovery_sources (recovery_id,payment_ref,allocation_id) on delete restrict
+  decision_id uuid not null,
+  recovery_id uuid not null,
+  payment_ref text not null check (btrim(payment_ref) <> ''),
+  allocation_id uuid not null,
+  amount numeric(22,4) not null,
+  primary key (decision_id,recovery_id,payment_ref,allocation_id),
+  foreign key (decision_id) references allocation_decisions (decision_id) on delete restrict,
+  foreign key (recovery_id) references claim_recoveries (recovery_id) on delete restrict,
+  foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
+  check (amount>0 and amount<'NaN'::numeric),
+  foreign key (recovery_id,payment_ref,allocation_id) references recovery_sources (recovery_id,payment_ref,allocation_id) on delete restrict
 );
 
 -- 27 追收與抵銷 · recovery_receipts　理賠回收款實收
 create table recovery_receipts (
-    receipt_key text not null,
-    recovery_id uuid not null,
-    received_on date not null,
-    amount numeric(22,4) not null,
-    primary key (receipt_key),
-    foreign key (recovery_id) references claim_recoveries (recovery_id) on delete restrict,
-    check (btrim(receipt_key) <> ''),
-    check (amount <> 'NaN'::numeric),
-    check (amount > 0)
+  receipt_key text not null,
+  recovery_id uuid not null,
+  received_on date not null,
+  amount numeric(22,4) not null,
+  primary key (receipt_key),
+  foreign key (recovery_id) references claim_recoveries (recovery_id) on delete restrict,
+  check (btrim(receipt_key) <> ''),
+  check (amount <> 'NaN'::numeric),
+  check (amount > 0)
 );
 
 -- 27 追收與抵銷 · recovery_applications　回收款分攤
 create table recovery_applications (
-    receipt_key text not null,
-    payment_ref text not null,
-    allocation_id uuid not null,
-    amount numeric(22,4) not null check (amount>0 and amount<'NaN'::numeric),
-    primary key (receipt_key,payment_ref,allocation_id),
-    foreign key (receipt_key) references recovery_receipts (receipt_key) on delete restrict,
-    foreign key (payment_ref,allocation_id) references payout_lines (payment_ref,allocation_id) on delete restrict
+  receipt_key text not null,
+  payment_ref text not null,
+  allocation_id uuid not null,
+  amount numeric(22,4) not null check (amount>0 and amount<'NaN'::numeric),
+  primary key (receipt_key,payment_ref,allocation_id),
+  foreign key (receipt_key) references recovery_receipts (receipt_key) on delete restrict,
+  foreign key (payment_ref,allocation_id) references payout_lines (payment_ref,allocation_id) on delete restrict
+);
+
+-- 27a 未付權利移轉 · entitlement_transfers　未付權利移轉明細
+create table entitlement_transfers (
+  allocation_id uuid not null,
+  adjustment_ref text not null check (btrim(adjustment_ref)<>''),
+  destination_id uuid not null,
+  amount numeric(22,4) not null check (amount<>'NaN'::numeric),
+  primary key (allocation_id,adjustment_ref,destination_id),
+  foreign key (destination_id) references benefit_allocations (allocation_id),
+  foreign key (allocation_id,adjustment_ref) references decision_offsets (allocation_id,adjustment_ref), check (amount>0 and allocation_id<>destination_id)
 );
 
 -- 28 會計與結案後複查 · journal_entries　會計分錄
 create table journal_entries (
-    journal_id uuid not null,
-    source_ref text not null,
-    posted_on date not null,
-    primary key (journal_id),
-    unique (source_ref),
-    check (btrim(source_ref) <> '')
+  journal_id uuid not null,
+  source_ref text not null,
+  posted_on date not null,
+  primary key (journal_id),
+  unique (source_ref),
+  check (btrim(source_ref) <> '')
 );
 
 -- 28 會計與結案後複查 · journal_lines　分錄明細
 create table journal_lines (
-    journal_id uuid not null,
-    line_no integer not null,
-    account_code text not null,
-    currency_code text not null,
-    signed_amount numeric(22,4) not null,
-    primary key (journal_id, line_no),
-    foreign key (journal_id) references journal_entries (journal_id) on delete restrict,
-    check (btrim(account_code) <> ''),
-    check (btrim(currency_code) <> ''),
-    check (signed_amount <> 'NaN'::numeric),
-    check (line_no > 0 and signed_amount <> 0)
+  journal_id uuid not null,
+  line_no integer not null,
+  account_code text not null,
+  currency_code text not null,
+  signed_amount numeric(22,4) not null,
+  primary key (journal_id, line_no),
+  foreign key (journal_id) references journal_entries (journal_id) on delete restrict,
+  check (btrim(account_code) <> ''),
+  check (btrim(currency_code) <> ''),
+  check (signed_amount <> 'NaN'::numeric),
+  check (line_no > 0 and signed_amount <> 0)
 );
 
 -- 28 會計與結案後複查 · review_cases　審查事項
 create table review_cases (
-    review_id uuid not null,
-    review_unit_id uuid not null,
-    review_kind text not null,
-    opened_at timestamptz not null,
-    primary key (review_id),
-    foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-    check (btrim(review_kind) <> '')
+  review_id uuid not null,
+  review_unit_id uuid not null,
+  review_kind text not null,
+  opened_at timestamptz not null,
+  primary key (review_id),
+  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+  check (btrim(review_kind) <> '')
 );
 
 -- 28 會計與結案後複查 · review_evidence　審查憑據
 create table review_evidence (
-    review_id uuid not null,
-    evidence_id uuid not null,
-    primary key (review_id, evidence_id),
-    foreign key (review_id) references review_cases (review_id) on delete restrict,
-    foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+  review_id uuid not null,
+  evidence_id uuid not null,
+  primary key (review_id, evidence_id),
+  foreign key (review_id) references review_cases (review_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
 -- 28 會計與結案後複查 · review_decisions　審查所涉原決定
 create table review_decisions (
-    review_id uuid not null,
-    decision_id uuid not null,
-    primary key (review_id),
-    foreign key (review_id) references review_cases (review_id) on delete restrict,
-    foreign key (decision_id) references claim_decisions (decision_id) on delete restrict
+  review_id uuid not null,
+  decision_id uuid not null,
+  primary key (review_id),
+  foreign key (review_id) references review_cases (review_id) on delete restrict,
+  foreign key (decision_id) references claim_decisions (decision_id) on delete restrict
 );
 
 -- 28 會計與結案後複查 · review_outcomes　審查結論
 create table review_outcomes (
-    review_id uuid not null,
-    closed_at timestamptz not null,
-    result_code text not null,
-    replacement_id uuid,
-    primary key (review_id),
-    foreign key (review_id) references review_cases (review_id) on delete restrict,
-    foreign key (replacement_id) references claim_decisions (decision_id) on delete restrict,
-    check (btrim(result_code) <> '')
+  review_id uuid not null,
+  closed_at timestamptz not null,
+  result_code text not null,
+  replacement_id uuid,
+  primary key (review_id),
+  foreign key (review_id) references review_cases (review_id) on delete restrict,
+  foreign key (replacement_id) references claim_decisions (decision_id) on delete restrict,
+  check (btrim(result_code) <> '')
 );
 
 create index ix_identity_reviews_party_id on identity_reviews (party_id);
@@ -12562,40 +12800,48 @@ create index ix_review_unit_scopes_evidence_id on review_unit_scopes (evidence_i
 create index ix_identifier_lookup on party_identifiers (identifier_scheme, identifier_value);
 
 -- 標的及其子型可在同一交易內依序建立，提交時驗證最終狀態。
+create view v_allocation_versions as
+select a.*,d.run_id,d.cash_entitlement,d.decision_code
+from allocation_decisions a join claim_decisions d on d.decision_id=a.award_id;
+create view v_allocation_delta as
+select d.decision_id, r.review_unit_id,
+    coalesce(d.cash_entitlement,0) - coalesce(p.cash_entitlement,0) as delta_amount
+from v_allocation_versions d join claim_calculations r using(run_id)
+left join v_allocation_versions p on p.decision_id=d.prior_decision_id;
 create function check_subject_subtype() returns trigger
 language plpgsql as $$
 declare
-    k uuid;
-    kind text;
-    actual text;
-    n integer;
+  k uuid;
+  kind text;
+  actual text;
+  n integer;
 begin
-    if tg_op = 'UPDATE' then
-        if new.subject_id <> old.subject_id then
-            raise exception 'Subject key is immutable';
-        end if;
+  if tg_op = 'UPDATE' then
+    if new.subject_id <> old.subject_id then
+      raise exception 'Subject key is immutable';
     end if;
-    if tg_op = 'DELETE' then
-        k := old.subject_id;
-    else
-        k := new.subject_id;
-    end if;
-    select subject_type into kind from insured_subjects where subject_id = k for update;
-    if not found then
-        return null;
-    end if;
-    select count(*), min(x.kind) into n, actual
-    from (
-        select 'PARTY'::text as kind from subject_parties where subject_id = k
-        union all select 'PROPERTY' from subject_properties where subject_id = k
-        union all select 'LIABILITY' from subject_liabilities where subject_id = k
-        union all select 'INTEREST' from subject_interests where subject_id = k
-        union all select 'GROUP' from subject_groups where subject_id = k
-    ) x;
-    if n <> 1 or actual is distinct from kind then
-        raise exception 'Subject % requires exactly one subtype matching %', k, kind;
-    end if;
+  end if;
+  if tg_op = 'DELETE' then
+    k := old.subject_id;
+  else
+    k := new.subject_id;
+  end if;
+  select subject_type into kind from insured_subjects where subject_id = k for update;
+  if not found then
     return null;
+  end if;
+  select count(*), min(x.kind) into n, actual
+  from (
+    select 'PARTY'::text as kind from subject_parties where subject_id = k
+    union all select 'PROPERTY' from subject_properties where subject_id = k
+    union all select 'LIABILITY' from subject_liabilities where subject_id = k
+    union all select 'INTEREST' from subject_interests where subject_id = k
+    union all select 'GROUP' from subject_groups where subject_id = k
+  ) x;
+  if n <> 1 or actual is distinct from kind then
+    raise exception 'Subject % requires exactly one subtype matching %', k, kind;
+  end if;
+  return null;
 end;
 $$;
 
@@ -12633,11 +12879,11 @@ for each row execute function check_subject_subtype();
 create function prevent_policy_move() returns trigger
 language plpgsql as $$
 begin
-    if new.policy_id is distinct from old.policy_id or
-       (to_jsonb(new)->>'currency_code') is distinct from (to_jsonb(old)->>'currency_code') then
-        raise exception 'Policy and claim currency cannot be reassigned';
-    end if;
-    return new;
+  if new.policy_id is distinct from old.policy_id or
+    (to_jsonb(new)->>'currency_code') is distinct from (to_jsonb(old)->>'currency_code') then
+    raise exception 'Policy and claim currency cannot be reassigned';
+  end if;
+  return new;
 end;
 $$;
 
@@ -12650,16 +12896,16 @@ for each row execute function prevent_policy_move();
 create function check_review_unit_policy() returns trigger
 language plpgsql as $$
 begin
-    if not exists (
-        select 1 from policy_claims c
-        join policy_coverages g on g.policy_id = c.policy_id
-        where c.claim_id = new.claim_id and g.coverage_id = new.coverage_id
-          and exists(select 1 from claim_targets ct where ct.claim_id=c.claim_id and ct.subject_id=new.subject_id)
-        for key share of c, g
-    ) then
-        raise exception 'Coverage and claim must use the same policy';
-    end if;
-    return new;
+  if not exists (
+    select 1 from policy_claims c
+    join policy_coverages g on g.policy_id = c.policy_id
+    where c.claim_id = new.claim_id and g.coverage_id = new.coverage_id
+     and exists(select 1 from claim_targets ct where ct.claim_id=c.claim_id and ct.subject_id=new.subject_id)
+    for key share of c, g
+  ) then
+    raise exception 'Coverage and claim must use the same policy';
+  end if;
+  return new;
 end;
 $$;
 
@@ -12670,17 +12916,17 @@ for each row execute function check_review_unit_policy();
 create function validate_party_subtype() returns trigger
 language plpgsql as $$
 begin
-    if tg_table_name = 'parties' then
-        if new.party_kind is distinct from old.party_kind then
-            raise exception 'Party kind is immutable';
-        end if;
-    else
-        if not exists (select 1 from parties p where p.party_id = new.party_id
-                       and p.party_kind = tg_argv[0]) then
-            raise exception 'Incompatible party kind for %', tg_table_name;
-        end if;
+  if tg_table_name = 'parties' then
+    if new.party_kind is distinct from old.party_kind then
+      raise exception 'Party kind is immutable';
     end if;
-    return new;
+  else
+    if not exists (select 1 from parties p where p.party_id = new.party_id
+            and p.party_kind = tg_argv[0]) then
+      raise exception 'Incompatible party kind for %', tg_table_name;
+    end if;
+  end if;
+  return new;
 end;
 $$;
 
@@ -12695,14 +12941,14 @@ for each row execute function validate_party_subtype('PERSON');
 create function validate_unit_parent() returns trigger
 language plpgsql as $$
 begin
-    if new.parent_unit_id is not null and not exists (
-        select 1 from organization_units c join organization_units p
-          on p.organization_id = c.organization_id
-        where c.unit_id = new.child_unit_id and p.unit_id = new.parent_unit_id
-    ) then
-        raise exception 'Parent and child must belong to the same organization';
-    end if;
-    return new;
+  if new.parent_unit_id is not null and not exists (
+    select 1 from organization_units c join organization_units p
+     on p.organization_id = c.organization_id
+    where c.unit_id = new.child_unit_id and p.unit_id = new.parent_unit_id
+  ) then
+    raise exception 'Parent and child must belong to the same organization';
+  end if;
+  return new;
 end;
 $$;
 
@@ -12711,26 +12957,26 @@ for each row execute function validate_unit_parent();
 
 -- 按事件日和資料截止時間回查，先選各期間當時最新的記載，再判定是否有效。
 create function run_day(rid uuid, purpose_code text) returns date language sql stable as $$
-    select coalesce((select x.basis_on from run_basis_dates x
-                    where x.run_id=rid and x.purpose=purpose_code),r.basis_on)
-    from claim_calculations r where r.run_id=rid
+  select coalesce((select x.basis_on from run_basis_dates x
+          where x.run_id=rid and x.purpose=purpose_code),r.basis_on)
+  from claim_calculations r where r.run_id=rid
 $$;
 
 create function insured_person(eid uuid) returns uuid language sql stable as $$
-    select coalesce(p.party_id,m.party_id) from claim_review_units e left join subject_parties p using(subject_id)
-    left join member_eligibility m using(review_unit_id) where e.review_unit_id=eid
+  select coalesce(p.party_id,m.party_id) from claim_review_units e left join subject_parties p using(subject_id)
+  left join member_eligibility m using(review_unit_id) where e.review_unit_id=eid
 $$;
 
 create function freeze_basis() returns trigger language plpgsql as $$
 begin
-    if tg_table_name='run_basis_dates' then
-        if new.purpose='GROUP' and exists(select 1 from run_group_basis where run_id=new.run_id) then
-            raise exception 'Set group day before enrollment selection';
-        end if;
-    elsif exists(select 1 from claim_calculations r where r.review_unit_id=new.review_unit_id) or exists(select 1 from review_unit_scopes where review_unit_id=new.review_unit_id) then
-        raise exception 'Use a new responsibility for changed facts';
+  if tg_table_name='run_basis_dates' then
+    if new.purpose='GROUP' and exists(select 1 from run_group_basis where run_id=new.run_id) then
+      raise exception 'Set group day before enrollment selection';
     end if;
-    return new;
+  elsif exists(select 1 from claim_calculations r where r.review_unit_id=new.review_unit_id) or exists(select 1 from review_unit_scopes where review_unit_id=new.review_unit_id) then
+    raise exception 'Use a new responsibility for changed facts';
+  end if;
+  return new;
 end;
 $$;
 
@@ -12739,42 +12985,42 @@ create unique index uq_basis_single on run_basis_dates (run_id, purpose) where p
 create function check_group_basis() returns trigger
 language plpgsql as $$
 begin
-    if not exists (
-        select 1
-        from claim_calculations r
-        join claim_review_units x on x.review_unit_id = r.review_unit_id
-        join group_enrollments e on e.enrollment_id = new.enrollment_id
-                               and e.coverage_id = x.coverage_id
-        join party_assignments a on a.assignment_id = new.assignment_id
-                                 and a.party_id = e.member_id
-        join group_coverage_units u on u.coverage_id = e.coverage_id and u.unit_id = a.unit_id
-        join insured_subjects s on s.subject_id = x.subject_id
-        left join subject_parties sp on sp.subject_id = s.subject_id
-        left join member_eligibility me on me.review_unit_id = x.review_unit_id
-        where r.run_id = new.run_id
-          and ((s.subject_type = 'PARTY' and sp.party_id = e.insured_id)
-            or (s.subject_type = 'GROUP' and me.party_id = e.insured_id
-                and (me.covered_from is null or me.covered_from <= run_day(r.run_id,'GROUP'))
-                and (me.covered_until is null or run_day(r.run_id,'GROUP') < me.covered_until)))
-          and a.recorded_at <= r.knowledge_at and e.recorded_at <= r.knowledge_at
-          and a.valid_from <= run_day(r.run_id,'GROUP') and (a.valid_until is null or run_day(r.run_id,'GROUP') < a.valid_until)
-          and e.valid_from <= run_day(r.run_id,'GROUP') and (e.valid_until is null or run_day(r.run_id,'GROUP') < e.valid_until)
-          and not exists (
-            select 1 from party_assignments b
-            where b.party_id = a.party_id and b.unit_id = a.unit_id
-              and b.assignment_code = a.assignment_code and b.valid_from = a.valid_from
-              and b.recorded_at > a.recorded_at and b.recorded_at <= r.knowledge_at
-          )
-          and not exists (
-            select 1 from group_enrollments c
-            where c.coverage_id = e.coverage_id and c.insured_id = e.insured_id
-              and c.member_id = e.member_id and c.valid_from = e.valid_from
-              and c.recorded_at > e.recorded_at and c.recorded_at <= r.knowledge_at
-          )
-    ) then
-        raise exception 'Invalid enrollment, insured, assignment or unit plan at calculation cutoff';
-    end if;
-    return new;
+  if not exists (
+    select 1
+    from claim_calculations r
+    join claim_review_units x on x.review_unit_id = r.review_unit_id
+    join group_enrollments e on e.enrollment_id = new.enrollment_id
+                and e.coverage_id = x.coverage_id
+    join party_assignments a on a.assignment_id = new.assignment_id
+                 and a.party_id = e.member_id
+    join group_coverage_units u on u.coverage_id = e.coverage_id and u.unit_id = a.unit_id
+    join insured_subjects s on s.subject_id = x.subject_id
+    left join subject_parties sp on sp.subject_id = s.subject_id
+    left join member_eligibility me on me.review_unit_id = x.review_unit_id
+    where r.run_id = new.run_id
+     and ((s.subject_type = 'PARTY' and sp.party_id = e.insured_id)
+      or (s.subject_type = 'GROUP' and me.party_id = e.insured_id
+        and (me.covered_from is null or me.covered_from <= run_day(r.run_id,'GROUP'))
+        and (me.covered_until is null or run_day(r.run_id,'GROUP') < me.covered_until)))
+     and a.recorded_at <= r.knowledge_at and e.recorded_at <= r.knowledge_at
+     and a.valid_from <= run_day(r.run_id,'GROUP') and (a.valid_until is null or run_day(r.run_id,'GROUP') < a.valid_until)
+     and e.valid_from <= run_day(r.run_id,'GROUP') and (e.valid_until is null or run_day(r.run_id,'GROUP') < e.valid_until)
+     and not exists (
+      select 1 from party_assignments b
+      where b.party_id = a.party_id and b.unit_id = a.unit_id
+       and b.assignment_code = a.assignment_code and b.valid_from = a.valid_from
+       and b.recorded_at > a.recorded_at and b.recorded_at <= r.knowledge_at
+     )
+     and not exists (
+      select 1 from group_enrollments c
+      where c.coverage_id = e.coverage_id and c.insured_id = e.insured_id
+       and c.member_id = e.member_id and c.valid_from = e.valid_from
+       and c.recorded_at > e.recorded_at and c.recorded_at <= r.knowledge_at
+     )
+  ) then
+    raise exception 'Invalid enrollment, insured, assignment or unit plan at calculation cutoff';
+  end if;
+  return new;
 end;
 $$;
 
@@ -12785,582 +13031,582 @@ for each row execute function check_group_basis();
 create function enforce_row_write_mode() returns trigger
 language plpgsql as $$
 begin
-    if tg_argv[0] = 'VERSIONED' then
-        if tg_op = 'INSERT' then
-            if new.lock_version is distinct from 1::bigint then
-                raise exception 'Initial lock_version must be 1 on %', tg_table_name;
-            end if;
-            return new;
-        elsif tg_op = 'UPDATE' then
-            if new.lock_version is distinct from old.lock_version + 1 then
-                raise exception 'Expected next lock_version on %', tg_table_name;
-            end if;
-            return new;
-        end if;
+  if tg_argv[0] = 'VERSIONED' then
+    if tg_op = 'INSERT' then
+      if new.lock_version is distinct from 1::bigint then
+        raise exception 'Initial lock_version must be 1 on %', tg_table_name;
+      end if;
+      return new;
+    elsif tg_op = 'UPDATE' then
+      if new.lock_version is distinct from old.lock_version + 1 then
+        raise exception 'Expected next lock_version on %', tg_table_name;
+      end if;
+      return new;
     end if;
-    raise exception '% is not allowed on %', tg_op, tg_table_name;
+  end if;
+  raise exception '% is not allowed on %', tg_op, tg_table_name;
 end;
 $$;
 
-create trigger write_parties before insert or update or delete on parties
+create trigger write before insert or update or delete on parties
 for each row execute function enforce_row_write_mode('VERSIONED');
 
-create trigger write_persons before insert or update or delete on persons
+create trigger write before insert or update or delete on persons
 for each row execute function enforce_row_write_mode('VERSIONED');
 
-create trigger write_party_identifiers before update on party_identifiers
+create trigger write before update on party_identifiers
 for each row execute function enforce_row_write_mode('LINK');
 
-create trigger write_evidence_sources before insert or update or delete on evidence_sources
+create trigger write before insert or update or delete on evidence_sources
 for each row execute function enforce_row_write_mode('VERSIONED');
 
-create trigger write_evidence_types before insert or update or delete on evidence_types
+create trigger write before insert or update or delete on evidence_types
 for each row execute function enforce_row_write_mode('VERSIONED');
 
-create trigger write_evidence_records before update or delete on evidence_records
+create trigger write before update or delete on evidence_records
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_identity_evidence before update or delete on identity_evidence
+create trigger write before update or delete on identity_evidence
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_identity_reviews before update or delete on identity_reviews
+create trigger write before update or delete on identity_reviews
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_claim_submissions before insert or update or delete on claim_submissions
+create trigger write before insert or update or delete on claim_submissions
 for each row execute function enforce_row_write_mode('VERSIONED');
 
-create trigger write_submission_items before insert or update or delete on submission_items
+create trigger write before insert or update or delete on submission_items
 for each row execute function enforce_row_write_mode('VERSIONED');
 
-create trigger write_item_parties before update on item_parties
+create trigger write before update on item_parties
 for each row execute function enforce_row_write_mode('LINK');
 
-create trigger write_incidents before insert or update or delete on incidents
+create trigger write before insert or update or delete on incidents
 for each row execute function enforce_row_write_mode('VERSIONED');
 
-create trigger write_incident_parties before insert or update or delete on incident_parties
+create trigger write before insert or update or delete on incident_parties
 for each row execute function enforce_row_write_mode('VERSIONED');
 
-create trigger write_incident_roles before update on incident_roles
+create trigger write before update on incident_roles
 for each row execute function enforce_row_write_mode('LINK');
 
-create trigger write_incident_categories before update on incident_categories
+create trigger write before update on incident_categories
 for each row execute function enforce_row_write_mode('LINK');
 
-create trigger write_incident_causes before update on incident_causes
+create trigger write before update on incident_causes
 for each row execute function enforce_row_write_mode('LINK');
 
-create trigger write_item_incidents before update on item_incidents
+create trigger write before update on item_incidents
 for each row execute function enforce_row_write_mode('LINK');
 
-create trigger write_death_findings before update or delete on death_findings
+create trigger write before update or delete on death_findings
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_incident_links before update on incident_links
+create trigger write before update on incident_links
 for each row execute function enforce_row_write_mode('LINK');
 
-create trigger write_functional_findings before update or delete on functional_findings
+create trigger write before update or delete on functional_findings
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_survival_checks before update or delete on survival_checks
+create trigger write before update or delete on survival_checks
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_medical_encounters before insert or update or delete on medical_encounters
+create trigger write before insert or update or delete on medical_encounters
 for each row execute function enforce_row_write_mode('VERSIONED');
 
-create trigger write_ward_segments before insert or update or delete on ward_segments
+create trigger write before insert or update or delete on ward_segments
 for each row execute function enforce_row_write_mode('VERSIONED');
 
-create trigger write_item_stays before update on item_stays
+create trigger write before update on item_stays
 for each row execute function enforce_row_write_mode('LINK');
 
-create trigger write_diagnoses before update or delete on diagnoses
+create trigger write before update or delete on diagnoses
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_procedures before insert or update or delete on procedures
+create trigger write before insert or update or delete on procedures
 for each row execute function enforce_row_write_mode('VERSIONED');
 
-create trigger write_assessments before insert or update or delete on assessments
+create trigger write before insert or update or delete on assessments
 for each row execute function enforce_row_write_mode('VERSIONED');
 
-create trigger write_assessment_metrics before update or delete on assessment_metrics
+create trigger write before update or delete on assessment_metrics
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_assessment_results before insert or update or delete on assessment_results
+create trigger write before insert or update or delete on assessment_results
 for each row execute function enforce_row_write_mode('VERSIONED');
 
-create trigger write_medical_receipts before insert or update or delete on medical_receipts
+create trigger write before insert or update or delete on medical_receipts
 for each row execute function enforce_row_write_mode('VERSIONED');
 
-create trigger write_receipt_lines before insert or update or delete on receipt_lines
+create trigger write before insert or update or delete on receipt_lines
 for each row execute function enforce_row_write_mode('VERSIONED');
 
-create trigger write_receipt_line_encounters before update on receipt_line_encounters
+create trigger write before update on receipt_line_encounters
 for each row execute function enforce_row_write_mode('LINK');
 
-create trigger write_item_receipt_lines before update on item_receipt_lines
+create trigger write before update on item_receipt_lines
 for each row execute function enforce_row_write_mode('LINK');
 
-create trigger write_policies before insert or update or delete on policies
+create trigger write before insert or update or delete on policies
 for each row execute function enforce_row_write_mode('VERSIONED');
 
-create trigger write_risk_objects before insert or update or delete on risk_objects
+create trigger write before insert or update or delete on risk_objects
 for each row execute function enforce_row_write_mode('VERSIONED');
 
-create trigger write_insured_subjects before update or delete on insured_subjects
+create trigger write before update or delete on insured_subjects
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_subject_parties before update or delete on subject_parties
+create trigger write before update or delete on subject_parties
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_subject_properties before update or delete on subject_properties
+create trigger write before update or delete on subject_properties
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_subject_liabilities before update or delete on subject_liabilities
+create trigger write before update or delete on subject_liabilities
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_subject_interests before update or delete on subject_interests
+create trigger write before update or delete on subject_interests
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_subject_groups before update or delete on subject_groups
+create trigger write before update or delete on subject_groups
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_policy_coverages before update or delete on policy_coverages
+create trigger write before update or delete on policy_coverages
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_coverage_subjects before update or delete on coverage_subjects
+create trigger write before update or delete on coverage_subjects
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_coverage_relations before update or delete on coverage_relations
+create trigger write before update or delete on coverage_relations
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_coverage_effectivity before update or delete on coverage_effectivity
+create trigger write before update or delete on coverage_effectivity
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_benefit_types before update or delete on benefit_types
+create trigger write before update or delete on benefit_types
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_coverage_benefits before update or delete on coverage_benefits
+create trigger write before update or delete on coverage_benefits
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_benefit_term_applications before update or delete on benefit_term_applications
+create trigger write before update or delete on benefit_term_applications
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_benefit_subjects before update or delete on benefit_subjects
+create trigger write before update or delete on benefit_subjects
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_policy_roles before update or delete on policy_roles
+create trigger write before update or delete on policy_roles
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_policy_claims before insert or update or delete on policy_claims
+create trigger write before insert or update or delete on policy_claims
 for each row execute function enforce_row_write_mode('VERSIONED');
 
-create trigger write_claim_review_units before insert or update or delete on claim_review_units
+create trigger write before insert or update or delete on claim_review_units
 for each row execute function enforce_row_write_mode('VERSIONED');
 
-create trigger write_item_review_units before update on item_review_units
+create trigger write before update on item_review_units
 for each row execute function enforce_row_write_mode('LINK');
 
-create trigger write_benefit_due_events before insert or update or delete on benefit_due_events
+create trigger write before insert or update or delete on benefit_due_events
 for each row execute function enforce_row_write_mode('VERSIONED');
 
-create trigger write_member_eligibility before insert or update or delete on member_eligibility
+create trigger write before insert or update or delete on member_eligibility
 for each row execute function enforce_row_write_mode('VERSIONED');
 
-create trigger write_review_unit_claimants before update on review_unit_claimants
+create trigger write before update on review_unit_claimants
 for each row execute function enforce_row_write_mode('LINK');
 
-create trigger write_review_unit_incidents before update on review_unit_incidents
+create trigger write before update on review_unit_incidents
 for each row execute function enforce_row_write_mode('LINK');
 
-create trigger write_incident_revisions before update or delete on incident_revisions
+create trigger write before update or delete on incident_revisions
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_calculation_rule_versions before update or delete on calculation_rule_versions
+create trigger write before update or delete on calculation_rule_versions
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_claim_calculations before update or delete on claim_calculations
+create trigger write before update or delete on claim_calculations
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_run_incidents before update or delete on run_incidents
+create trigger write before update or delete on run_incidents
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_run_evidence before update or delete on run_evidence
+create trigger write before update or delete on run_evidence
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_calculation_inputs before update or delete on calculation_inputs
+create trigger write before update or delete on calculation_inputs
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_calculation_items before update or delete on calculation_items
+create trigger write before update or delete on calculation_items
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_calculation_adjustments before update or delete on calculation_adjustments
+create trigger write before update or delete on calculation_adjustments
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_claim_decisions before update or delete on claim_decisions
+create trigger write before update or delete on claim_decisions
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_reserve_categories before update or delete on reserve_categories
+create trigger write before update or delete on reserve_categories
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_claim_reserve_lines before update or delete on claim_reserve_lines
+create trigger write before update or delete on claim_reserve_lines
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_reserve_movements before update or delete on reserve_movements
+create trigger write before update or delete on reserve_movements
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_decision_deaths before update or delete on decision_deaths
+create trigger write before update or delete on decision_deaths
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_decision_causes before update or delete on decision_causes
+create trigger write before update or delete on decision_causes
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_decision_findings before update or delete on decision_findings
+create trigger write before update or delete on decision_findings
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_decision_survival before update or delete on decision_survival
+create trigger write before update or delete on decision_survival
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_awarded_benefits before update or delete on awarded_benefits
+create trigger write before update or delete on awarded_benefits
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_premium_waivers before update or delete on premium_waivers
+create trigger write before update or delete on premium_waivers
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_fund_redemptions before update or delete on fund_redemptions
+create trigger write before update or delete on fund_redemptions
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_beneficiary_findings before update or delete on beneficiary_findings
+create trigger write before update or delete on beneficiary_findings
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_benefit_installments before update or delete on benefit_installments
+create trigger write before update or delete on benefit_installments
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_installment_survival before update or delete on installment_survival
+create trigger write before update or delete on installment_survival
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_installment_findings before update or delete on installment_findings
+create trigger write before update or delete on installment_findings
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_benefit_allocations before update or delete on benefit_allocations
+create trigger write before update or delete on benefit_allocations
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_settlement_adjustments before update or delete on settlement_adjustments
+create trigger write before update or delete on settlement_adjustments
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_payment_instructions before update or delete on payment_instructions
+create trigger write before update or delete on payment_instructions
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_instruction_lines before update or delete on instruction_lines
+create trigger write before update or delete on instruction_lines
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_claim_events before update or delete on claim_events
+create trigger write before update or delete on claim_events
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_review_unit_events before update or delete on review_unit_events
+create trigger write before update or delete on review_unit_events
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_payment_events before update or delete on payment_events
+create trigger write before update or delete on payment_events
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_payouts before update or delete on payouts
+create trigger write before update or delete on payouts
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_payout_lines before update or delete on payout_lines
+create trigger write before update or delete on payout_lines
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_losses before insert or update or delete on losses
+create trigger write before insert or update or delete on losses
 for each row execute function enforce_row_write_mode('VERSIONED');
 
-create trigger write_item_losses before update on item_losses
+create trigger write before update on item_losses
 for each row execute function enforce_row_write_mode('LINK');
 
-create trigger write_decision_losses before update or delete on decision_losses
+create trigger write before update or delete on decision_losses
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_liability_shares before update or delete on liability_shares
+create trigger write before update or delete on liability_shares
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_identity_review_evidence before update or delete on identity_review_evidence
+create trigger write before update or delete on identity_review_evidence
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_item_evidence before update on item_evidence
+create trigger write before update on item_evidence
 for each row execute function enforce_row_write_mode('LINK');
 
-create trigger write_death_finding_evidence before update or delete on death_finding_evidence
+create trigger write before update or delete on death_finding_evidence
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_functional_finding_evidence before update or delete on functional_finding_evidence
+create trigger write before update or delete on functional_finding_evidence
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_survival_check_evidence before update or delete on survival_check_evidence
+create trigger write before update or delete on survival_check_evidence
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_diagnosis_evidence before update or delete on diagnosis_evidence
+create trigger write before update or delete on diagnosis_evidence
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_member_eligibility_evidence before update or delete on member_eligibility_evidence
+create trigger write before update or delete on member_eligibility_evidence
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_beneficiary_finding_evidence before update or delete on beneficiary_finding_evidence
+create trigger write before update or delete on beneficiary_finding_evidence
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_loss_assessment_evidence before update or delete on loss_assessment_evidence
+create trigger write before update or delete on loss_assessment_evidence
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_decision_evidence before update or delete on decision_evidence
+create trigger write before update or delete on decision_evidence
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_payout_reversals before update or delete on payout_reversals
+create trigger write before update or delete on payout_reversals
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_reserve_reversals before update or delete on reserve_reversals
+create trigger write before update or delete on reserve_reversals
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_claim_recoveries before update or delete on claim_recoveries
+create trigger write before update or delete on claim_recoveries
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_recovery_receipts before update or delete on recovery_receipts
+create trigger write before update or delete on recovery_receipts
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_review_unit_losses before update on review_unit_losses
+create trigger write before update on review_unit_losses
 for each row execute function enforce_row_write_mode('LINK');
 
-create trigger write_review_cases before update or delete on review_cases
+create trigger write before update or delete on review_cases
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_review_outcomes before update or delete on review_outcomes
+create trigger write before update or delete on review_outcomes
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_journal_entries before update or delete on journal_entries
+create trigger write before update or delete on journal_entries
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_journal_lines before update or delete on journal_lines
+create trigger write before update or delete on journal_lines
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_organizations before update or delete on organizations
+create trigger write before update or delete on organizations
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_organization_units before update or delete on organization_units
+create trigger write before update or delete on organization_units
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_unit_names before update or delete on unit_names
+create trigger write before update or delete on unit_names
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_organization_unit_relations before update or delete on organization_unit_relations
+create trigger write before update or delete on organization_unit_relations
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_party_roles before update or delete on party_roles
+create trigger write before update or delete on party_roles
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_party_assignments before update or delete on party_assignments
+create trigger write before update or delete on party_assignments
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_group_coverage_units before update or delete on group_coverage_units
+create trigger write before update or delete on group_coverage_units
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_group_enrollments before update or delete on group_enrollments
+create trigger write before update or delete on group_enrollments
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_enrollment_evidence before update or delete on enrollment_evidence
+create trigger write before update or delete on enrollment_evidence
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_run_group_basis before update or delete on run_group_basis
+create trigger write before update or delete on run_group_basis
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_claim_unit_assignments before update or delete on claim_unit_assignments
+create trigger write before update or delete on claim_unit_assignments
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_limit_accounts before update or delete on limit_accounts
+create trigger write before update or delete on limit_accounts
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_coverage_limits before update or delete on coverage_limits
+create trigger write before update or delete on coverage_limits
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_limit_movements before update or delete on limit_movements
+create trigger write before update or delete on limit_movements
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_benefit_eligibility_periods before update or delete on benefit_eligibility_periods
+create trigger write before update or delete on benefit_eligibility_periods
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_decision_recoveries before update or delete on decision_recoveries
+create trigger write before update or delete on decision_recoveries
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_decision_offsets before update or delete on decision_offsets
+create trigger write before update or delete on decision_offsets
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_benefit_rules before update or delete on benefit_rules
+create trigger write before update or delete on benefit_rules
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_claim_targets before update or delete on claim_targets
+create trigger write before update or delete on claim_targets
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_coverage_assessments before update or delete on coverage_assessments
+create trigger write before update or delete on coverage_assessments
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_claim_identities before update or delete on claim_identities
+create trigger write before update or delete on claim_identities
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_revision_causes before update or delete on revision_causes
+create trigger write before update or delete on revision_causes
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_revision_evidence before update or delete on revision_evidence
+create trigger write before update or delete on revision_evidence
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_group_exclusions before update or delete on group_exclusions
+create trigger write before update or delete on group_exclusions
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_review_decisions before update or delete on review_decisions
+create trigger write before update or delete on review_decisions
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_run_reviews before update or delete on run_reviews
+create trigger write before update or delete on run_reviews
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_decision_seals before update or delete on decision_seals
+create trigger write before update or delete on decision_seals
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_expense_splits before update or delete on expense_splits
+create trigger write before update or delete on expense_splits
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_run_expenses before update or delete on run_expenses
+create trigger write before update or delete on run_expenses
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_run_limits before update or delete on run_limits
+create trigger write before update or delete on run_limits
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_recovery_sources before update or delete on recovery_sources
+create trigger write before update or delete on recovery_sources
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_collection_authorities before update or delete on collection_authorities
+create trigger write before update or delete on collection_authorities
 for each row execute function enforce_row_write_mode('APPEND');
 
 -- 已領用的理算版本不可重新解釋。
 create function validate_claim_chain() returns trigger
 language plpgsql as $$
 begin
-    if tg_table_name = 'claim_calculations' then
-        if not exists (select 1 from calculation_rule_versions r
-          where r.rule_version_id = new.rule_version_id
-            and r.recorded_at <= new.knowledge_at
-            and r.valid_from <= new.basis_on
-            and (r.valid_until is null or r.valid_until > new.basis_on)) then
-            raise exception 'Rule unavailable at the selected dates';
-        end if;
-    elsif tg_table_name = 'run_incidents' then
-        if not exists (
-            select 1 from claim_calculations r
-            join review_unit_incidents e on e.review_unit_id = r.review_unit_id
-            join incident_revisions v on v.incident_id = e.incident_id
-            join revision_evidence src on src.revision_id=v.revision_id
-            join evidence_records s on s.evidence_id=src.evidence_id
-            where r.run_id = new.run_id and v.revision_id = new.revision_id
-              and s.received_at <= v.recorded_at and v.recorded_at <= r.knowledge_at
-              and not exists (select 1 from incident_revisions later
-                  where later.incident_id = v.incident_id and later.recorded_at > v.recorded_at
-                    and later.recorded_at <= r.knowledge_at)
-        ) then
-            raise exception 'Incident version outside claim review unit or knowledge time';
-        end if;
-    elsif tg_table_name = 'run_evidence' then
-        if not exists (select 1 from claim_calculations r join evidence_records e
-             on e.received_at <= r.knowledge_at
-             where r.run_id = new.run_id and e.evidence_id = new.evidence_id) then
-            raise exception 'Evidence unavailable at calculation cutoff';
-        end if;
-    elsif tg_table_name = 'claim_decisions' then
-        if not exists (select 1 from claim_calculations r where r.run_id = new.run_id
-                        and r.calculated_at <= new.decided_at) then
-            raise exception 'Decision predates its run';
-        end if;
-    elsif tg_table_name = 'awarded_benefits' then
-        if not exists (select 1 from claim_decisions d where d.decision_id = new.decision_id
-                         and d.decision_code in ('APPROVED','PARTIAL')) then
-            raise exception 'No benefit allowed for this decision';
-        end if;
-    elsif tg_table_name in ('premium_waivers','benefit_installments') then
-        if not exists (select 1 from awarded_benefits b where b.benefit_id = new.benefit_id
-           and b.benefit_kind = case when tg_table_name = 'premium_waivers' then 'WAIVER' else 'CASH' end) then
-            raise exception 'Incompatible benefit kind';
-        end if;
-    elsif tg_table_name = 'benefit_allocations' then
-        if not exists (select 1 from benefit_installments i join awarded_benefits b using (benefit_id)
-             join beneficiary_findings f on f.decision_id = b.decision_id
-             where i.installment_id = new.installment_id and f.beneficiary_id = new.beneficiary_id
-               and f.result_code = 'ELIGIBLE') then
-            raise exception 'Beneficiary not eligible for this decision';
-        end if;
-    elsif tg_table_name = 'reserve_reversals' then
-        if not exists (select 1 from reserve_movements a
-            join reserve_movements b on a.reserve_line_id = b.reserve_line_id
-            where a.posting_ref = new.original_ref and b.posting_ref = new.reversing_ref
-              and a.delta_amount = -b.delta_amount and a.posted_on <= b.posted_on) then
-            raise exception 'Invalid reserve reversal';
-        end if;
-    elsif tg_table_name = 'payout_lines' then
-        if not exists (select 1 from payouts p join instruction_lines l using (instruction_id)
-          where p.payment_ref = new.payment_ref and l.allocation_id = new.allocation_id
-            and l.reserved_amount = new.settled_amount) then
-            raise exception 'Payment does not match instruction allocation';
-        end if;
-    elsif tg_table_name = 'payout_reversals' then
-        if not exists (select 1 from payouts p where p.payment_ref = new.payment_ref
-                         and p.paid_on <= new.reversed_on) then
-            raise exception 'Invalid payment reversal date';
-        end if;
+  if tg_table_name = 'claim_calculations' then
+    if not exists (select 1 from calculation_rule_versions r
+     where r.rule_version_id = new.rule_version_id
+      and r.recorded_at <= new.knowledge_at
+      and r.valid_from <= new.basis_on
+      and (r.valid_until is null or r.valid_until > new.basis_on)) then
+      raise exception 'Rule unavailable at the selected dates';
     end if;
-    return new;
+  elsif tg_table_name = 'run_incidents' then
+    if not exists (
+      select 1 from claim_calculations r
+      join review_unit_incidents e on e.review_unit_id = r.review_unit_id
+      join incident_revisions v on v.incident_id = e.incident_id
+      join revision_evidence src on src.revision_id=v.revision_id
+      join evidence_records s on s.evidence_id=src.evidence_id
+      where r.run_id = new.run_id and v.revision_id = new.revision_id
+       and s.received_at <= v.recorded_at and v.recorded_at <= r.knowledge_at
+       and not exists (select 1 from incident_revisions later
+         where later.incident_id = v.incident_id and later.recorded_at > v.recorded_at
+          and later.recorded_at <= r.knowledge_at)
+    ) then
+      raise exception 'Incident version outside claim review unit or knowledge time';
+    end if;
+  elsif tg_table_name = 'run_evidence' then
+    if not exists (select 1 from claim_calculations r join evidence_records e
+       on e.received_at <= r.knowledge_at
+       where r.run_id = new.run_id and e.evidence_id = new.evidence_id) then
+      raise exception 'Evidence unavailable at calculation cutoff';
+    end if;
+  elsif tg_table_name = 'claim_decisions' then
+    if not exists (select 1 from claim_calculations r where r.run_id = new.run_id
+            and r.calculated_at <= new.decided_at) then
+      raise exception 'Decision predates its run';
+    end if;
+  elsif tg_table_name = 'awarded_benefits' then
+    if not exists (select 1 from v_allocation_versions d where d.decision_id = new.decision_id
+             and d.decision_code in ('APPROVED','PARTIAL')) then
+      raise exception 'No benefit allowed for this decision';
+    end if;
+  elsif tg_table_name in ('premium_waivers','benefit_installments') then
+    if not exists (select 1 from awarded_benefits b where b.benefit_id = new.benefit_id
+      and b.benefit_kind = case when tg_table_name = 'premium_waivers' then 'WAIVER' else 'CASH' end) then
+      raise exception 'Incompatible benefit kind';
+    end if;
+  elsif tg_table_name = 'benefit_allocations' then
+    if not exists (select 1 from benefit_installments i join awarded_benefits b using (benefit_id)
+       join beneficiary_findings f on f.decision_id = b.decision_id
+       where i.installment_id = new.installment_id and f.beneficiary_id = new.beneficiary_id
+        and f.result_code = 'ELIGIBLE') then
+      raise exception 'Beneficiary not eligible for this decision';
+    end if;
+  elsif tg_table_name = 'reserve_reversals' then
+    if not exists (select 1 from reserve_movements a
+      join reserve_movements b on a.reserve_line_id = b.reserve_line_id
+      where a.posting_ref = new.original_ref and b.posting_ref = new.reversing_ref
+       and a.delta_amount = -b.delta_amount and a.posted_on <= b.posted_on) then
+      raise exception 'Invalid reserve reversal';
+    end if;
+  elsif tg_table_name = 'payout_lines' then
+    if not exists (select 1 from payouts p join instruction_lines l using (instruction_id)
+     where p.payment_ref = new.payment_ref and l.allocation_id = new.allocation_id
+      and l.reserved_amount = new.settled_amount) then
+      raise exception 'Payment does not match instruction allocation';
+    end if;
+  elsif tg_table_name = 'payout_reversals' then
+    if not exists (select 1 from payouts p where p.payment_ref = new.payment_ref
+             and p.paid_on <= new.reversed_on) then
+      raise exception 'Invalid payment reversal date';
+    end if;
+  end if;
+  return new;
 end;
 $$;
 
-create trigger validate_claim_calculations before insert on claim_calculations
+create trigger validate before insert on claim_calculations
 for each row execute function validate_claim_chain();
 
-create trigger validate_run_incidents before insert on run_incidents
+create trigger validate before insert on run_incidents
 for each row execute function validate_claim_chain();
 
-create trigger validate_run_evidence before insert on run_evidence
+create trigger validate before insert on run_evidence
 for each row execute function validate_claim_chain();
 
-create trigger validate_claim_decisions before insert on claim_decisions
+create trigger validate before insert on claim_decisions
 for each row execute function validate_claim_chain();
 
-create trigger validate_awarded_benefits before insert on awarded_benefits
+create trigger validate before insert on awarded_benefits
 for each row execute function validate_claim_chain();
 
-create trigger validate_premium_waivers before insert on premium_waivers
+create trigger validate before insert on premium_waivers
 for each row execute function validate_claim_chain();
 
-create trigger validate_benefit_installments before insert on benefit_installments
+create trigger validate before insert on benefit_installments
 for each row execute function validate_claim_chain();
 
-create trigger validate_benefit_allocations before insert on benefit_allocations
+create trigger validate before insert on benefit_allocations
 for each row execute function validate_claim_chain();
 
-create trigger validate_reserve_reversals before insert on reserve_reversals
+create trigger validate before insert on reserve_reversals
 for each row execute function validate_claim_chain();
 
-create trigger validate_payout_lines before insert on payout_lines
+create trigger validate before insert on payout_lines
 for each row execute function validate_claim_chain();
 
-create trigger validate_payout_reversals before insert on payout_reversals
+create trigger validate before insert on payout_reversals
 for each row execute function validate_claim_chain();
 
 create view v_calculation_totals as
 select r.run_id, x.line_total, coalesce(y.manual_total,0) as manual_total,
-       case when x.line_total is not null or y.manual_total is not null
-            then coalesce(x.line_total,0) + coalesce(y.manual_total,0) end as suggested_amount
+    case when x.line_total is not null or y.manual_total is not null
+      then coalesce(x.line_total,0) + coalesce(y.manual_total,0) end as suggested_amount
 from claim_calculations r
 left join (select run_id, sum(amount) as line_total from calculation_items group by run_id) x using (run_id)
 left join (select run_id, sum(delta_amount) as manual_total from calculation_adjustments group by run_id) y using (run_id);
 
 create view v_incident_history as
 select revision_id, incident_id, effective_on, recorded_at,
-       lead(recorded_at) over (partition by incident_id order by recorded_at) as known_until
+    lead(recorded_at) over (partition by incident_id order by recorded_at) as known_until
 from incident_revisions;
 
 create view v_payment_parts as
 select l.payment_ref,l.allocation_id,p.paid_on,l.settled_amount-i.interest_amount as principal_paid,
-       i.interest_amount as interest_paid,r.reversed_on
+    i.interest_amount as interest_paid,r.reversed_on
 from payout_lines l join payouts p using(payment_ref)
 join instruction_lines i on i.instruction_id=p.instruction_id and i.allocation_id=l.allocation_id
 left join payout_reversals r using(payment_ref);
@@ -13386,12 +13632,12 @@ select *,principal_due+interest_due payable,principal_paid+net_interest_paid pai
 create function require_balanced_journal() returns trigger
 language plpgsql as $$
 begin
-    if not exists (select 1 from journal_lines where journal_id = new.journal_id)
-       or exists (select 1 from journal_lines where journal_id = new.journal_id
-                  group by currency_code having sum(signed_amount) <> 0) then
-        raise exception 'Unbalanced journal %', new.journal_id;
-    end if;
-    return null;
+  if not exists (select 1 from journal_lines where journal_id = new.journal_id)
+    or exists (select 1 from journal_lines where journal_id = new.journal_id
+         group by currency_code having sum(signed_amount) <> 0) then
+    raise exception 'Unbalanced journal %', new.journal_id;
+  end if;
+  return null;
 end;
 $$;
 
@@ -13404,11 +13650,11 @@ deferrable initially deferred for each row execute function require_balanced_jou
 -- 涉及跨列判斷的交易一律使用 SERIALIZABLE，40001 由呼叫端整筆重試。
 create function require_serializable() returns trigger language plpgsql as $$
 begin
-    if current_setting('transaction_isolation') <> 'serializable' then
-        raise exception 'Serializable transaction required for %', tg_table_name;
-    end if;
-    if tg_op = 'DELETE' then return old; end if;
-    return new;
+  if current_setting('transaction_isolation') <> 'serializable' then
+    raise exception 'Serializable transaction required for %', tg_table_name;
+  end if;
+  if tg_op = 'DELETE' then return old; end if;
+  return new;
 end;
 $$;
 
@@ -13417,57 +13663,57 @@ where prior_decision_id is not null;
 
 create function guard_run() returns trigger language plpgsql as $$
 declare
-    target uuid;
-    prior uuid;
-    prior_time timestamptz;
-    scope_code text;
+  target uuid;
+  prior uuid;
+  prior_time timestamptz;
+  scope_code text;
 begin
-    if tg_table_name = 'claim_review_units' then
-        if exists (select 1 from claim_calculations where review_unit_id = old.review_unit_id)
-           and (to_jsonb(new) - 'lock_version') is distinct from (to_jsonb(old) - 'lock_version') then
-            raise exception 'Claim review unit already used';
-        end if;
-        return new;
-    elsif tg_table_name in ('review_unit_claimants','review_unit_incidents') then
-        target := case when tg_op = 'DELETE' then old.review_unit_id else new.review_unit_id end;
-        if exists (select 1 from claim_calculations where review_unit_id = target) then
-            raise exception 'Claim review unit associations frozen';
-        end if;
-        if tg_op = 'DELETE' then return old; end if;
-        return new;
-    end if;
-    if tg_table_name <> 'claim_decisions' then
-        if tg_table_name='run_reviews' then
-            if new.step_no<>(select coalesce(max(step_no),0)+1 from run_reviews where run_id=new.run_id)
-              or exists(select 1 from run_reviews where run_id=new.run_id and reviewed_at>new.reviewed_at) then
-                raise exception 'Invalid review sequence';
-            end if;
-        elsif exists(select 1 from run_reviews where run_id=new.run_id and result_code='AUTHORIZED') then
-            raise exception 'Calculation already authorized';
-        end if;
-        if exists (select 1 from claim_decisions where run_id = new.run_id) then
-            raise exception 'Run already decided';
-        end if;
-        return new;
-    end if;
-    select e.review_unit_id, c.coverage_scope into strict target,scope_code
-    from claim_calculations r join claim_review_units e using(review_unit_id)
-    join policy_coverages c using(coverage_id) where r.run_id = new.run_id;
-    if (select count(*) from (select run_id from run_group_basis union all select run_id from group_exclusions) g
-        where g.run_id=new.run_id) <> (case when scope_code='GROUP' then 1 else 0 end) then
-        raise exception 'Coverage and group basis disagree';
-    end if;
-    select d.decision_id,d.decided_at into prior,prior_time
-    from claim_decisions d join claim_calculations r using(run_id)
-    where r.review_unit_id = target order by d.decided_at desc limit 1;
-    if prior is not null and not exists(select 1 from decision_seals where decision_id=prior) then
-        raise exception 'Unsealed prior determination';
-    end if;
-    if new.prior_decision_id is distinct from prior or new.decided_at <= prior_time
-       or new.prior_decision_id = new.decision_id then
-        raise exception 'Invalid predecessor or decision time';
+  if tg_table_name = 'claim_review_units' then
+    if exists (select 1 from claim_calculations where review_unit_id = old.review_unit_id)
+      and (to_jsonb(new) - 'lock_version') is distinct from (to_jsonb(old) - 'lock_version') then
+      raise exception 'Claim review unit already used';
     end if;
     return new;
+  elsif tg_table_name in ('review_unit_claimants','review_unit_incidents') then
+    target := case when tg_op = 'DELETE' then old.review_unit_id else new.review_unit_id end;
+    if exists (select 1 from claim_calculations where review_unit_id = target) then
+      raise exception 'Claim review unit associations frozen';
+    end if;
+    if tg_op = 'DELETE' then return old; end if;
+    return new;
+  end if;
+  if tg_table_name <> 'claim_decisions' then
+    if tg_table_name='run_reviews' then
+      if new.step_no<>(select coalesce(max(step_no),0)+1 from run_reviews where run_id=new.run_id)
+       or exists(select 1 from run_reviews where run_id=new.run_id and reviewed_at>new.reviewed_at) then
+        raise exception 'Invalid review sequence';
+      end if;
+    elsif exists(select 1 from run_reviews where run_id=new.run_id and result_code='AUTHORIZED') then
+      raise exception 'Calculation already authorized';
+    end if;
+    if exists (select 1 from claim_decisions where run_id = new.run_id) then
+      raise exception 'Run already decided';
+    end if;
+    return new;
+  end if;
+  select e.review_unit_id, c.coverage_scope into strict target,scope_code
+  from claim_calculations r join claim_review_units e using(review_unit_id)
+  join policy_coverages c using(coverage_id) where r.run_id = new.run_id;
+  if (select count(*) from (select run_id from run_group_basis union all select run_id from group_exclusions) g
+    where g.run_id=new.run_id) <> (case when scope_code='GROUP' then 1 else 0 end) then
+    raise exception 'Coverage and group basis disagree';
+  end if;
+  select d.decision_id,d.decided_at into prior,prior_time
+  from claim_decisions d join claim_calculations r using(run_id)
+  where r.review_unit_id = target order by d.decided_at desc limit 1;
+  if prior is not null and not exists(select 1 from decision_seals where decision_id=prior) then
+    raise exception 'Unsealed prior determination';
+  end if;
+  if new.prior_decision_id is distinct from prior or new.decided_at <= prior_time
+    or new.prior_decision_id = new.decision_id then
+    raise exception 'Invalid predecessor or decision time';
+  end if;
+  return new;
 end;
 $$;
 
@@ -13486,85 +13732,85 @@ join coverage_limits c on c.coverage_id=e.coverage_id and c.benefit_ref=e.benefi
 join review_unit_scopes s on s.review_unit_id=e.review_unit_id and s.program_ref=c.program_ref
 join limit_bases b on b.run_id=r.run_id and b.program_ref=c.program_ref
 join limit_accounts a on a.program_ref=s.program_ref and a.scope_ref=s.scope_ref
-    and b.basis_on>=a.valid_from and b.basis_on<a.valid_until;
+  and b.basis_on>=a.valid_from and b.basis_on<a.valid_until;
 
 create view v_required_movements as
 select decision_id,account_ref,sum(qty) as required_delta from (
-    select d.decision_id,j.account_ref,j.target_usage as qty from claim_decisions d join run_limits j using(run_id)
-    union all
-    select d.decision_id,j.account_ref,-j.target_usage from claim_decisions d
-    join claim_decisions p on p.decision_id=d.prior_decision_id join run_limits j on j.run_id=p.run_id
+  select d.decision_id,j.account_ref,j.target_usage as qty from claim_decisions d join run_limits j using(run_id)
+  union all
+  select d.decision_id,j.account_ref,-j.target_usage from claim_decisions d
+  join claim_decisions p on p.decision_id=d.prior_decision_id join run_limits j on j.run_id=p.run_id
 ) u group by decision_id,account_ref;
 
 create function check_limits() returns trigger language plpgsql as $$
 declare
-    target uuid;
-    selected_run uuid;
-    curr text;
-    award numeric;
+  target uuid;
+  selected_run uuid;
+  curr text;
+  award numeric;
 begin
-    select r.review_unit_id,r.run_id,c.currency_code,coalesce(d.cash_entitlement,0)
-    into strict target,selected_run,curr,award
-    from claim_decisions d join claim_calculations r using(run_id)
-    join claim_review_units e using(review_unit_id) join policy_claims c using(claim_id)
-    where d.decision_id=new.decision_id;
-    if tg_table_name='decision_recoveries' then
-        if not exists(select 1 from claim_recoveries x join claim_decisions d on d.decision_id=new.decision_id
-            where x.recovery_id=new.recovery_id and x.review_unit_id=target and x.recovery_kind='OVERPAYMENT'
-            and d.prior_decision_id is not null) then raise exception 'Wrong recovery basis'; end if;
-        return null;
-    end if;
-    if exists(select 1 from claim_review_units e join coverage_limits z using(coverage_id,benefit_ref)
-       join limit_programs p using(program_ref)
-       where e.review_unit_id=target and (
-         (p.unit_code='AMOUNT' and p.currency_code<>curr)
-         or not exists(select 1 from v_required_accounts v where v.run_id=selected_run and v.program_ref=p.program_ref)
-         or exists(select 1 from limit_bases b where b.run_id=selected_run and b.program_ref=p.program_ref
-            and not exists(select 1 from v_required_accounts v join limit_accounts a using(account_ref)
-               where v.run_id=selected_run and v.program_ref=p.program_ref
-                 and b.basis_on>=a.valid_from and b.basis_on<a.valid_until))
-         or (p.mode_code='NET' and (select sum(j.target_usage) from run_limits j join limit_accounts a using(account_ref)
-            where j.run_id=selected_run and a.program_ref=p.program_ref) is distinct from award)
-       )) then raise exception 'Missing scope, period or unreconciled amount'; end if;
-    if exists(select 1 from limit_bases h join evidence_records f using(evidence_id)
-       join claim_calculations r using(run_id) join claim_review_units e using(review_unit_id)
-       where h.run_id=selected_run and (f.received_at>r.knowledge_at or not exists(
-       select 1 from coverage_limits c where c.coverage_id=e.coverage_id and c.benefit_ref=e.benefit_ref and c.program_ref=h.program_ref)))
-       or exists(select 1 from run_limits j join limit_accounts z using(account_ref)
-       where j.run_id=selected_run and j.target_usage is distinct from
-       (select sum(h.usage_qty) from limit_bases h where h.run_id=j.run_id and h.program_ref=z.program_ref
-       and h.basis_on>=z.valid_from and h.basis_on<z.valid_until))
-       then raise exception 'Limit source period mismatch'; end if;
-    if exists(select 1 from (select account_ref from v_required_accounts where run_id=selected_run) v
-       full join (select account_ref from run_limits where run_id=selected_run) j using(account_ref)
-       where v.account_ref is null or j.account_ref is null)
-       or exists(select 1 from run_limits j join limit_accounts a using(account_ref) join limit_programs p using(program_ref)
-          where j.run_id=selected_run and ((p.unit_code='COUNT' and j.target_usage<>trunc(j.target_usage))
-            or (j.target_usage<>0 and exists(select 1 from claim_decisions where decision_id=new.decision_id and decision_code='DENIED')))) then
-        raise exception 'Invalid target usage';
-    end if;
-    if exists(select 1 from (select * from v_required_movements where decision_id=new.decision_id) v
-       full join (select * from limit_movements where decision_id=new.decision_id) m using(account_ref)
-       where v.required_delta is distinct from m.delta_amount) then
-        raise exception 'Post each account difference, including released periods';
-    end if;
-    if exists(select 1 from v_required_movements v join limit_accounts a using(account_ref)
-       cross join lateral (select sum(m.delta_amount) used from limit_movements m
-                            where m.account_ref=a.account_ref) x
-       where v.decision_id=new.decision_id and (x.used<0 or x.used>a.ceiling)) then
-        raise exception 'Limit outside allowed range';
-    end if;
+  if tg_table_name='decision_recoveries' then
+    if not exists(select 1 from claim_recoveries x join v_allocation_versions d on d.decision_id=new.decision_id
+      where x.recovery_id=new.recovery_id and x.review_unit_id=(select review_unit_id from claim_calculations where run_id=d.run_id) and x.recovery_kind='OVERPAYMENT'
+      and d.prior_decision_id is not null) then raise exception 'Wrong recovery basis'; end if;
     return null;
+  end if;
+  select r.review_unit_id,r.run_id,c.currency_code,coalesce(d.cash_entitlement,0)
+  into strict target,selected_run,curr,award
+  from claim_decisions d join claim_calculations r using(run_id)
+  join claim_review_units e using(review_unit_id) join policy_claims c using(claim_id)
+  where d.decision_id=new.decision_id;
+  if exists(select 1 from claim_review_units e join coverage_limits z using(coverage_id,benefit_ref)
+    join limit_programs p using(program_ref)
+    where e.review_unit_id=target and (
+     (p.unit_code='AMOUNT' and p.currency_code<>curr)
+     or not exists(select 1 from v_required_accounts v where v.run_id=selected_run and v.program_ref=p.program_ref)
+     or exists(select 1 from limit_bases b where b.run_id=selected_run and b.program_ref=p.program_ref
+      and not exists(select 1 from v_required_accounts v join limit_accounts a using(account_ref)
+        where v.run_id=selected_run and v.program_ref=p.program_ref
+         and b.basis_on>=a.valid_from and b.basis_on<a.valid_until))
+     or (p.mode_code='NET' and (select sum(j.target_usage) from run_limits j join limit_accounts a using(account_ref)
+      where j.run_id=selected_run and a.program_ref=p.program_ref) is distinct from award)
+    )) then raise exception 'Missing scope, period or unreconciled amount'; end if;
+  if exists(select 1 from limit_bases h join evidence_records f using(evidence_id)
+    join claim_calculations r using(run_id) join claim_review_units e using(review_unit_id)
+    where h.run_id=selected_run and (f.received_at>r.knowledge_at or not exists(
+    select 1 from coverage_limits c where c.coverage_id=e.coverage_id and c.benefit_ref=e.benefit_ref and c.program_ref=h.program_ref)))
+    or exists(select 1 from run_limits j join limit_accounts z using(account_ref)
+    where j.run_id=selected_run and j.target_usage is distinct from
+    (select sum(h.usage_qty) from limit_bases h where h.run_id=j.run_id and h.program_ref=z.program_ref
+    and h.basis_on>=z.valid_from and h.basis_on<z.valid_until))
+    then raise exception 'Limit source period mismatch'; end if;
+  if exists(select 1 from (select account_ref from v_required_accounts where run_id=selected_run) v
+    full join (select account_ref from run_limits where run_id=selected_run) j using(account_ref)
+    where v.account_ref is null or j.account_ref is null)
+    or exists(select 1 from run_limits j join limit_accounts a using(account_ref) join limit_programs p using(program_ref)
+     where j.run_id=selected_run and ((p.unit_code='COUNT' and j.target_usage<>trunc(j.target_usage))
+      or (j.target_usage<>0 and exists(select 1 from claim_decisions where decision_id=new.decision_id and decision_code='DENIED')))) then
+    raise exception 'Invalid target usage';
+  end if;
+  if exists(select 1 from (select * from v_required_movements where decision_id=new.decision_id) v
+    full join (select * from limit_movements where decision_id=new.decision_id) m using(account_ref)
+    where v.required_delta is distinct from m.delta_amount) then
+    raise exception 'Post each account difference, including released periods';
+  end if;
+  if exists(select 1 from v_required_movements v join limit_accounts a using(account_ref)
+    cross join lateral (select sum(m.delta_amount) used from limit_movements m
+              where m.account_ref=a.account_ref) x
+    where v.decision_id=new.decision_id and (x.used<0 or x.used>a.ceiling)) then
+    raise exception 'Limit outside allowed range';
+  end if;
+  return null;
 end;
 $$;
 
 create function validate_period() returns trigger language plpgsql as $$
 begin
-    if exists (select 1 from benefit_eligibility_periods p where p.run_id = new.run_id
-        and daterange(p.valid_from,p.valid_until,'[)') && daterange(new.valid_from,new.valid_until,'[)')) then
-        raise exception 'Overlapping eligibility';
-    end if;
-    return new;
+  if exists (select 1 from benefit_eligibility_periods p where p.run_id = new.run_id
+    and daterange(p.valid_from,p.valid_until,'[)') && daterange(new.valid_from,new.valid_until,'[)')) then
+    raise exception 'Overlapping eligibility';
+  end if;
+  return new;
 end;
 $$;
 create trigger period_overlap before insert on benefit_eligibility_periods
@@ -13572,16 +13818,16 @@ for each row execute function validate_period();
 
 create function check_due_period() returns trigger language plpgsql as $$
 declare
-    rid uuid;
+  rid uuid;
 begin
-    select d.run_id into strict rid from awarded_benefits b join claim_decisions d using(decision_id)
-    where b.benefit_id = new.benefit_id;
-    if exists(select 1 from benefit_eligibility_periods where run_id=rid)
-       and (new.entitlement_on is null or not exists(select 1 from benefit_eligibility_periods where run_id=rid
-          and state_code <> 'SUSPENDED' and daterange(valid_from,valid_until,'[)') @> new.entitlement_on)) then
-        raise exception 'Installment outside eligible period';
-    end if;
-    return new;
+  select d.run_id into strict rid from awarded_benefits b join v_allocation_versions d using(decision_id)
+  where b.benefit_id = new.benefit_id;
+  if exists(select 1 from benefit_eligibility_periods where run_id=rid)
+    and (new.entitlement_on is null or not exists(select 1 from benefit_eligibility_periods where run_id=rid
+     and state_code <> 'SUSPENDED' and daterange(valid_from,valid_until,'[)') @> new.entitlement_on)) then
+    raise exception 'Installment outside eligible period';
+  end if;
+  return new;
 end;
 $$;
 create trigger eligible_due before insert on benefit_installments
@@ -13589,134 +13835,134 @@ for each row execute function check_due_period();
 
 create view v_decision_delta as
 select d.decision_id, r.review_unit_id,
-       coalesce(d.cash_entitlement,0) - coalesce(p.cash_entitlement,0) as delta_amount
+    coalesce(d.cash_entitlement,0) - coalesce(p.cash_entitlement,0) as delta_amount
 from claim_decisions d join claim_calculations r using(run_id)
 left join claim_decisions p on p.decision_id=d.prior_decision_id;
 
 create function reconcile_decision() returns trigger language plpgsql as $$
 declare
-    did uuid;
-    target uuid;
-    delta numeric;
-    raised numeric;
-    cut numeric;
-    debt numeric;
+  did uuid;
+  target uuid;
+  delta numeric;
+  raised numeric;
+  cut numeric;
+  debt numeric;
 begin
-    if tg_table_name = 'benefit_installments' then
-        select decision_id into strict did from awarded_benefits where benefit_id=new.benefit_id;
-    else
-        did := new.decision_id;
-    end if;
-    select review_unit_id,delta_amount into strict target,delta from v_decision_delta where decision_id=did;
-    select coalesce(sum(i.approved_amount),0) into raised
-    from awarded_benefits b join benefit_installments i using(benefit_id) where b.decision_id=did;
-    select coalesce(sum(r.expected_amount),0) into debt
-    from decision_recoveries x join claim_recoveries r using(recovery_id) where x.decision_id=did;
-    select coalesce(-sum(a.amount),0) into cut
-    from decision_offsets x join settlement_adjustments a using(allocation_id,adjustment_ref) where x.decision_id=did;
-    if exists (select 1 from decision_offsets x join settlement_adjustments a using(allocation_id,adjustment_ref)
-        join benefit_allocations l using(allocation_id) join benefit_installments i using(installment_id)
-        join awarded_benefits b using(benefit_id) join claim_decisions old_d on old_d.decision_id=b.decision_id
-        join claim_calculations r on r.run_id=old_d.run_id join claim_decisions d on d.decision_id=x.decision_id
-        where x.decision_id=did and (r.review_unit_id<>target or old_d.decided_at>=d.decided_at
-          or a.amount>=0 or a.adjustment_code<>'REVISION')) then
-        raise exception 'Invalid revision offset';
-    end if;
-    if raised + coalesce((select sum(amount) from recovery_releases where decision_id=did),0) - cut - debt <> delta then
-        raise exception 'Revision delta must equal installments or offsets plus claim_recoveries';
-    end if;
-    return null;
+  if tg_table_name = 'benefit_installments' then
+    select decision_id into strict did from awarded_benefits where benefit_id=new.benefit_id;
+  else
+    did := new.decision_id;
+  end if;
+  select review_unit_id,delta_amount into strict target,delta from v_allocation_delta where decision_id=did;
+  select coalesce(sum(i.approved_amount),0) into raised
+  from awarded_benefits b join benefit_installments i using(benefit_id) where b.decision_id=did;
+  select coalesce(sum(r.expected_amount),0) into debt
+  from decision_recoveries x join claim_recoveries r using(recovery_id) where x.decision_id=did;
+  select coalesce(-sum(a.amount),0) into cut
+  from decision_offsets x join settlement_adjustments a using(allocation_id,adjustment_ref) where x.decision_id=did;
+  if exists (select 1 from decision_offsets x join settlement_adjustments a using(allocation_id,adjustment_ref)
+    join benefit_allocations l using(allocation_id) join benefit_installments i using(installment_id)
+    join awarded_benefits b using(benefit_id) join v_allocation_versions old_d on old_d.decision_id=b.decision_id
+    join claim_calculations r on r.run_id=old_d.run_id join v_allocation_versions d on d.decision_id=x.decision_id
+    where x.decision_id=did and (r.review_unit_id<>target or old_d.decided_at>=d.decided_at
+     or a.amount>=0 or a.adjustment_code<>'REVISION')) then
+    raise exception 'Invalid revision offset';
+  end if;
+  if raised + coalesce((select sum(amount) from recovery_releases where decision_id=did),0) - cut - debt <> delta then
+    raise exception 'Revision delta must equal installments or offsets plus claim_recoveries';
+  end if;
+  return null;
 end;
 $$;
 
 create view v_allocation_balance as
 with held as (
-    select l.allocation_id,sum(l.reserved_amount) as reserved,sum(l.interest_amount) as held_interest
-    from instruction_lines l
-    where not exists (select 1 from payouts p where p.instruction_id=l.instruction_id)
-      and not exists (select 1 from payment_events e where e.instruction_id=l.instruction_id
-                      and e.state_code in ('FAILED','CANCELLED'))
-    group by l.allocation_id
+  select l.allocation_id,sum(l.reserved_amount) as reserved,sum(l.interest_amount) as held_interest
+  from instruction_lines l
+  where not exists (select 1 from payouts p where p.instruction_id=l.instruction_id)
+   and not exists (select 1 from payment_events e where e.instruction_id=l.instruction_id
+           and e.state_code in ('FAILED','CANCELLED'))
+  group by l.allocation_id
 )
 select a.*,coalesce(h.reserved,0) as in_transit,
-       a.outstanding-coalesce(h.reserved,0) as available,
-       coalesce(h.reserved-h.held_interest,0) as principal_pending,
-       a.principal_open-coalesce(h.reserved-h.held_interest,0) as principal_available,
-       a.interest_open-coalesce(h.held_interest,0) as interest_available
+    a.outstanding-coalesce(h.reserved,0) as available,
+    coalesce(h.reserved-h.held_interest,0) as principal_pending,
+    a.principal_open-coalesce(h.reserved-h.held_interest,0) as principal_available,
+    a.interest_open-coalesce(h.held_interest,0) as interest_available
 from v_allocation_posted a left join held h using(allocation_id);
 
 create function payment_guard() returns trigger language plpgsql as $$
 declare
-    inst uuid;
-    aid uuid;
+  inst uuid;
+  aid uuid;
 begin
-    if tg_table_name='settlement_adjustments' then
-        aid := new.allocation_id;
-        if new.adjustment_code='REVISION' and not exists (select 1 from decision_offsets x
-           where x.allocation_id=aid and x.adjustment_ref=new.adjustment_ref) then
-           raise exception 'Unlinked revision';
-        end if;
-    elsif tg_table_name in ('payout_lines','payout_reversals') then
-        select instruction_id into strict inst from payouts where payment_ref=new.payment_ref;
-    else
-        inst := new.instruction_id;
+  if tg_table_name='settlement_adjustments' then
+    aid := new.allocation_id;
+    if new.adjustment_code='REVISION' and not exists (select 1 from decision_offsets x
+      where x.allocation_id=aid and x.adjustment_ref=new.adjustment_ref) then
+      raise exception 'Unlinked revision';
     end if;
-    if inst is not null then
-        if not exists(select 1 from instruction_lines where instruction_id=inst) then
-            raise exception 'Empty payment instruction';
-        end if;
-        if exists(select 1 from instruction_lines l join benefit_allocations a using(allocation_id)
-           join payment_instructions q using(instruction_id) where q.instruction_id=inst and q.payee_id<>a.beneficiary_id
-           and not exists(select 1 from collection_authorities w where w.instruction_id=inst and w.allocation_id=a.allocation_id)) then
-            raise exception 'Missing collection authority';
-        end if;
-        if exists (select 1 from payouts p join payment_instructions q using(instruction_id)
-            where p.instruction_id=inst and (p.payee_id<>q.payee_id or p.currency_code<>q.currency_code
-               or p.paid_amount<>q.requested_amount
-               or exists(select 1 from payment_events e where e.instruction_id=inst
-                  and e.state_code in ('FAILED','CANCELLED'))
-               or exists(select 1 from instruction_lines l where l.instruction_id=inst
-                  and not exists(select 1 from payout_lines x where x.payment_ref=p.payment_ref
-                   and x.allocation_id=l.allocation_id and x.settled_amount=l.reserved_amount)))) then
-            raise exception 'Payment mismatch or cancelled instruction';
-        end if;
-        if exists (select 1 from payment_instructions q join instruction_lines l using(instruction_id)
-           join benefit_allocations a using(allocation_id) join benefit_installments i using(installment_id)
-           join awarded_benefits b using(benefit_id) join claim_decisions d using(decision_id)
-           join claim_calculations r using(run_id) join claim_review_units e using(review_unit_id)
-           join policy_claims c using(claim_id) where q.instruction_id=inst
-           group by q.requested_amount,q.currency_code
-           having count(distinct c.currency_code)>1 or
-             (min(c.currency_code)=q.currency_code and sum(l.reserved_amount)<>q.requested_amount)) then
-            raise exception 'Incorrect amount or mixed source currencies';
-        end if;
+  elsif tg_table_name in ('payout_lines','payout_reversals') then
+    select instruction_id into strict inst from payouts where payment_ref=new.payment_ref;
+  else
+    inst := new.instruction_id;
+  end if;
+  if inst is not null then
+    if not exists(select 1 from instruction_lines where instruction_id=inst) then
+      raise exception 'Empty payment instruction';
     end if;
-    if exists (select 1 from v_allocation_balance v where (v.principal_available<0 or v.interest_available<0 or v.net_interest_paid<0)
-        and (v.allocation_id=aid or exists (select 1 from instruction_lines l
-            where l.instruction_id=inst and l.allocation_id=v.allocation_id))) then
-        raise exception 'Allocation overcommitted';
+    if exists(select 1 from instruction_lines l join benefit_allocations a using(allocation_id)
+      join payment_instructions q using(instruction_id) where q.instruction_id=inst and q.payee_id<>a.beneficiary_id
+      and not exists(select 1 from collection_authorities w where w.instruction_id=inst and w.allocation_id=a.allocation_id)) then
+      raise exception 'Missing collection authority';
     end if;
-    return null;
+    if exists (select 1 from payouts p join payment_instructions q using(instruction_id)
+      where p.instruction_id=inst and (p.payee_id<>q.payee_id or p.currency_code<>q.currency_code
+        or p.paid_amount<>q.requested_amount
+        or exists(select 1 from payment_events e where e.instruction_id=inst
+         and e.state_code in ('FAILED','CANCELLED'))
+        or exists(select 1 from instruction_lines l where l.instruction_id=inst
+         and not exists(select 1 from payout_lines x where x.payment_ref=p.payment_ref
+          and x.allocation_id=l.allocation_id and x.settled_amount=l.reserved_amount)))) then
+      raise exception 'Payment mismatch or cancelled instruction';
+    end if;
+    if exists (select 1 from payment_instructions q join instruction_lines l using(instruction_id)
+      join benefit_allocations a using(allocation_id) join benefit_installments i using(installment_id)
+      join awarded_benefits b using(benefit_id) join v_allocation_versions d using(decision_id)
+      join claim_calculations r using(run_id) join claim_review_units e using(review_unit_id)
+      join policy_claims c using(claim_id) where q.instruction_id=inst
+      group by q.requested_amount,q.currency_code
+      having count(distinct c.currency_code)>1 or
+       (min(c.currency_code)=q.currency_code and sum(l.reserved_amount)<>q.requested_amount)) then
+      raise exception 'Incorrect amount or mixed source currencies';
+    end if;
+  end if;
+  if exists (select 1 from v_allocation_balance v where (v.principal_available<0 or v.interest_available<0 or v.net_interest_paid<0)
+    and (v.allocation_id=aid or exists (select 1 from instruction_lines l
+      where l.instruction_id=inst and l.allocation_id=v.allocation_id))) then
+    raise exception 'Allocation overcommitted';
+  end if;
+  return null;
 end;
 $$;
 
 create function payment_sequence() returns trigger language plpgsql as $$
 begin
-    if exists (select 1 from payment_events where instruction_id=new.instruction_id
-                and state_code in ('FAILED','CANCELLED')) then
-        raise exception 'Terminal failure or cancellation';
+  if exists (select 1 from payment_events where instruction_id=new.instruction_id
+        and state_code in ('FAILED','CANCELLED')) then
+    raise exception 'Terminal failure or cancellation';
+  end if;
+  if tg_table_name='payment_events' then
+    if new.event_no <> (select coalesce(max(event_no),0)+1 from payment_events
+              where instruction_id=new.instruction_id)
+      or (new.state_code in ('FAILED','CANCELLED') and new.reason is null) then
+      raise exception 'Invalid payment sequence or missing reason';
     end if;
-    if tg_table_name='payment_events' then
-        if new.event_no <> (select coalesce(max(event_no),0)+1 from payment_events
-                            where instruction_id=new.instruction_id)
-           or (new.state_code in ('FAILED','CANCELLED') and new.reason is null) then
-            raise exception 'Invalid payment sequence or missing reason';
-        end if;
-    elsif exists(select 1 from payment_events where instruction_id=new.instruction_id)
-       or exists(select 1 from payouts where instruction_id=new.instruction_id) then
-        raise exception 'Instruction already sent';
-    end if;
-    return new;
+  elsif exists(select 1 from payment_events where instruction_id=new.instruction_id)
+    or exists(select 1 from payouts where instruction_id=new.instruction_id) then
+    raise exception 'Instruction already sent';
+  end if;
+  return new;
 end;
 $$;
 create trigger event_sequence before insert on payment_events
@@ -13726,278 +13972,278 @@ for each row execute function payment_sequence();
 
 create function check_encounter() returns trigger language plpgsql as $$
 begin
-    if tg_table_name='medical_encounters' then
-        if new.encounter_type<>old.encounter_type or new.incident_party_id<>old.incident_party_id then
-            raise exception 'Encounter context is immutable';
-        end if;
-    elsif tg_table_name='medical_receipts' then
-        if new.incident_party_id<>old.incident_party_id then
-            raise exception 'Receipt context is immutable';
-        end if;
-    elsif tg_table_name='receipt_line_encounters' then
-        if not exists (select 1 from medical_receipts r join medical_encounters e using(incident_party_id)
-            where r.receipt_ref=new.receipt_ref and e.encounter_id=new.encounter_id) then
-            raise exception 'Receipt and encounter context mismatch';
-        end if;
-    elsif not exists(select 1 from medical_encounters where encounter_id=new.encounter_id
-                      and encounter_type='INPATIENT') then
-        raise exception 'Inpatient encounter required';
+  if tg_table_name='medical_encounters' then
+    if new.encounter_type<>old.encounter_type or new.incident_party_id<>old.incident_party_id then
+      raise exception 'Encounter context is immutable';
     end if;
-    return new;
+  elsif tg_table_name='medical_receipts' then
+    if new.incident_party_id<>old.incident_party_id then
+      raise exception 'Receipt context is immutable';
+    end if;
+  elsif tg_table_name='receipt_line_encounters' then
+    if not exists (select 1 from medical_receipts r join medical_encounters e using(incident_party_id)
+      where r.receipt_ref=new.receipt_ref and e.encounter_id=new.encounter_id) then
+      raise exception 'Receipt and encounter context mismatch';
+    end if;
+  elsif not exists(select 1 from medical_encounters where encounter_id=new.encounter_id
+           and encounter_type='INPATIENT') then
+    raise exception 'Inpatient encounter required';
+  end if;
+  return new;
 end;
 $$;
 
 create view v_receipt_care as
 with facts as (
-    select r.receipt_ref,l.line_no,e.encounter_id,e.encounter_type,
-           coalesce(e.encounter_type,l.reported_care_code) as care,
-           e.incident_party_id<>r.incident_party_id as mismatch
-    from medical_receipts r left join receipt_lines l using(receipt_ref)
-    left join receipt_line_encounters x using(receipt_ref,line_no)
-    left join medical_encounters e using(encounter_id)
+  select r.receipt_ref,l.line_no,e.encounter_id,e.encounter_type,
+      coalesce(e.encounter_type,l.reported_care_code) as care,
+      e.incident_party_id<>r.incident_party_id as mismatch
+  from medical_receipts r left join receipt_lines l using(receipt_ref)
+  left join receipt_line_encounters x using(receipt_ref,line_no)
+  left join medical_encounters e using(encounter_id)
 )
 select receipt_ref,
-    case when bool_or(care='INPATIENT') and bool_or(care<>'INPATIENT') then 'MIXED'
-         when bool_or(care is null) then 'UNKNOWN'
-         when bool_or(care='INPATIENT') then 'INPATIENT'
-         else 'NON_INPATIENT' end as care_scope,
-    count(distinct encounter_id) filter(where encounter_type='INPATIENT') as stay_count,
-    count(distinct line_no) filter(where encounter_id is null) as unresolved_lines,
-    count(distinct line_no) filter(where mismatch) as mismatched_lines
+  case when bool_or(care='INPATIENT') and bool_or(care<>'INPATIENT') then 'MIXED'
+     when bool_or(care is null) then 'UNKNOWN'
+     when bool_or(care='INPATIENT') then 'INPATIENT'
+     else 'NON_INPATIENT' end as care_scope,
+  count(distinct encounter_id) filter(where encounter_type='INPATIENT') as stay_count,
+  count(distinct line_no) filter(where encounter_id is null) as unresolved_lines,
+  count(distinct line_no) filter(where mismatch) as mismatched_lines
 from facts group by receipt_ref;
 
 create function check_principal() returns trigger language plpgsql as $$
 begin
-    if (select sum(principal) from benefit_allocations where installment_id=new.installment_id)
-       is distinct from (select approved_amount from benefit_installments where installment_id=new.installment_id) then
-        raise exception 'Incomplete or excessive principal allocation';
-    end if;
-    return null;
+  if (select sum(principal) from benefit_allocations where installment_id=new.installment_id)
+    is distinct from (select approved_amount from benefit_installments where installment_id=new.installment_id) then
+    raise exception 'Incomplete or excessive principal allocation';
+  end if;
+  return null;
 end;
 $$;
 
-create trigger iso_claim_decisions before insert on claim_decisions
+create trigger iso before insert on claim_decisions
 for each row execute function require_serializable();
 
-create trigger guard_run_claim_decisions before insert on claim_decisions
+create trigger guard_run before insert on claim_decisions
 for each row execute function guard_run();
 
-create trigger iso_run_incidents before insert on run_incidents
+create trigger iso before insert on run_incidents
 for each row execute function require_serializable();
 
-create trigger guard_run_run_incidents before insert on run_incidents
+create trigger guard_run before insert on run_incidents
 for each row execute function guard_run();
 
-create trigger iso_run_evidence before insert on run_evidence
+create trigger iso before insert on run_evidence
 for each row execute function require_serializable();
 
-create trigger guard_run_run_evidence before insert on run_evidence
+create trigger guard_run before insert on run_evidence
 for each row execute function guard_run();
 
-create trigger iso_run_group_basis before insert on run_group_basis
+create trigger iso before insert on run_group_basis
 for each row execute function require_serializable();
 
-create trigger guard_run_run_group_basis before insert on run_group_basis
+create trigger guard_run before insert on run_group_basis
 for each row execute function guard_run();
 
-create trigger iso_calculation_inputs before insert on calculation_inputs
+create trigger iso before insert on calculation_inputs
 for each row execute function require_serializable();
 
-create trigger guard_run_calculation_inputs before insert on calculation_inputs
+create trigger guard_run before insert on calculation_inputs
 for each row execute function guard_run();
 
-create trigger iso_calculation_items before insert on calculation_items
+create trigger iso before insert on calculation_items
 for each row execute function require_serializable();
 
-create trigger guard_run_calculation_items before insert on calculation_items
+create trigger guard_run before insert on calculation_items
 for each row execute function guard_run();
 
-create trigger iso_calculation_adjustments before insert on calculation_adjustments
+create trigger iso before insert on calculation_adjustments
 for each row execute function require_serializable();
 
-create trigger guard_run_calculation_adjustments before insert on calculation_adjustments
+create trigger guard_run before insert on calculation_adjustments
 for each row execute function guard_run();
 
-create trigger iso_benefit_eligibility_periods before insert on benefit_eligibility_periods
+create trigger iso before insert on benefit_eligibility_periods
 for each row execute function require_serializable();
 
-create trigger guard_run_benefit_eligibility_periods before insert on benefit_eligibility_periods
+create trigger guard_run before insert on benefit_eligibility_periods
 for each row execute function guard_run();
 
-create trigger iso_claim_review_units before insert or update on claim_review_units
+create trigger iso before insert or update on claim_review_units
 for each row execute function require_serializable();
 
-create trigger guard_run_claim_review_units before update on claim_review_units
+create trigger guard_run before update on claim_review_units
 for each row execute function guard_run();
 
-create trigger iso_review_unit_claimants before insert or delete on review_unit_claimants
+create trigger iso before insert or delete on review_unit_claimants
 for each row execute function require_serializable();
 
-create trigger guard_run_review_unit_claimants before insert or delete on review_unit_claimants
+create trigger guard_run before insert or delete on review_unit_claimants
 for each row execute function guard_run();
 
-create trigger iso_review_unit_incidents before insert or delete on review_unit_incidents
+create trigger iso before insert or delete on review_unit_incidents
 for each row execute function require_serializable();
 
-create trigger guard_run_review_unit_incidents before insert or delete on review_unit_incidents
+create trigger guard_run before insert or delete on review_unit_incidents
 for each row execute function guard_run();
 
-create constraint trigger check_limits_claim_decisions after insert on claim_decisions deferrable initially deferred
+create constraint trigger check_limits after insert on claim_decisions deferrable initially deferred
 for each row execute function check_limits();
 
-create trigger iso_limit_movements before insert on limit_movements
+create trigger iso before insert on limit_movements
 for each row execute function require_serializable();
 
-create constraint trigger check_limits_limit_movements after insert on limit_movements deferrable initially deferred
+create constraint trigger check_limits after insert on limit_movements deferrable initially deferred
 for each row execute function check_limits();
 
-create trigger iso_decision_recoveries before insert on decision_recoveries
+create trigger iso before insert on decision_recoveries
 for each row execute function require_serializable();
 
-create constraint trigger check_limits_decision_recoveries after insert on decision_recoveries deferrable initially deferred
+create constraint trigger check_limits after insert on decision_recoveries deferrable initially deferred
 for each row execute function check_limits();
 
-create constraint trigger reconcile_decision_claim_decisions after insert on claim_decisions deferrable initially deferred
+create constraint trigger reconcile_allocation after insert on allocation_decisions deferrable initially deferred
 for each row execute function reconcile_decision();
 
-create trigger iso_benefit_installments before insert on benefit_installments
+create trigger iso before insert on benefit_installments
 for each row execute function require_serializable();
 
-create constraint trigger reconcile_decision_benefit_installments after insert on benefit_installments deferrable initially deferred
+create constraint trigger reconcile_decision after insert on benefit_installments deferrable initially deferred
 for each row execute function reconcile_decision();
 
-create constraint trigger reconcile_decision_decision_recoveries after insert on decision_recoveries deferrable initially deferred
+create constraint trigger reconcile_decision after insert on decision_recoveries deferrable initially deferred
 for each row execute function reconcile_decision();
 
-create trigger iso_decision_offsets before insert on decision_offsets
+create trigger iso before insert on decision_offsets
 for each row execute function require_serializable();
 
-create constraint trigger reconcile_decision_decision_offsets after insert on decision_offsets deferrable initially deferred
+create constraint trigger reconcile_decision after insert on decision_offsets deferrable initially deferred
 for each row execute function reconcile_decision();
 
-create trigger iso_benefit_allocations before insert on benefit_allocations
+create trigger iso before insert on benefit_allocations
 for each row execute function require_serializable();
 
-create constraint trigger check_principal_benefit_allocations after insert on benefit_allocations deferrable initially deferred
+create constraint trigger check_principal after insert on benefit_allocations deferrable initially deferred
 for each row execute function check_principal();
 
-create constraint trigger check_principal_benefit_installments after insert on benefit_installments deferrable initially deferred
+create constraint trigger check_principal after insert on benefit_installments deferrable initially deferred
 for each row execute function check_principal();
 
-create trigger iso_payment_instructions before insert on payment_instructions
+create trigger iso before insert on payment_instructions
 for each row execute function require_serializable();
 
-create constraint trigger payment_guard_payment_instructions after insert on payment_instructions deferrable initially deferred
+create constraint trigger payment_guard after insert on payment_instructions deferrable initially deferred
 for each row execute function payment_guard();
 
-create trigger iso_instruction_lines before insert on instruction_lines
+create trigger iso before insert on instruction_lines
 for each row execute function require_serializable();
 
-create constraint trigger payment_guard_instruction_lines after insert on instruction_lines deferrable initially deferred
+create constraint trigger payment_guard after insert on instruction_lines deferrable initially deferred
 for each row execute function payment_guard();
 
-create trigger iso_payment_events before insert on payment_events
+create trigger iso before insert on payment_events
 for each row execute function require_serializable();
 
-create constraint trigger payment_guard_payment_events after insert on payment_events deferrable initially deferred
+create constraint trigger payment_guard after insert on payment_events deferrable initially deferred
 for each row execute function payment_guard();
 
-create trigger iso_payouts before insert on payouts
+create trigger iso before insert on payouts
 for each row execute function require_serializable();
 
-create constraint trigger payment_guard_payouts after insert on payouts deferrable initially deferred
+create constraint trigger payment_guard after insert on payouts deferrable initially deferred
 for each row execute function payment_guard();
 
-create trigger iso_payout_lines before insert on payout_lines
+create trigger iso before insert on payout_lines
 for each row execute function require_serializable();
 
-create constraint trigger payment_guard_payout_lines after insert on payout_lines deferrable initially deferred
+create constraint trigger payment_guard after insert on payout_lines deferrable initially deferred
 for each row execute function payment_guard();
 
-create trigger iso_payout_reversals before insert on payout_reversals
+create trigger iso before insert on payout_reversals
 for each row execute function require_serializable();
 
-create constraint trigger payment_guard_payout_reversals after insert on payout_reversals deferrable initially deferred
+create constraint trigger payment_guard after insert on payout_reversals deferrable initially deferred
 for each row execute function payment_guard();
 
-create trigger iso_settlement_adjustments before insert on settlement_adjustments
+create trigger iso before insert on settlement_adjustments
 for each row execute function require_serializable();
 
-create constraint trigger payment_guard_settlement_adjustments after insert on settlement_adjustments deferrable initially deferred
+create constraint trigger payment_guard after insert on settlement_adjustments deferrable initially deferred
 for each row execute function payment_guard();
 
-create trigger check_encounter_medical_receipts before update on medical_receipts
+create trigger check_encounter before update on medical_receipts
 for each row execute function check_encounter();
 
-create trigger check_encounter_medical_encounters before update on medical_encounters
+create trigger check_encounter before update on medical_encounters
 for each row execute function check_encounter();
 
-create trigger check_encounter_receipt_line_encounters before insert on receipt_line_encounters
+create trigger check_encounter before insert on receipt_line_encounters
 for each row execute function check_encounter();
 
-create trigger check_encounter_item_stays before insert on item_stays
+create trigger check_encounter before insert on item_stays
 for each row execute function check_encounter();
 
-create trigger check_encounter_ward_segments before insert or update on ward_segments
+create trigger check_encounter before insert or update on ward_segments
 for each row execute function check_encounter();
 
-create trigger iso_claim_calculations before insert on claim_calculations
+create trigger iso before insert on claim_calculations
 for each row execute function require_serializable();
 
-create trigger iso_coverage_limits before insert on coverage_limits
+create trigger iso before insert on coverage_limits
 for each row execute function require_serializable();
 
-create trigger iso_group_enrollments before insert on group_enrollments
+create trigger iso before insert on group_enrollments
 for each row execute function require_serializable();
 
-create trigger iso_party_assignments before insert on party_assignments
+create trigger iso before insert on party_assignments
 for each row execute function require_serializable();
 
 create function verify_contract_link() returns trigger language plpgsql as $$
 declare
-    other_id uuid;
+  other_id uuid;
 begin
-    if tg_table_name='coverage_relations' then
-        other_id := new.related_coverage_id;
-        if exists (with recursive path(id) as (
-            select other_id union
-            select r.related_coverage_id from coverage_relations r join path p on p.id=r.coverage_id
-        ) select 1 from path where id=new.coverage_id) then
-            raise exception 'Cyclic coverage dependency';
-        end if;
-    else
-        other_id := new.modifier_id;
-        if not exists (select 1 from coverage_relations where coverage_id=other_id
-            and related_coverage_id=new.coverage_id and relation_code='MODIFIES') then
-            raise exception 'Missing modifier relationship';
-        end if;
+  if tg_table_name='coverage_relations' then
+    other_id := new.related_coverage_id;
+    if exists (with recursive path(id) as (
+      select other_id union
+      select r.related_coverage_id from coverage_relations r join path p on p.id=r.coverage_id
+    ) select 1 from path where id=new.coverage_id) then
+      raise exception 'Cyclic coverage dependency';
     end if;
-    if not exists (select 1 from policy_coverages a join policy_coverages b using(policy_id)
-                   where a.coverage_id=new.coverage_id and b.coverage_id=other_id) then
-        raise exception 'Different policies';
+  else
+    other_id := new.modifier_id;
+    if not exists (select 1 from coverage_relations where coverage_id=other_id
+      and related_coverage_id=new.coverage_id and relation_code='MODIFIES') then
+      raise exception 'Missing modifier relationship';
     end if;
-    return new;
+  end if;
+  if not exists (select 1 from policy_coverages a join policy_coverages b using(policy_id)
+          where a.coverage_id=new.coverage_id and b.coverage_id=other_id) then
+    raise exception 'Different policies';
+  end if;
+  return new;
 end;
 $$;
 
 create function coverage_status(cid uuid, day_on date, cutoff timestamptz, rid uuid)
 returns text language sql stable as $$
  with ctx as (
-   select u.subject_id as target,(c.basis_at at time zone c.zone_name)::time as at_time
-   from claim_calculations r join claim_review_units u using(review_unit_id)
-   left join run_coverage_clocks c using(run_id) where r.run_id=rid
+  select u.subject_id as target,(c.basis_at at time zone c.zone_name)::time as at_time
+  from claim_calculations r join claim_review_units u using(review_unit_id)
+  left join run_coverage_clocks c using(run_id) where r.run_id=rid
  ), states as (
-   select 0 as level_no,effective_on,effective_time,recorded_at,status_code
-   from coverage_effectivity where coverage_id=cid
-   union all
-   select 1,effective_on,effective_time,recorded_at,status_code
-   from coverage_subject_effectivity join ctx on subject_id=ctx.target where coverage_id=cid
+  select 0 as level_no,effective_on,effective_time,recorded_at,status_code
+  from coverage_effectivity where coverage_id=cid
+  union all
+  select 1,effective_on,effective_time,recorded_at,status_code
+  from coverage_subject_effectivity join ctx on subject_id=ctx.target where coverage_id=cid
  ), known as (
-   select * from states cross join ctx where effective_on<=day_on and recorded_at<=cutoff
+  select * from states cross join ctx where effective_on<=day_on and recorded_at<=cutoff
  ), applicable as (
-   select distinct on (level_no) level_no,status_code from known
-   where effective_on<day_on or effective_time is null or effective_time<=at_time
-   order by level_no,effective_on desc,effective_time desc nulls last,recorded_at desc
+  select distinct on (level_no) level_no,status_code from known
+  where effective_on<day_on or effective_time is null or effective_time<=at_time
+  order by level_no,effective_on desc,effective_time desc nulls last,recorded_at desc
  )
  select case
  when exists(select 1 from known where effective_on=day_on and effective_time is not null and at_time is null) then null
@@ -14015,103 +14261,103 @@ join benefit_subjects b on b.coverage_id=g.coverage_id and b.subject_id=t.subjec
 left join benefit_occurrences o on o.claim_id=t.claim_id and o.subject_id=t.subject_id
  and o.coverage_id=b.coverage_id and o.benefit_ref=b.benefit_ref
 where not exists (select 1 from claim_review_units e where e.claim_id=t.claim_id
-    and e.subject_id=t.subject_id and e.coverage_id=b.coverage_id and e.benefit_ref=b.benefit_ref
-    and e.occurrence_ref=o.occurrence_ref);
+  and e.subject_id=t.subject_id and e.coverage_id=b.coverage_id and e.benefit_ref=b.benefit_ref
+  and e.occurrence_ref=o.occurrence_ref);
 
 create view v_item_decisions as
 select e.claim_id,e.review_unit_id,e.subject_id,g.coverage_no,e.benefit_ref,e.occurrence_ref,b.benefit_code,
-       ev.state_code,d.decision_id,d.decision_code,d.cash_entitlement,d.reviewer_ref,d.decided_at
+    ev.state_code,d.decision_id,d.decision_code,d.cash_entitlement,d.reviewer_ref,d.decided_at
 from claim_review_units e join policy_coverages g using(coverage_id)
 join coverage_benefits b using(coverage_id,benefit_ref)
 left join lateral (select state_code from review_unit_events x where x.review_unit_id=e.review_unit_id
-                   order by event_no desc limit 1) ev on true
+          order by event_no desc limit 1) ev on true
 left join lateral (select a.* from claim_calculations r join claim_decisions a using(run_id)
-                   where r.review_unit_id=e.review_unit_id order by a.decided_at desc limit 1) d on true;
+          where r.review_unit_id=e.review_unit_id order by a.decided_at desc limit 1) d on true;
 
 create function verify_run_basis() returns trigger language plpgsql as $$
 declare
-    r claim_calculations%rowtype;
-    e claim_review_units%rowtype;
-    last_step run_reviews%rowtype;
-    code text;
-    calculated numeric;
+  r claim_calculations%rowtype;
+  e claim_review_units%rowtype;
+  last_step run_reviews%rowtype;
+  code text;
+  calculated numeric;
 begin
-    select * into strict r from claim_calculations where run_id=new.run_id;
-    select * into strict e from claim_review_units where review_unit_id=r.review_unit_id;
-    if not exists (select 1 from benefit_rules b where b.coverage_id=e.coverage_id
-       and b.benefit_ref=e.benefit_ref and b.rule_version_id=r.rule_version_id) then
-        raise exception 'Rule unavailable for this benefit';
-    end if;
-    code := coverage_status(e.coverage_id,run_day(r.run_id,'COVERAGE'),r.knowledge_at,r.run_id);
-    if code is null or (code<>'ACTIVE' and new.decision_code<>'DENIED') then
-        raise exception 'Missing or inactive coverage';
-    end if;
-    if exists(select 1 from benefit_term_applications t where t.coverage_id=e.coverage_id
-      and t.benefit_ref=e.benefit_ref and coverage_status(t.modifier_id,run_day(r.run_id,'COVERAGE'),r.knowledge_at,r.run_id) is null) then
-        raise exception 'Unknown modifier status';
-    end if;
-    if exists(select 1 from group_exclusions z where z.run_id=r.run_id) and
-        (new.decision_code<>'DENIED' or not exists(select 1 from run_evidence x where x.run_id=r.run_id)) then
-        raise exception 'Negative eligibility requires denial and evidence';
-    end if;
-    select * into last_step from run_reviews x where x.run_id=r.run_id order by step_no desc limit 1;
-    if not found or last_step.result_code<>'AUTHORIZED' or last_step.actor_ref<>new.reviewer_ref
-        or exists(select 1 from run_reviews x where x.run_id=r.run_id
-                  and (x.reviewed_at>new.decided_at or x.reviewed_at<r.calculated_at)) then
-        raise exception 'Invalid final authority';
-    end if;
-    select suggested_amount into calculated from v_calculation_totals v where v.run_id=r.run_id;
-    if new.cash_entitlement is not null and (calculated is null or calculated<>new.cash_entitlement)
-       or new.cash_entitlement is null and coalesce(calculated,0)<>0 then
-        raise exception 'Reconcile full award with calculated total and documented calculation changes';
-    end if;
+  select * into strict r from claim_calculations where run_id=new.run_id;
+  select * into strict e from claim_review_units where review_unit_id=r.review_unit_id;
+  if not exists (select 1 from benefit_rules b where b.coverage_id=e.coverage_id
+    and b.benefit_ref=e.benefit_ref and b.rule_version_id=r.rule_version_id) then
+    raise exception 'Rule unavailable for this benefit';
+  end if;
+  code := coverage_status(e.coverage_id,run_day(r.run_id,'COVERAGE'),r.knowledge_at,r.run_id);
+  if code is null or (code<>'ACTIVE' and new.decision_code<>'DENIED') then
+    raise exception 'Missing or inactive coverage';
+  end if;
+  if exists(select 1 from benefit_term_applications t where t.coverage_id=e.coverage_id
+   and t.benefit_ref=e.benefit_ref and coverage_status(t.modifier_id,run_day(r.run_id,'COVERAGE'),r.knowledge_at,r.run_id) is null) then
+    raise exception 'Unknown modifier status';
+  end if;
+  if exists(select 1 from group_exclusions z where z.run_id=r.run_id) and
+    (new.decision_code<>'DENIED' or not exists(select 1 from run_evidence x where x.run_id=r.run_id)) then
+    raise exception 'Negative eligibility requires denial and evidence';
+  end if;
+  select * into last_step from run_reviews x where x.run_id=r.run_id order by step_no desc limit 1;
+  if not found or last_step.result_code<>'AUTHORIZED' or last_step.actor_ref<>new.reviewer_ref
+    or exists(select 1 from run_reviews x where x.run_id=r.run_id
+         and (x.reviewed_at>new.decided_at or x.reviewed_at<r.calculated_at)) then
+    raise exception 'Invalid final authority';
+  end if;
+  select suggested_amount into calculated from v_calculation_totals v where v.run_id=r.run_id;
+  if new.cash_entitlement is not null and (calculated is null or calculated<>new.cash_entitlement)
+    or new.cash_entitlement is null and coalesce(calculated,0)<>0 then
+    raise exception 'Reconcile full award with calculated total and documented calculation changes';
+  end if;
 
-    if exists(select 1 from review_unit_incidents x where x.review_unit_id=e.review_unit_id and not exists
-         (select 1 from run_incidents ri join incident_revisions v using(revision_id)
-          where ri.run_id=r.run_id and v.incident_id=x.incident_id)) then
-        raise exception 'Missing incident version';
-    end if;
-    return new;
+  if exists(select 1 from review_unit_incidents x where x.review_unit_id=e.review_unit_id and not exists
+     (select 1 from run_incidents ri join incident_revisions v using(revision_id)
+     where ri.run_id=r.run_id and v.incident_id=x.incident_id)) then
+    raise exception 'Missing incident version';
+  end if;
+  return new;
 end;
 $$;
 
 create function check_revision_source() returns trigger language plpgsql as $$
 begin
-    if tg_table_name='incident_revisions' then
-        if not exists(select 1 from revision_evidence where revision_id=new.revision_id) then
-            raise exception 'Missing incident evidence';
-        end if;
-        return null;
+  if tg_table_name='incident_revisions' then
+    if not exists(select 1 from revision_evidence where revision_id=new.revision_id) then
+      raise exception 'Missing incident evidence';
     end if;
-    if exists(select 1 from run_incidents where revision_id=new.revision_id) then
-        raise exception 'Incident basis already used';
+    return null;
+  end if;
+  if exists(select 1 from run_incidents where revision_id=new.revision_id) then
+    raise exception 'Incident basis already used';
+  end if;
+  if tg_table_name='revision_evidence' then
+    if not exists(select 1 from incident_revisions v join evidence_records s
+     on s.received_at<=v.recorded_at where v.revision_id=new.revision_id and s.evidence_id=new.evidence_id) then
+      raise exception 'Future evidence';
     end if;
-    if tg_table_name='revision_evidence' then
-        if not exists(select 1 from incident_revisions v join evidence_records s
-          on s.received_at<=v.recorded_at where v.revision_id=new.revision_id and s.evidence_id=new.evidence_id) then
-            raise exception 'Future evidence';
-        end if;
-    end if;
-    return new;
+  end if;
+  return new;
 end;
 $$;
 
 create function verify_review() returns trigger language plpgsql as $$
 begin
-    if tg_table_name='review_cases' then
-        if new.review_kind='APPEAL' and not exists(select 1 from review_decisions where review_id=new.review_id) then
-            raise exception 'Appeal needs a prior decision';
-        end if;
-    elsif tg_table_name='review_decisions' then
-        if not exists(select 1 from claim_decisions d join claim_calculations r using(run_id)
-           join review_cases x using(review_unit_id) where d.decision_id=new.decision_id
-           and x.review_id=new.review_id and d.decided_at<=x.opened_at) then
-            raise exception 'Wrong decision for review';
-        end if;
-    elsif not exists(select 1 from review_cases where review_id=new.review_id and opened_at<=new.closed_at) then
-        raise exception 'Invalid review end';
+  if tg_table_name='review_cases' then
+    if new.review_kind='APPEAL' and not exists(select 1 from review_decisions where review_id=new.review_id) then
+      raise exception 'Appeal needs a prior decision';
     end if;
-    return null;
+  elsif tg_table_name='review_decisions' then
+    if not exists(select 1 from claim_decisions d join claim_calculations r using(run_id)
+      join review_cases x using(review_unit_id) where d.decision_id=new.decision_id
+      and x.review_id=new.review_id and d.decided_at<=x.opened_at) then
+      raise exception 'Wrong decision for review';
+    end if;
+  elsif not exists(select 1 from review_cases where review_id=new.review_id and opened_at<=new.closed_at) then
+    raise exception 'Invalid review end';
+  end if;
+  return null;
 end;
 $$;
 
@@ -14129,7 +14375,7 @@ create trigger sealed_test before update or delete on assessments for each row e
 create function protect_procedure7() returns trigger language plpgsql as $$
 begin
  if exists(select 1 from assessment_procedures where procedure_id=old.procedure_id) or
-    exists(select 1 from review_candidates where procedure_id=old.procedure_id) then raise exception 'Procedure in use'; end if;
+  exists(select 1 from review_candidates where procedure_id=old.procedure_id) then raise exception 'Procedure in use'; end if;
  if tg_op='DELETE' then return old; end if;
  return new;
 end;
@@ -14137,7 +14383,7 @@ $$;
 create trigger sealed_procedure before update or delete on procedures for each row execute function protect_procedure7();
 create view v_period_postings as
 select x.decision_id,a.beneficiary_id,i.obligation_id,sum(x.qty) as booked,
-       sum(greatest(x.qty,0)) as increases
+    sum(greatest(x.qty,0)) as increases
 from (
  select b.decision_id,a.allocation_id,a.principal as qty
  from awarded_benefits b join benefit_installments i using(benefit_id) join benefit_allocations a using(installment_id)
@@ -14149,12 +14395,12 @@ from (
 group by x.decision_id,a.beneficiary_id,i.obligation_id;
 
 create view v_current_deadlines as
-select distinct on(c.review_unit_id,p.purpose) c.review_unit_id,c.complete_on,p.*
+select distinct on(c.review_unit_id,c.beneficiary_id,p.purpose) c.review_unit_id,c.beneficiary_id,c.complete_on,p.*
 from claim_deadlines p join completeness_assessments c using(completeness_id)
-where not exists(select 1 from completeness_assessments x where x.review_unit_id=c.review_unit_id and x.assessed_at>c.assessed_at)
+where not exists(select 1 from completeness_assessments x where x.review_unit_id=c.review_unit_id and x.beneficiary_id is not distinct from c.beneficiary_id and x.assessed_at>c.assessed_at)
  and (p.purpose='REVIEW' or not exists(select 1 from document_requirements d left join requirement_assessments z using(requirement_id)
-   where d.review_unit_id=c.review_unit_id and (d.requested_at>c.assessed_at or z.assessed_at>c.assessed_at)))
-order by c.review_unit_id,p.purpose,p.assessed_at desc;
+  where d.review_unit_id=c.review_unit_id and (d.beneficiary_id is null or d.beneficiary_id=c.beneficiary_id) and (d.requested_at>c.assessed_at or z.assessed_at>c.assessed_at)))
+order by c.review_unit_id,c.beneficiary_id,p.purpose,p.assessed_at desc;
 create view v_interest_history as
 select d.*,c.allocation_id,p.starts_on,c.until_on,
  d.amount-lag(d.amount,1,0::numeric) over(partition by c.allocation_id order by d.decided_at) as delta
@@ -14167,9 +14413,9 @@ declare
  k uuid;
 begin
  if tg_table_name='settlement_authorizations' then
-    if new.adjustment_code='INTEREST' and not exists(select 1 from late_interest_decisions where authorization_ref=new.authorization_ref)
-    then raise exception 'Unlinked interest authorization'; end if;
-    return null;
+  if new.adjustment_code='INTEREST' and not exists(select 1 from late_interest_decisions where authorization_ref=new.authorization_ref)
+  then raise exception 'Unlinked interest authorization'; end if;
+  return null;
  end if;
  k:=new.calculation_id;
  select * into strict v from v_interest_history where calculation_id=k;
@@ -14177,33 +14423,38 @@ begin
  or not exists(
  select 1 from late_interest_calculations c join claim_deadlines p using(deadline_id)
  join benefit_allocations a using(allocation_id) join benefit_installments i using(installment_id)
- join awarded_benefits b using(benefit_id) join claim_decisions d using(decision_id) join decision_seals s using(decision_id)
+ join awarded_benefits b using(benefit_id) join v_allocation_versions d using(decision_id) join allocation_seals s using(decision_id)
  join claim_calculations r using(run_id) join claim_review_units e using(review_unit_id)
  join benefit_deadline_rules z on z.coverage_id=e.coverage_id and z.benefit_ref=e.benefit_ref and z.rule_ref=p.rule_ref
  join evidence_records f on f.evidence_id=c.evidence_id
  join completeness_assessments ca on ca.completeness_id=p.completeness_id and ca.review_unit_id=e.review_unit_id
+ and (ca.beneficiary_id=a.beneficiary_id or (ca.beneficiary_id is null and not exists(
+ select 1 from completeness_assessments h where h.review_unit_id=e.review_unit_id and h.beneficiary_id=a.beneficiary_id)
+ and not exists(select 1 from document_requirements h where h.review_unit_id=e.review_unit_id and h.beneficiary_id=a.beneficiary_id)))
  where c.calculation_id=k and p.purpose='PAYMENT' and p.assessed_at<=c.calculated_at and c.calculated_at<=v.decided_at
  and f.received_at<=c.calculated_at and s.sealed_at<=v.decided_at
  and exists(select 1 from deadline_evidence where deadline_id=p.deadline_id)
  and not exists(select 1 from deadline_evidence j join evidence_records y using(evidence_id)
-     where j.deadline_id=p.deadline_id and y.received_at>p.assessed_at))
+   where j.deadline_id=p.deadline_id and y.received_at>p.assessed_at))
  then raise exception 'Interest version, evidence or applicable rule invalid'; end if;
  if exists(select 1 from late_interest_calculations newer join late_interest_calculations prior_c on prior_c.allocation_id=newer.allocation_id
-    join late_interest_decisions prior_d on prior_d.calculation_id=prior_c.calculation_id
-    where newer.calculation_id=k and prior_d.decided_at<v.decided_at and newer.calculated_at<prior_d.decided_at)
+  join late_interest_decisions prior_d on prior_d.calculation_id=prior_c.calculation_id
+  where newer.calculation_id=k and prior_d.decided_at<v.decided_at and newer.calculated_at<prior_d.decided_at)
  or not exists(select 1 from late_interest_calculations c join v_current_deadlines t using(deadline_id) where c.calculation_id=k)
  or exists(select 1 from interest_suspensions h join evidence_records f using(evidence_id)
-    join late_interest_calculations c on c.calculation_id=h.calculation_id
-    where h.calculation_id=k and f.received_at>c.calculated_at)
+  join late_interest_calculations c on c.calculation_id=h.calculation_id
+  where h.calculation_id=k and f.received_at>c.calculated_at)
  or exists(select 1 from interest_segments g join benefit_allocations a on a.allocation_id=v.allocation_id
-    where g.calculation_id=k and (g.principal>a.principal-coalesce((select sum(y.principal_paid) from v_payment_parts y
-    where y.allocation_id=a.allocation_id and y.paid_on<=g.from_on and (y.reversed_on is null or y.reversed_on>g.from_on)),0)
-    or exists(select 1 from v_payment_parts y where y.allocation_id=a.allocation_id and y.principal_paid>0 and
-      ((y.paid_on>g.from_on and y.paid_on<g.until_on) or (y.reversed_on>g.from_on and y.reversed_on<g.until_on)))))
+  where g.calculation_id=k and (exists(select 1 from offset_applications w where w.allocation_id=a.allocation_id and w.effective_on>g.from_on and w.effective_on<g.until_on)
+  or g.principal>a.principal+coalesce((select sum(j.amount) from offset_applications w join settlement_adjustments j using(allocation_id,adjustment_ref)
+    where w.allocation_id=a.allocation_id and w.effective_on<=g.from_on),0)-coalesce((select sum(y.principal_paid) from v_payment_parts y
+  where y.allocation_id=a.allocation_id and y.paid_on<=g.from_on and (y.reversed_on is null or y.reversed_on>g.from_on)),0)
+  or exists(select 1 from v_payment_parts y where y.allocation_id=a.allocation_id and y.principal_paid>0 and
+   ((y.paid_on>g.from_on and y.paid_on<g.until_on) or (y.reversed_on>g.from_on and y.reversed_on<g.until_on)))))
  then raise exception 'Incorrect payment boundary, evidence or deadline'; end if;
  if exists(with spans as (
-    select from_on,until_on from interest_segments where calculation_id=k
-    union all select from_on,until_on from interest_suspensions where calculation_id=k
+  select from_on,until_on from interest_segments where calculation_id=k
+  union all select from_on,until_on from interest_suspensions where calculation_id=k
  ), ordered as (select *,lag(until_on,1,v.starts_on) over(order by from_on,until_on) as expected from spans)
  select 1 from ordered where expected<>from_on or until_on>v.until_on)
  or greatest(v.starts_on,v.until_on)<>coalesce((select max(t) from (
@@ -14229,17 +14480,17 @@ create constraint trigger link_interest after insert on settlement_authorization
 create function freeze7() returns trigger language plpgsql as $$
 begin
  if tg_table_name in ('interest_segments','interest_suspensions') then
-   if exists(select 1 from late_interest_decisions where calculation_id=new.calculation_id) then raise exception 'Interest sealed'; end if;
+  if exists(select 1 from late_interest_decisions where calculation_id=new.calculation_id) then raise exception 'Interest sealed'; end if;
  elsif tg_table_name='deadline_evidence' then
-   if exists(select 1 from late_interest_calculations where deadline_id=new.deadline_id) then raise exception 'Deadline used'; end if;
+  if exists(select 1 from late_interest_calculations where deadline_id=new.deadline_id) then raise exception 'Deadline used'; end if;
  elsif tg_table_name in ('run_assessments','limit_bases') then
-   if exists(select 1 from claim_decisions where run_id=new.run_id) then raise exception 'Run used'; end if;
+  if exists(select 1 from claim_decisions where run_id=new.run_id) then raise exception 'Run used'; end if;
  elsif tg_table_name in ('period_rights','recovery_releases') then
-   if exists(select 1 from decision_seals where decision_id=new.decision_id) then raise exception 'Decision sealed'; end if;
+  if exists(select 1 from allocation_seals where decision_id=new.decision_id) then raise exception 'Decision sealed'; end if;
  elsif tg_table_name in ('review_candidates','candidate_results') then
-   if (select state_code from claim_events where claim_id=new.claim_id order by event_no desc limit 1)='CLOSED' then raise exception 'Reopen claim'; end if;
+  if (select state_code from claim_events where claim_id=new.claim_id order by event_no desc limit 1)='CLOSED' then raise exception 'Reopen claim'; end if;
  else
-   if exists(select 1 from run_assessments where determination_id=new.determination_id) then raise exception 'Assessment used'; end if;
+  if exists(select 1 from run_assessments where determination_id=new.determination_id) then raise exception 'Assessment used'; end if;
  end if;
  return new;
 end;
@@ -14271,19 +14522,19 @@ begin
  select * into strict r from claim_calculations where run_id=new.run_id;
  select * into strict e from claim_review_units where review_unit_id=r.review_unit_id;
  if not exists(select 1 from rule_conclusions q join evidence_records f on q.evidence_id=f.evidence_id
-    left join decision_exceptions m on m.run_id=q.run_id left join evidence_records y on y.evidence_id=m.evidence_id
-    where q.run_id=r.run_id and f.received_at<=r.calculated_at and coalesce(m.approved_code,q.outcome)=new.decision_code
-    and (m.run_id is null or (y.received_at<=new.decided_at and m.approved_code<>q.outcome)))
+  left join decision_exceptions m on m.run_id=q.run_id left join evidence_records y on y.evidence_id=m.evidence_id
+  where q.run_id=r.run_id and f.received_at<=r.calculated_at and coalesce(m.approved_code,q.outcome)=new.decision_code
+  and (m.run_id is null or (y.received_at<=new.decided_at and m.approved_code<>q.outcome)))
  or exists(select 1 from run_assessments x join assessment_relations t on t.previous_id=x.determination_id
-    join v_assessments c on c.determination_id=t.replacement_id
-    where x.run_id=r.run_id and x.basis_role='CURRENT' and c.assessed_at<=r.knowledge_at
-    and (t.relation_type in ('CORRECTION','REVOCATION') or
-      (t.relation_type in ('PROGRESSION','REASSESSMENT') and c.effective_on<=run_day(r.run_id,'ASSESSMENT'))))
+  join v_assessments c on c.determination_id=t.replacement_id
+  where x.run_id=r.run_id and x.basis_role='CURRENT' and c.assessed_at<=r.knowledge_at
+  and (t.relation_type in ('CORRECTION','REVOCATION') or
+   (t.relation_type in ('PROGRESSION','REASSESSMENT') and c.effective_on<=run_day(r.run_id,'ASSESSMENT'))))
  or exists(select 1 from run_assessments x join assessment_diagnoses j using(determination_id)
-    join benefit_eligibility_assessments c using(determination_id) join diagnosis_versions v using(fact_version_id)
-    where x.run_id=r.run_id and x.basis_role='CURRENT' and (v.state_code='WITHDRAWN' or v.recorded_at>least(c.assessed_at,r.knowledge_at)
-      or not exists(select 1 from diagnosis_sources h where h.fact_version_id=v.fact_version_id)
-      or exists(select 1 from diagnosis_versions n where n.fact_ref=v.fact_ref and n.recorded_at>v.recorded_at and n.recorded_at<=r.knowledge_at)))
+  join benefit_eligibility_assessments c using(determination_id) join diagnosis_versions v using(fact_version_id)
+  where x.run_id=r.run_id and x.basis_role='CURRENT' and (v.state_code='WITHDRAWN' or v.recorded_at>least(c.assessed_at,r.knowledge_at)
+   or not exists(select 1 from diagnosis_sources h where h.fact_version_id=v.fact_version_id)
+   or exists(select 1 from diagnosis_versions n where n.fact_ref=v.fact_ref and n.recorded_at>v.recorded_at and n.recorded_at<=r.knowledge_at)))
  then raise exception 'Rule exception or superseded basis'; end if;
  if not exists(select 1 from run_assessments where run_id=r.run_id)
  or exists(select 1 from benefit_criteria b where b.rule_version_id=r.rule_version_id and b.coverage_id=e.coverage_id and b.benefit_ref=e.benefit_ref
@@ -14291,7 +14542,7 @@ begin
  where j.run_id=r.run_id and a.criterion_ref=b.criterion_ref and j.basis_role='CURRENT'))
  or exists(select 1 from v_assessments a where a.review_unit_id=e.review_unit_id
  and exists(select 1 from benefit_criteria bc where bc.rule_version_id=r.rule_version_id and bc.coverage_id=e.coverage_id
-     and bc.benefit_ref=e.benefit_ref and bc.criterion_ref=a.criterion_ref)
+   and bc.benefit_ref=e.benefit_ref and bc.criterion_ref=a.criterion_ref)
  and a.assessed_at<=r.knowledge_at and a.effective_on<=run_day(r.run_id,'ASSESSMENT')
  and (select count(*) from run_assessments j join v_assessments m using(determination_id)
  where j.run_id=r.run_id and m.assessment_case_id=a.assessment_case_id and j.basis_role='CURRENT')<>1)
@@ -14342,9 +14593,9 @@ from recovery_sources s;
 create function check_release7() returns trigger language plpgsql as $$
 begin
  if exists(select 1 from v_recovery_open where recovery_id=new.recovery_id and uncollected<0)
- or not exists(select 1 from decision_recoveries x join v_decision_delta a using(decision_id)
- join v_decision_delta b on b.decision_id=new.decision_id join claim_decisions p on p.decision_id=x.decision_id
- join claim_decisions q on q.decision_id=new.decision_id
+ or not exists(select 1 from decision_recoveries x join v_allocation_delta a using(decision_id)
+ join v_allocation_delta b on b.decision_id=new.decision_id join v_allocation_versions p on p.decision_id=x.decision_id
+ join v_allocation_versions q on q.decision_id=new.decision_id
  where x.recovery_id=new.recovery_id and a.review_unit_id=b.review_unit_id and p.decided_at<q.decided_at)
  or (select sum(amount) from recovery_releases where recovery_id=new.recovery_id and payment_ref=new.payment_ref
  and allocation_id=new.allocation_id)>(select amount from recovery_sources where recovery_id=new.recovery_id
@@ -14417,92 +14668,92 @@ create trigger freeze7 before insert on candidate_results for each row execute f
 
 create view v_right_changes as
 with rights as (
-    select d.decision_id,f.beneficiary_id,coalesce(f.right_amount,0) as delta
-    from claim_decisions d join beneficiary_findings f using(decision_id)
-    union all
-    select d.decision_id,f.beneficiary_id,-coalesce(f.right_amount,0)
-    from claim_decisions d join beneficiary_findings f on f.decision_id=d.prior_decision_id
+  select d.decision_id,f.beneficiary_id,coalesce(f.right_amount,0) as delta
+  from v_allocation_versions d join beneficiary_findings f using(decision_id)
+  union all
+  select d.decision_id,f.beneficiary_id,-coalesce(f.right_amount,0)
+  from v_allocation_versions d join beneficiary_findings f on f.decision_id=d.prior_decision_id
 ), moved as (
-    select x.decision_id,a.beneficiary_id,x.amount as amount from recovery_releases x join benefit_allocations a using(allocation_id)
-    union all
-    select b.decision_id,a.beneficiary_id,a.principal as amount
-    from benefit_allocations a join benefit_installments i using(installment_id) join awarded_benefits b using(benefit_id)
-    union all
-    select x.decision_id,a.beneficiary_id,j.amount
-    from decision_offsets x join settlement_adjustments j using(allocation_id,adjustment_ref) join benefit_allocations a using(allocation_id)
-    union all
-    select x.decision_id,a.beneficiary_id,-s.amount
-    from decision_recoveries x join recovery_sources s using(recovery_id) join benefit_allocations a using(allocation_id)
+  select x.decision_id,a.beneficiary_id,x.amount as amount from recovery_releases x join benefit_allocations a using(allocation_id)
+  union all
+  select b.decision_id,a.beneficiary_id,a.principal as amount
+  from benefit_allocations a join benefit_installments i using(installment_id) join awarded_benefits b using(benefit_id)
+  union all
+  select x.decision_id,a.beneficiary_id,j.amount
+  from decision_offsets x join settlement_adjustments j using(allocation_id,adjustment_ref) join benefit_allocations a using(allocation_id)
+  union all
+  select x.decision_id,a.beneficiary_id,-s.amount
+  from decision_recoveries x join recovery_sources s using(recovery_id) join benefit_allocations a using(allocation_id)
 )
 select decision_id,beneficiary_id,sum(delta) as right_delta,sum(amount) as booked_delta
 from (select decision_id,beneficiary_id,delta,0::numeric as amount from rights
-      union all select decision_id,beneficiary_id,0::numeric,amount from moved) u
+   union all select decision_id,beneficiary_id,0::numeric,amount from moved) u
 group by decision_id,beneficiary_id;
 
 create function check_money_source() returns trigger language plpgsql as $$
 declare
-    rid uuid;
+  rid uuid;
 begin
-    if tg_table_name='payout_reversals' then
-        if exists(select 1 from recovery_sources where payment_ref=new.payment_ref) then
-            raise exception 'Payment already assigned to recovery';
-        end if;
-    elsif tg_table_name='reserve_reversals' then
-        if exists(select 1 from reserve_reversals where original_ref=new.reversing_ref
-                      or reversing_ref=new.original_ref) then
-            raise exception 'Reused reversal';
-        end if;
-    elsif tg_table_name='recovery_receipts' then
-        if (select sum(amount) from recovery_receipts where recovery_id=new.recovery_id)+coalesce((select sum(amount) from recovery_releases where recovery_id=new.recovery_id),0)>
-           (select expected_amount from claim_recoveries where recovery_id=new.recovery_id) then
-            raise exception 'Excess collections';
-        end if;
-    else
-        rid := new.recovery_id;
-        if exists(select 1 from claim_recoveries where recovery_id=rid and recovery_kind='OVERPAYMENT') then
-            if not exists(select 1 from decision_recoveries where recovery_id=rid)
-               or (select sum(amount) from recovery_sources where recovery_id=rid)
-                  is distinct from (select expected_amount from claim_recoveries where recovery_id=rid) then
-                raise exception 'Unsubstantiated debt';
-            end if;
-        end if;
-        if exists(select 1 from recovery_sources s
-            join decision_recoveries x using(recovery_id) join claim_decisions d on d.decision_id=x.decision_id
-            join claim_calculations r on r.run_id=d.run_id
-            join benefit_allocations a on a.allocation_id=s.allocation_id
-            join benefit_installments i using(installment_id) join awarded_benefits b using(benefit_id)
-            join claim_decisions original on original.decision_id=b.decision_id
-            join claim_calculations old_run on old_run.run_id=original.run_id
-            join v_payment_parts p on p.allocation_id=s.allocation_id and p.payment_ref=s.payment_ref
-            where s.recovery_id=rid and (old_run.review_unit_id<>r.review_unit_id or original.decided_at>=d.decided_at
-             or exists(select 1 from payout_reversals z where z.payment_ref=s.payment_ref)
-             or (select sum(y.amount) from recovery_sources y where y.payment_ref=s.payment_ref
-                 and y.allocation_id=s.allocation_id)-coalesce((select sum(z.amount) from recovery_releases z where z.payment_ref=s.payment_ref and z.allocation_id=s.allocation_id),0)>p.principal_paid)) then
-            raise exception 'Invalid recovered payment';
-        end if;
-        if exists(select 1 from recovery_sources s where s.recovery_id=rid)
-            and not exists(select 1 from decision_recoveries where recovery_id=rid) then
-            raise exception 'No revision for payment recovery';
-        end if;
+  if tg_table_name='payout_reversals' then
+    if exists(select 1 from recovery_sources where payment_ref=new.payment_ref) then
+      raise exception 'Payment already assigned to recovery';
     end if;
-    return null;
+  elsif tg_table_name='reserve_reversals' then
+    if exists(select 1 from reserve_reversals where original_ref=new.reversing_ref
+           or reversing_ref=new.original_ref) then
+      raise exception 'Reused reversal';
+    end if;
+  elsif tg_table_name='recovery_receipts' then
+    if (select sum(amount) from recovery_receipts where recovery_id=new.recovery_id)+coalesce((select sum(amount) from recovery_releases where recovery_id=new.recovery_id),0)>
+      (select expected_amount from claim_recoveries where recovery_id=new.recovery_id) then
+      raise exception 'Excess collections';
+    end if;
+  else
+    rid := new.recovery_id;
+    if exists(select 1 from claim_recoveries where recovery_id=rid and recovery_kind='OVERPAYMENT') then
+      if not exists(select 1 from decision_recoveries where recovery_id=rid)
+        or (select sum(amount) from recovery_sources where recovery_id=rid)
+         is distinct from (select expected_amount from claim_recoveries where recovery_id=rid) then
+        raise exception 'Unsubstantiated debt';
+      end if;
+    end if;
+    if exists(select 1 from recovery_sources s
+      join decision_recoveries x using(recovery_id) join v_allocation_versions d on d.decision_id=x.decision_id
+      join claim_calculations r on r.run_id=d.run_id
+      join benefit_allocations a on a.allocation_id=s.allocation_id
+      join benefit_installments i using(installment_id) join awarded_benefits b using(benefit_id)
+      join v_allocation_versions original on original.decision_id=b.decision_id
+      join claim_calculations old_run on old_run.run_id=original.run_id
+      join v_payment_parts p on p.allocation_id=s.allocation_id and p.payment_ref=s.payment_ref
+      where s.recovery_id=rid and (old_run.review_unit_id<>r.review_unit_id or original.decided_at>=d.decided_at
+       or exists(select 1 from payout_reversals z where z.payment_ref=s.payment_ref)
+       or (select sum(y.amount) from recovery_sources y where y.payment_ref=s.payment_ref
+         and y.allocation_id=s.allocation_id)-coalesce((select sum(z.amount) from recovery_releases z where z.payment_ref=s.payment_ref and z.allocation_id=s.allocation_id),0)>p.principal_paid)) then
+      raise exception 'Invalid recovered payment';
+    end if;
+    if exists(select 1 from recovery_sources s where s.recovery_id=rid)
+      and not exists(select 1 from decision_recoveries where recovery_id=rid) then
+      raise exception 'No revision for payment recovery';
+    end if;
+  end if;
+  return null;
 end;
 $$;
 
 create function check_expenses() returns trigger language plpgsql as $$
 begin
-    if tg_table_name='run_expenses' then
-        if new.recognized>(select amount from expense_splits where receipt_ref=new.receipt_ref
-          and line_no=new.line_no and encounter_id=new.encounter_id) then
-            raise exception 'Expense exceeds split';
-        end if;
-    else
-        if (select sum(amount) from expense_splits where receipt_ref=new.receipt_ref and line_no=new.line_no)
-          >(select self_paid from receipt_lines where receipt_ref=new.receipt_ref and line_no=new.line_no) then
-            raise exception 'Expense split exceeds original';
-        end if;
+  if tg_table_name='run_expenses' then
+    if new.recognized>(select amount from expense_splits where receipt_ref=new.receipt_ref
+     and line_no=new.line_no and encounter_id=new.encounter_id) then
+      raise exception 'Expense exceeds split';
     end if;
-    return null;
+  else
+    if (select sum(amount) from expense_splits where receipt_ref=new.receipt_ref and line_no=new.line_no)
+     >(select self_paid from receipt_lines where receipt_ref=new.receipt_ref and line_no=new.line_no) then
+      raise exception 'Expense split exceeds original';
+    end if;
+  end if;
+  return null;
 end;
 $$;
 
@@ -14515,593 +14766,597 @@ and not exists(select 1 from claim_decisions later where later.prior_decision_id
 
 create function require_seal() returns trigger language plpgsql as $$
 begin
-    if not exists(select 1 from decision_seals where decision_id=new.decision_id) then
-        raise exception 'Seal required in decision transaction';
-    end if;
-    return null;
+  if not exists(select 1 from decision_seals where decision_id=new.decision_id) then
+    raise exception 'Seal required in decision transaction';
+  end if;
+  return null;
 end;
 $$;
 
 create function inspect_seal() returns trigger language plpgsql as $$
 declare
-    d claim_decisions%rowtype;
-    target uuid;
+  d claim_decisions%rowtype;
+  target uuid;
 begin
-    select * into strict d from claim_decisions where decision_id=new.decision_id;
-    select review_unit_id into strict target from claim_calculations where run_id=d.run_id;
-    if d.prior_decision_id is not null and not exists(select 1 from decision_seals s where s.decision_id=d.prior_decision_id and s.sealed_at<=d.decided_at) then
-        raise exception 'Seal prior determination before revision';
-    end if;
-    if new.sealed_at<d.decided_at or exists(select 1 from decision_evidence x
-        join evidence_records s using(evidence_id) where x.decision_id=d.decision_id and s.received_at>d.decided_at)
-       or exists(select 1 from decision_causes c where c.decision_id=d.decision_id and not exists
-           (select 1 from run_incidents x join incident_revisions v using(revision_id)
-            join revision_causes y using(revision_id) where x.run_id=d.run_id and v.incident_id=c.incident_id
-            and y.cause_code=c.cause_code)) then
-        raise exception 'Inconsistent evidence or cause';
-    end if;
-    if coalesce((select sum(right_amount) from beneficiary_findings where decision_id=d.decision_id),0)
-       <> coalesce(d.cash_entitlement,0) or exists(select 1 from v_right_changes
-          where decision_id=d.decision_id and right_delta<>booked_delta) then
-        raise exception 'Beneficiary rights and postings disagree';
-    end if;
-    if exists(select 1 from v_current_expenses x join expense_splits s using(receipt_ref,line_no,encounter_id)
-          where x.run_id=d.run_id and x.pool_ref is not null and
-          (select sum(y.recognized) from v_current_expenses y where y.receipt_ref=x.receipt_ref
-            and y.line_no=x.line_no and y.encounter_id=x.encounter_id and y.pool_ref=x.pool_ref)>s.amount) then
-        raise exception 'Duplicate reimbursement';
-    end if;
-    if exists(select 1 from decision_recoveries x join claim_recoveries y using(recovery_id)
-        where x.decision_id=d.decision_id and y.expected_amount is distinct from
-           (select sum(s.amount) from recovery_sources s where s.recovery_id=y.recovery_id)) then
-        raise exception 'Attach paid sources before sealing';
-    end if;
-    if exists(select 1 from awarded_benefits b where b.decision_id=d.decision_id and b.benefit_kind='WAIVER'
-          and not exists(select 1 from premium_waivers w where w.benefit_id=b.benefit_id)) then
-        raise exception 'Missing waiver';
-    end if;
-    if d.decision_code<>'DENIED' and coalesce(d.cash_entitlement,0)=0 and not exists
-        (select 1 from awarded_benefits b where b.decision_id=d.decision_id and b.benefit_kind='WAIVER')
-        and d.prior_decision_id is null then
-        raise exception 'Empty initial award';
-    end if;
-    if exists(select 1 from decision_losses l where l.decision_id=d.decision_id
-       and not exists(select 1 from review_unit_losses x where x.review_unit_id=target and x.loss_id=l.loss_id))
-       or exists(select 1 from decision_losses l left join liability_shares h using(decision_id,loss_id)
-         where l.decision_id=d.decision_id group by l.loss_id,l.liability_mode
-         having (l.liability_mode='PROPORTIONAL' and coalesce(sum(h.share_ratio),0)<>1)
-              or (l.liability_mode is distinct from 'PROPORTIONAL' and count(h.party_id)>0)) then
-        raise exception 'Unrelated loss or invalid proportional shares';
-    end if;
-    return new;
+  select * into strict d from claim_decisions where decision_id=new.decision_id;
+  select review_unit_id into strict target from claim_calculations where run_id=d.run_id;
+  if d.prior_decision_id is not null and not exists(select 1 from decision_seals s where s.decision_id=d.prior_decision_id and s.sealed_at<=d.decided_at) then
+    raise exception 'Seal prior determination before revision';
+  end if;
+  if new.sealed_at<d.decided_at or exists(select 1 from decision_evidence x
+    join evidence_records s using(evidence_id) where x.decision_id=d.decision_id and s.received_at>d.decided_at)
+    or exists(select 1 from decision_causes c where c.decision_id=d.decision_id and not exists
+      (select 1 from run_incidents x join incident_revisions v using(revision_id)
+      join revision_causes y using(revision_id) where x.run_id=d.run_id and v.incident_id=c.incident_id
+      and y.cause_code=c.cause_code)) then
+    raise exception 'Inconsistent evidence or cause';
+  end if;
+  if exists(select 1 from v_current_expenses x join expense_splits s using(receipt_ref,line_no,encounter_id)
+     where x.run_id=d.run_id and x.pool_ref is not null and
+     (select sum(y.recognized) from v_current_expenses y where y.receipt_ref=x.receipt_ref
+      and y.line_no=x.line_no and y.encounter_id=x.encounter_id and y.pool_ref=x.pool_ref)>s.amount) then
+    raise exception 'Duplicate reimbursement';
+  end if;
+  if exists(select 1 from decision_recoveries x join claim_recoveries y using(recovery_id)
+    where x.decision_id=d.decision_id and y.expected_amount is distinct from
+      (select sum(s.amount) from recovery_sources s where s.recovery_id=y.recovery_id)) then
+    raise exception 'Attach paid sources before sealing';
+  end if;
+  if exists(select 1 from awarded_benefits b where b.decision_id=d.decision_id and b.benefit_kind='WAIVER'
+     and not exists(select 1 from premium_waivers w where w.benefit_id=b.benefit_id)) then
+    raise exception 'Missing waiver';
+  end if;
+  if d.decision_code<>'DENIED' and coalesce(d.cash_entitlement,0)=0 and not exists
+    (select 1 from awarded_benefits b where b.decision_id=d.decision_id and b.benefit_kind='WAIVER')
+    and d.prior_decision_id is null then
+    raise exception 'Empty initial award';
+  end if;
+  if exists(select 1 from decision_losses l where l.decision_id=d.decision_id
+    and not exists(select 1 from review_unit_losses x where x.review_unit_id=target and x.loss_id=l.loss_id))
+    or exists(select 1 from decision_losses l left join liability_shares h using(decision_id,loss_id)
+     where l.decision_id=d.decision_id group by l.loss_id,l.liability_mode
+     having (l.liability_mode='PROPORTIONAL' and coalesce(sum(h.share_ratio),0)<>1)
+       or (l.liability_mode is distinct from 'PROPORTIONAL' and count(h.party_id)>0)) then
+    raise exception 'Unrelated loss or invalid proportional shares';
+  end if;
+  return new;
 end;
 $$;
 
 create function freeze_decision_set() returns trigger language plpgsql as $$
 declare
-    did uuid;
+  did uuid;
 begin
-    if tg_table_name in ('benefit_installments','premium_waivers') then
-        select decision_id into strict did from awarded_benefits where benefit_id=new.benefit_id;
-    elsif tg_table_name in ('benefit_allocations','installment_survival','installment_findings','installment_checks') then
-        select b.decision_id into strict did from awarded_benefits b join benefit_installments i using(benefit_id)
-        where i.installment_id=new.installment_id;
-    else
-        did := new.decision_id;
-    end if;
-    if exists(select 1 from decision_seals where decision_id=did) then
-        raise exception 'Decision package sealed';
-    end if;
-    return new;
+  if tg_table_name in ('benefit_installments','premium_waivers') then
+    select decision_id into strict did from awarded_benefits where benefit_id=new.benefit_id;
+  elsif tg_table_name in ('benefit_allocations','installment_survival','installment_findings','installment_checks') then
+    select b.decision_id into strict did from awarded_benefits b join benefit_installments i using(benefit_id)
+    where i.installment_id=new.installment_id;
+  else
+    did := new.decision_id;
+  end if;
+  if tg_table_name in ('beneficiary_findings','awarded_benefits','period_rights','decision_offsets','decision_recoveries','recovery_releases','priority_settlements','beneficiary_finding_evidence','premium_waivers','benefit_installments','installment_checks','installment_findings','installment_survival','benefit_allocations') then
+    if exists(select 1 from allocation_seals where decision_id=did) then raise exception 'Allocation sealed'; end if;
+  elsif exists(select 1 from decision_seals where decision_id=did) then
+    raise exception 'Decision package sealed';
+  end if;
+  return new;
 end;
 $$;
 
 create function check_claim_gate() returns trigger language plpgsql as $$
 declare
-    cid uuid;
-    previous_state text;
-    seq integer;
-    latest_time timestamptz;
+  cid uuid;
+  previous_state text;
+  seq integer;
+  latest_time timestamptz;
 begin
-    if tg_table_name in ('review_unit_events','review_cases','claim_calculations') then
-        select claim_id into strict cid from claim_review_units where review_unit_id=new.review_unit_id;
-    elsif tg_table_name='claim_decisions' then
-        select e.claim_id into strict cid from claim_review_units e join claim_calculations r using(review_unit_id)
-        where r.run_id=new.run_id;
-    else
-        cid := new.claim_id;
-    end if;
-    select state_code,event_no,occurred_at into previous_state,seq,latest_time
-    from claim_events where claim_id=cid order by event_no desc limit 1;
-    if tg_table_name='claim_events' then
-        if new.event_no<>coalesce(seq,0)+1 or new.occurred_at<latest_time or
-           (coalesce(previous_state='CLOSED',false)<>(new.state_code='REOPENED')) or
-           (new.state_code='REOPENED' and new.reason is null) then
-            raise exception 'Invalid claim sequence or reopening';
-        end if;
-        return new;
-    end if;
-    if previous_state='CLOSED' then raise exception 'Reopen claim first'; end if;
-    if tg_table_name='claim_review_units' and tg_op='UPDATE' then
-        if (to_jsonb(new)-'lock_version') is distinct from (to_jsonb(old)-'lock_version') then
-            raise exception 'Recreate responsibility instead of changing contractual identity';
-        end if;
-    end if;
-    if tg_table_name='review_unit_events' then
-        select state_code,event_no,occurred_at into previous_state,seq,latest_time
-        from review_unit_events where review_unit_id=new.review_unit_id order by event_no desc limit 1;
-        if new.event_no<>coalesce(seq,0)+1 or new.occurred_at<latest_time
-           or (new.state_code='NOT_APPLICABLE' and exists(select 1 from claim_calculations r join claim_decisions d using(run_id) where r.review_unit_id=new.review_unit_id))
-           or (new.state_code in ('NOT_APPLICABLE','REOPENED') and new.reason is null)
-           or (coalesce(previous_state in ('CLOSED','NOT_APPLICABLE'),false)<>(new.state_code='REOPENED')) then
-            raise exception 'Invalid claim review unit transition';
-        end if;
-    elsif tg_table_name in ('claim_calculations','review_cases','claim_decisions') then
-        if tg_table_name='claim_decisions' then
-            select x.state_code into previous_state from claim_calculations r join review_unit_events x using(review_unit_id)
-            where r.run_id=new.run_id order by x.event_no desc limit 1;
-        else
-            select state_code into previous_state from review_unit_events where review_unit_id=new.review_unit_id
-            order by event_no desc limit 1;
-        end if;
-        if previous_state in ('CLOSED','NOT_APPLICABLE') then raise exception 'Reopen claim review unit first'; end if;
+  if tg_table_name in ('review_unit_events','review_cases','claim_calculations') then
+    select claim_id into strict cid from claim_review_units where review_unit_id=new.review_unit_id;
+  elsif tg_table_name='claim_decisions' then
+    select e.claim_id into strict cid from claim_review_units e join claim_calculations r using(review_unit_id)
+    where r.run_id=new.run_id;
+  else
+    cid := new.claim_id;
+  end if;
+  select state_code,event_no,occurred_at into previous_state,seq,latest_time
+  from claim_events where claim_id=cid order by event_no desc limit 1;
+  if tg_table_name='claim_events' then
+    if new.event_no<>coalesce(seq,0)+1 or new.occurred_at<latest_time or
+      (coalesce(previous_state='CLOSED',false)<>(new.state_code='REOPENED')) or
+      (new.state_code='REOPENED' and new.reason is null) then
+      raise exception 'Invalid claim sequence or reopening';
     end if;
     return new;
+  end if;
+  if previous_state='CLOSED' then raise exception 'Reopen claim first'; end if;
+  if tg_table_name='claim_review_units' and tg_op='UPDATE' then
+    if (to_jsonb(new)-'lock_version') is distinct from (to_jsonb(old)-'lock_version') then
+      raise exception 'Recreate responsibility instead of changing contractual identity';
+    end if;
+  end if;
+  if tg_table_name='review_unit_events' then
+    select state_code,event_no,occurred_at into previous_state,seq,latest_time
+    from review_unit_events where review_unit_id=new.review_unit_id order by event_no desc limit 1;
+    if new.event_no<>coalesce(seq,0)+1 or new.occurred_at<latest_time
+      or (new.state_code='NOT_APPLICABLE' and exists(select 1 from claim_calculations r join claim_decisions d using(run_id) where r.review_unit_id=new.review_unit_id))
+      or (new.state_code in ('NOT_APPLICABLE','REOPENED') and new.reason is null)
+      or (coalesce(previous_state in ('CLOSED','NOT_APPLICABLE'),false)<>(new.state_code='REOPENED')) then
+      raise exception 'Invalid claim review unit transition';
+    end if;
+  elsif tg_table_name in ('claim_calculations','review_cases','claim_decisions') then
+    if tg_table_name='claim_decisions' then
+      select x.state_code into previous_state from claim_calculations r join review_unit_events x using(review_unit_id)
+      where r.run_id=new.run_id order by x.event_no desc limit 1;
+    else
+      select state_code into previous_state from review_unit_events where review_unit_id=new.review_unit_id
+      order by event_no desc limit 1;
+    end if;
+    if previous_state in ('CLOSED','NOT_APPLICABLE') then raise exception 'Reopen claim review unit first'; end if;
+  end if;
+  return new;
 end;
 $$;
 
 create function check_completion() returns trigger language plpgsql as $$
 declare
-    cid uuid;
-    eid uuid;
+  cid uuid;
+  eid uuid;
 begin
-    if tg_table_name='claim_events' then
-        if new.state_code<>'CLOSED' then return null; end if;
-        cid:=new.claim_id;
-        if not exists(select 1 from coverage_assessments where claim_id=cid)
-           and not exists(select 1 from claim_review_units where claim_id=cid) then
-            raise exception 'Empty case';
-        end if;
-        if exists(select 1 from candidate_results h where h.claim_id=cid and h.reviewed_at>new.occurred_at)
-          or exists(select 1 from review_candidates c left join (select distinct on(claim_id,coverage_id,benefit_ref,procedure_id) *
-          from candidate_results where reviewed_at<=new.occurred_at
-          order by claim_id,coverage_id,benefit_ref,procedure_id,reviewed_at desc) x using(claim_id,coverage_id,benefit_ref,procedure_id)
-          where c.claim_id=cid and (x.claim_id is null or (x.review_unit_id is not null and not exists(
-          select 1 from claim_review_units e where e.review_unit_id=x.review_unit_id and e.claim_id=c.claim_id and e.coverage_id=c.coverage_id and e.benefit_ref=c.benefit_ref))))
-          or exists(select 1 from v_unreviewed_benefits where claim_id=cid)
-           or exists(select 1 from v_item_decisions where claim_id=cid and
-             coalesce(state_code,'OPEN') not in ('CLOSED','NOT_APPLICABLE')) then
-            raise exception 'Unreviewed benefit items or open claim review unit';
-        end if;
-        if exists(with current_items as (
-              select distinct on(item_id) item_id,result_code from coverage_assessments
-              where claim_id=cid order by item_id,assessed_at desc
-            ), linked as (
-              select distinct l.item_id from v_active_links l join claim_review_units e using(review_unit_id)
-              where e.claim_id=cid
-            ) select 1 from current_items a full join linked l using(item_id)
-              where a.result_code is null or a.result_code='PENDING'
-              or (a.result_code='MATCHED')<>(l.item_id is not null)) then
-            raise exception 'Unresolved or inconsistent request';
-        end if;
-    else
-        if new.state_code not in ('CLOSED','NOT_APPLICABLE') then return null; end if;
-        eid:=new.review_unit_id;
-        select claim_id into strict cid from claim_review_units where review_unit_id=eid;
-        if (new.state_code='CLOSED')<>exists(select 1 from claim_calculations r join claim_decisions d using(run_id)
-            join decision_seals s using(decision_id) where r.review_unit_id=eid and s.sealed_at<=new.occurred_at
-              and not exists(select 1 from claim_decisions f where f.prior_decision_id=d.decision_id)
-              and not exists(select 1 from review_unit_events h where h.review_unit_id=eid and h.state_code='REOPENED'
-              and h.event_no<new.event_no and h.occurred_at>d.decided_at and h.reopen_kind='REASSESS'))
-            or (new.state_code='NOT_APPLICABLE' and exists(select 1 from v_active_links where review_unit_id=eid)) then
-            raise exception 'Missing determination or improper exclusion';
-        end if;
+  if tg_table_name='claim_events' then
+    if new.state_code<>'CLOSED' then return null; end if;
+    cid:=new.claim_id;
+    if not exists(select 1 from coverage_assessments where claim_id=cid)
+      and not exists(select 1 from claim_review_units where claim_id=cid) then
+      raise exception 'Empty case';
     end if;
-    if exists(select 1 from claim_review_units e join claim_calculations r using(review_unit_id)
-       join claim_decisions d using(run_id) join awarded_benefits b using(decision_id) join benefit_installments i using(benefit_id)
-       join benefit_allocations a using(installment_id)
-       where e.claim_id=cid and (eid is null or eid=e.review_unit_id)
-       and not exists(select 1 from v_current_deadlines p join late_interest_calculations c using(deadline_id)
-          join late_interest_decisions q using(calculation_id)
-          where p.review_unit_id=e.review_unit_id and p.purpose='PAYMENT' and c.allocation_id=a.allocation_id
-          and q.decided_at<=new.occurred_at and q.decided_at>=p.assessed_at
-          and not exists(select 1 from late_interest_calculations w where w.allocation_id=a.allocation_id and w.calculated_at>c.calculated_at
-             and w.calculated_at<=new.occurred_at)
-          and not exists(select 1 from claim_decisions newer join claim_calculations rr using(run_id)
-             where rr.review_unit_id=e.review_unit_id and newer.decided_at>q.decided_at)
-          and not exists(select 1 from v_payment_parts y where y.allocation_id=a.allocation_id and y.principal_paid>0
-             and greatest(y.paid_on,y.reversed_on)>c.until_on)
-          and not exists(select 1 from v_interest_history v where v.allocation_id=a.allocation_id and v.decided_at>q.decided_at)))
-    then raise exception 'Resolve interest, including explicit zero, before closure'; end if;
-    if exists(select 1 from review_cases x join claim_review_units e using(review_unit_id)
-          where e.claim_id=cid and (eid is null or e.review_unit_id=eid)
-          and not exists(select 1 from review_outcomes y where y.review_id=x.review_id))
-       or exists(select 1 from claim_review_units e join claim_calculations r using(review_unit_id)
-          join claim_decisions d using(run_id) join awarded_benefits b using(decision_id)
-          join benefit_installments i using(benefit_id) join benefit_allocations a using(installment_id)
-          join v_allocation_balance v using(allocation_id)
-          where e.claim_id=cid and (eid is null or e.review_unit_id=eid)
-          and (v.in_transit<>0 or v.outstanding<>0 or v.interest_receivable<>0))
-       or exists(select 1 from claim_review_units e join claim_reserve_lines l using(review_unit_id)
-          join reserve_movements m using(reserve_line_id) where e.claim_id=cid
-          and (eid is null or e.review_unit_id=eid) group by l.reserve_line_id having sum(m.delta_amount)<>0) then
-        raise exception 'Unresolved review, payment or reserve';
+    if exists(select 1 from candidate_results h where h.claim_id=cid and h.reviewed_at>new.occurred_at)
+     or exists(select 1 from review_candidates c left join (select distinct on(claim_id,coverage_id,benefit_ref,procedure_id) *
+     from candidate_results where reviewed_at<=new.occurred_at
+     order by claim_id,coverage_id,benefit_ref,procedure_id,reviewed_at desc) x using(claim_id,coverage_id,benefit_ref,procedure_id)
+     where c.claim_id=cid and (x.claim_id is null or (x.review_unit_id is not null and not exists(
+     select 1 from claim_review_units e where e.review_unit_id=x.review_unit_id and e.claim_id=c.claim_id and e.coverage_id=c.coverage_id and e.benefit_ref=c.benefit_ref))))
+     or exists(select 1 from v_unreviewed_benefits where claim_id=cid)
+      or exists(select 1 from v_item_decisions where claim_id=cid and
+       coalesce(state_code,'OPEN') not in ('CLOSED','NOT_APPLICABLE')) then
+      raise exception 'Unreviewed benefit items or open claim review unit';
     end if;
-    return null;
+    if exists(with current_items as (
+       select distinct on(item_id) item_id,result_code from coverage_assessments
+       where claim_id=cid order by item_id,assessed_at desc
+      ), linked as (
+       select distinct l.item_id from v_active_links l join claim_review_units e using(review_unit_id)
+       where e.claim_id=cid
+      ) select 1 from current_items a full join linked l using(item_id)
+       where a.result_code is null or a.result_code='PENDING'
+       or (a.result_code='MATCHED')<>(l.item_id is not null)) then
+      raise exception 'Unresolved or inconsistent request';
+    end if;
+  else
+    if new.state_code not in ('CLOSED','NOT_APPLICABLE') then return null; end if;
+    eid:=new.review_unit_id;
+    select claim_id into strict cid from claim_review_units where review_unit_id=eid;
+    if (new.state_code='CLOSED')<>exists(select 1 from claim_calculations r join claim_decisions d using(run_id)
+      join decision_seals s using(decision_id) where r.review_unit_id=eid and s.sealed_at<=new.occurred_at
+       and not exists(select 1 from claim_decisions f where f.prior_decision_id=d.decision_id)
+       and ((d.decision_code='DENIED' and d.prior_decision_id is null) or exists(
+        select 1 from allocation_decisions a join allocation_seals z using(decision_id)
+        where a.award_id=d.decision_id and z.sealed_at<=new.occurred_at
+        and not exists(select 1 from allocation_decisions y where y.prior_decision_id=a.decision_id)))
+       and not exists(select 1 from review_unit_events h where h.review_unit_id=eid and h.state_code='REOPENED'
+       and h.event_no<new.event_no and h.occurred_at>d.decided_at and h.reopen_kind='REASSESS'))
+      or (new.state_code='NOT_APPLICABLE' and exists(select 1 from v_active_links where review_unit_id=eid)) then
+      raise exception 'Missing determination or improper exclusion';
+    end if;
+  end if;
+  if exists(select 1 from claim_review_units e join claim_calculations r using(review_unit_id)
+    join v_allocation_versions d using(run_id) join awarded_benefits b using(decision_id) join benefit_installments i using(benefit_id)
+    join benefit_allocations a using(installment_id)
+    where e.claim_id=cid and (eid is null or eid=e.review_unit_id)
+    and not exists(select 1 from v_current_deadlines p join late_interest_calculations c using(deadline_id)
+     join late_interest_decisions q using(calculation_id)
+     where p.review_unit_id=e.review_unit_id and p.purpose='PAYMENT'
+     and (p.beneficiary_id=a.beneficiary_id or (p.beneficiary_id is null and not exists(
+     select 1 from completeness_assessments h where h.review_unit_id=e.review_unit_id and h.beneficiary_id=a.beneficiary_id)
+     and not exists(select 1 from document_requirements h where h.review_unit_id=e.review_unit_id and h.beneficiary_id=a.beneficiary_id))) and c.allocation_id=a.allocation_id
+     and q.decided_at<=new.occurred_at and q.decided_at>=p.assessed_at
+     and not exists(select 1 from late_interest_calculations w where w.allocation_id=a.allocation_id and w.calculated_at>c.calculated_at
+       and w.calculated_at<=new.occurred_at)
+     and not exists(select 1 from claim_decisions newer join claim_calculations rr using(run_id)
+       where rr.review_unit_id=e.review_unit_id and newer.decided_at>q.decided_at)
+     and not exists(select 1 from v_payment_parts y where y.allocation_id=a.allocation_id and y.principal_paid>0
+       and greatest(y.paid_on,y.reversed_on)>c.until_on)
+     and not exists(select 1 from v_interest_history v where v.allocation_id=a.allocation_id and v.decided_at>q.decided_at)))
+  then raise exception 'Resolve interest, including explicit zero, before closure'; end if;
+  if exists(select 1 from review_cases x join claim_review_units e using(review_unit_id)
+     where e.claim_id=cid and (eid is null or e.review_unit_id=eid)
+     and not exists(select 1 from review_outcomes y where y.review_id=x.review_id))
+    or exists(select 1 from claim_review_units e join claim_calculations r using(review_unit_id)
+     join v_allocation_versions d using(run_id) join awarded_benefits b using(decision_id)
+     join benefit_installments i using(benefit_id) join benefit_allocations a using(installment_id)
+     join v_allocation_balance v using(allocation_id)
+     where e.claim_id=cid and (eid is null or e.review_unit_id=eid)
+     and (v.in_transit<>0 or v.outstanding<>0 or v.interest_receivable<>0))
+    or exists(select 1 from claim_review_units e join claim_reserve_lines l using(review_unit_id)
+     join reserve_movements m using(reserve_line_id) where e.claim_id=cid
+     and (eid is null or e.review_unit_id=eid) group by l.reserve_line_id having sum(m.delta_amount)<>0) then
+    raise exception 'Unresolved review, payment or reserve';
+  end if;
+  return null;
 end;
 $$;
 
 create function gate_followup() returns trigger language plpgsql as $$
 declare
-    eid uuid;
+  eid uuid;
 begin
-    if tg_table_name='coverage_effectivity' then
-        if new.recorded_at>clock_timestamp() then raise exception 'Future recording'; end if;
-        return new;
-    elsif tg_table_name='payout_reversals' then
-        if exists(select 1 from payout_lines p join benefit_allocations a using(allocation_id)
-           join benefit_installments i using(installment_id) join awarded_benefits b using(benefit_id)
-           join claim_decisions d using(decision_id) join claim_calculations r using(run_id)
-           where p.payment_ref=new.payment_ref and
-             (select state_code from review_unit_events where review_unit_id=r.review_unit_id order by event_no desc limit 1)
-             in ('CLOSED','NOT_APPLICABLE')) then raise exception 'Reopen before reversal'; end if;
-        return new;
-    elsif tg_table_name in ('item_review_units','review_unit_losses') then
-        eid:=case when tg_op='DELETE' then old.review_unit_id else new.review_unit_id end;
-        if exists(select 1 from claim_calculations where review_unit_id=eid) then raise exception 'Association already used'; end if;
-    elsif tg_table_name='reserve_movements' then
-        select review_unit_id into strict eid from claim_reserve_lines where reserve_line_id=new.reserve_line_id;
-    else
-        select r.review_unit_id into strict eid from benefit_allocations a join benefit_installments i using(installment_id)
-        join awarded_benefits b using(benefit_id) join claim_decisions d using(decision_id) join claim_calculations r using(run_id)
-        where a.allocation_id=new.allocation_id;
-    end if;
-    if (select state_code from review_unit_events where review_unit_id=eid order by event_no desc limit 1)
-         in ('CLOSED','NOT_APPLICABLE') then raise exception 'Reopen claim review unit first'; end if;
-    if tg_op='DELETE' then return old; end if;
+  if tg_table_name='coverage_effectivity' then
+    if new.recorded_at>clock_timestamp() then raise exception 'Future recording'; end if;
     return new;
+  elsif tg_table_name='payout_reversals' then
+    if exists(select 1 from payout_lines p join benefit_allocations a using(allocation_id)
+      join benefit_installments i using(installment_id) join awarded_benefits b using(benefit_id)
+      join v_allocation_versions d using(decision_id) join claim_calculations r using(run_id)
+      where p.payment_ref=new.payment_ref and
+       (select state_code from review_unit_events where review_unit_id=r.review_unit_id order by event_no desc limit 1)
+       in ('CLOSED','NOT_APPLICABLE')) then raise exception 'Reopen before reversal'; end if;
+    return new;
+  elsif tg_table_name in ('item_review_units','review_unit_losses') then
+    eid:=case when tg_op='DELETE' then old.review_unit_id else new.review_unit_id end;
+    if exists(select 1 from claim_calculations where review_unit_id=eid) then raise exception 'Association already used'; end if;
+  elsif tg_table_name='reserve_movements' then
+    select review_unit_id into strict eid from claim_reserve_lines where reserve_line_id=new.reserve_line_id;
+  else
+    select r.review_unit_id into strict eid from benefit_allocations a join benefit_installments i using(installment_id)
+    join awarded_benefits b using(benefit_id) join v_allocation_versions d using(decision_id) join claim_calculations r using(run_id)
+    where a.allocation_id=new.allocation_id;
+  end if;
+  if (select state_code from review_unit_events where review_unit_id=eid order by event_no desc limit 1)
+     in ('CLOSED','NOT_APPLICABLE') then raise exception 'Reopen claim review unit first'; end if;
+  if tg_op='DELETE' then return old; end if;
+  return new;
 end;
 $$;
 
-create trigger iso_coverage_relations before insert on coverage_relations
+create trigger iso before insert on coverage_relations
 for each row execute function require_serializable();
 
-create trigger v5_verify_contract_link_coverage_relations before insert on coverage_relations
+create trigger v5_verify_contract_link before insert on coverage_relations
 for each row execute function verify_contract_link();
 
-create trigger iso_benefit_term_applications before insert on benefit_term_applications
+create trigger iso before insert on benefit_term_applications
 for each row execute function require_serializable();
 
-create trigger v5_verify_contract_link_benefit_term_applications before insert on benefit_term_applications
+create trigger v5_verify_contract_link before insert on benefit_term_applications
 for each row execute function verify_contract_link();
 
-create trigger v5_verify_run_basis_claim_decisions before insert on claim_decisions
+create trigger v5_verify_run_basis before insert on claim_decisions
 for each row execute function verify_run_basis();
 
-create trigger iso_incident_revisions before insert on incident_revisions
+create trigger iso before insert on incident_revisions
 for each row execute function require_serializable();
 
-create constraint trigger v5_check_revision_source_incident_revisions after insert on incident_revisions deferrable initially deferred
+create constraint trigger v5_check_revision_source after insert on incident_revisions deferrable initially deferred
 for each row execute function check_revision_source();
 
-create trigger iso_revision_evidence before insert on revision_evidence
+create trigger iso before insert on revision_evidence
 for each row execute function require_serializable();
 
-create trigger v5_check_revision_source_revision_evidence before insert on revision_evidence
+create trigger v5_check_revision_source before insert on revision_evidence
 for each row execute function check_revision_source();
 
-create trigger iso_revision_causes before insert on revision_causes
+create trigger iso before insert on revision_causes
 for each row execute function require_serializable();
 
-create trigger v5_check_revision_source_revision_causes before insert on revision_causes
+create trigger v5_check_revision_source before insert on revision_causes
 for each row execute function check_revision_source();
 
-create trigger iso_review_cases before insert on review_cases
+create trigger iso before insert on review_cases
 for each row execute function require_serializable();
 
-create constraint trigger v5_verify_review_review_cases after insert on review_cases deferrable initially deferred
+create constraint trigger v5_verify_review after insert on review_cases deferrable initially deferred
 for each row execute function verify_review();
 
-create trigger iso_review_decisions before insert on review_decisions
+create trigger iso before insert on review_decisions
 for each row execute function require_serializable();
 
-create constraint trigger v5_verify_review_review_decisions after insert on review_decisions deferrable initially deferred
+create constraint trigger v5_verify_review after insert on review_decisions deferrable initially deferred
 for each row execute function verify_review();
 
-create trigger iso_review_outcomes before insert on review_outcomes
+create trigger iso before insert on review_outcomes
 for each row execute function require_serializable();
 
-create constraint trigger v5_verify_review_review_outcomes after insert on review_outcomes deferrable initially deferred
+create constraint trigger v5_verify_review after insert on review_outcomes deferrable initially deferred
 for each row execute function verify_review();
 
-create trigger iso_run_reviews before insert on run_reviews
+create trigger iso before insert on run_reviews
 for each row execute function require_serializable();
 
-create trigger v5_guard_run_run_reviews before insert on run_reviews
+create trigger v5_guard_run before insert on run_reviews
 for each row execute function guard_run();
 
-create trigger iso_run_limits before insert on run_limits
+create trigger iso before insert on run_limits
 for each row execute function require_serializable();
 
-create trigger v5_guard_run_run_limits before insert on run_limits
+create trigger v5_guard_run before insert on run_limits
 for each row execute function guard_run();
 
-create trigger iso_run_expenses before insert on run_expenses
+create trigger iso before insert on run_expenses
 for each row execute function require_serializable();
 
-create trigger v5_guard_run_run_expenses before insert on run_expenses
+create trigger v5_guard_run before insert on run_expenses
 for each row execute function guard_run();
 
-create trigger iso_group_exclusions before insert on group_exclusions
+create trigger iso before insert on group_exclusions
 for each row execute function require_serializable();
 
-create trigger v5_guard_run_group_exclusions before insert on group_exclusions
+create trigger v5_guard_run before insert on group_exclusions
 for each row execute function guard_run();
 
-create trigger iso_recovery_sources before insert on recovery_sources
+create trigger iso before insert on recovery_sources
 for each row execute function require_serializable();
 
-create constraint trigger v5_check_money_source_recovery_sources after insert on recovery_sources deferrable initially deferred
+create constraint trigger v5_check_money_source after insert on recovery_sources deferrable initially deferred
 for each row execute function check_money_source();
 
-create trigger iso_claim_recoveries before insert on claim_recoveries
+create trigger iso before insert on claim_recoveries
 for each row execute function require_serializable();
 
-create constraint trigger v5_check_money_source_claim_recoveries after insert on claim_recoveries deferrable initially deferred
+create constraint trigger v5_check_money_source after insert on claim_recoveries deferrable initially deferred
 for each row execute function check_money_source();
 
-create trigger iso_recovery_receipts before insert on recovery_receipts
+create trigger iso before insert on recovery_receipts
 for each row execute function require_serializable();
 
-create constraint trigger v5_check_money_source_recovery_receipts after insert on recovery_receipts deferrable initially deferred
+create constraint trigger v5_check_money_source after insert on recovery_receipts deferrable initially deferred
 for each row execute function check_money_source();
 
-create constraint trigger v5_check_money_source_decision_recoveries after insert on decision_recoveries deferrable initially deferred
+create constraint trigger v5_check_money_source after insert on decision_recoveries deferrable initially deferred
 for each row execute function check_money_source();
 
-create constraint trigger v5_check_money_source_payout_reversals after insert on payout_reversals deferrable initially deferred
+create constraint trigger v5_check_money_source after insert on payout_reversals deferrable initially deferred
 for each row execute function check_money_source();
 
-create trigger iso_reserve_reversals before insert on reserve_reversals
+create trigger iso before insert on reserve_reversals
 for each row execute function require_serializable();
 
-create constraint trigger v5_check_money_source_reserve_reversals after insert on reserve_reversals deferrable initially deferred
+create constraint trigger v5_check_money_source after insert on reserve_reversals deferrable initially deferred
 for each row execute function check_money_source();
 
-create trigger iso_expense_splits before insert on expense_splits
+create trigger iso before insert on expense_splits
 for each row execute function require_serializable();
 
-create trigger v5_check_expenses_expense_splits after insert on expense_splits
+create trigger v5_check_expenses after insert on expense_splits
 for each row execute function check_expenses();
 
-create trigger v5_check_expenses_run_expenses after insert on run_expenses
+create trigger v5_check_expenses after insert on run_expenses
 for each row execute function check_expenses();
 
-create trigger iso_receipt_lines before update on receipt_lines
+create trigger iso before update on receipt_lines
 for each row execute function require_serializable();
 
-create trigger v5_check_expenses_receipt_lines after update on receipt_lines
+create trigger v5_check_expenses after update on receipt_lines
 for each row execute function check_expenses();
 
-create constraint trigger v5_require_seal_claim_decisions after insert on claim_decisions deferrable initially deferred
+create constraint trigger v5_require_seal after insert on claim_decisions deferrable initially deferred
 for each row execute function require_seal();
 
-create trigger iso_decision_seals before insert on decision_seals
+create trigger iso before insert on decision_seals
 for each row execute function require_serializable();
 
-create trigger v5_inspect_seal_decision_seals before insert on decision_seals
+create trigger v5_inspect_seal before insert on decision_seals
 for each row execute function inspect_seal();
 
-create trigger iso_decision_deaths before insert on decision_deaths
+create trigger iso before insert on decision_deaths
 for each row execute function require_serializable();
 
-create trigger v5_freeze_decision_set_decision_deaths before insert on decision_deaths
+create trigger v5_freeze_decision_set before insert on decision_deaths
 for each row execute function freeze_decision_set();
 
-create trigger iso_decision_causes before insert on decision_causes
+create trigger iso before insert on decision_causes
 for each row execute function require_serializable();
 
-create trigger v5_freeze_decision_set_decision_causes before insert on decision_causes
+create trigger v5_freeze_decision_set before insert on decision_causes
 for each row execute function freeze_decision_set();
 
-create trigger iso_decision_findings before insert on decision_findings
+create trigger iso before insert on decision_findings
 for each row execute function require_serializable();
 
-create trigger v5_freeze_decision_set_decision_findings before insert on decision_findings
+create trigger v5_freeze_decision_set before insert on decision_findings
 for each row execute function freeze_decision_set();
 
-create trigger iso_decision_survival before insert on decision_survival
+create trigger iso before insert on decision_survival
 for each row execute function require_serializable();
 
-create trigger v5_freeze_decision_set_decision_survival before insert on decision_survival
+create trigger v5_freeze_decision_set before insert on decision_survival
 for each row execute function freeze_decision_set();
 
-create trigger iso_awarded_benefits before insert on awarded_benefits
+create trigger iso before insert on awarded_benefits
 for each row execute function require_serializable();
 
-create trigger v5_freeze_decision_set_awarded_benefits before insert on awarded_benefits
+create trigger v5_freeze_decision_set before insert on awarded_benefits
 for each row execute function freeze_decision_set();
 
-create trigger iso_premium_waivers before insert on premium_waivers
+create trigger iso before insert on premium_waivers
 for each row execute function require_serializable();
 
-create trigger v5_freeze_decision_set_premium_waivers before insert on premium_waivers
+create trigger v5_freeze_decision_set before insert on premium_waivers
 for each row execute function freeze_decision_set();
 
-create trigger iso_fund_redemptions before insert on fund_redemptions
+create trigger iso before insert on fund_redemptions
 for each row execute function require_serializable();
 
-create trigger v5_freeze_decision_set_fund_redemptions before insert on fund_redemptions
+create trigger v5_freeze_decision_set before insert on fund_redemptions
 for each row execute function freeze_decision_set();
 
-create trigger iso_beneficiary_findings before insert on beneficiary_findings
+create trigger iso before insert on beneficiary_findings
 for each row execute function require_serializable();
 
-create trigger v5_freeze_decision_set_beneficiary_findings before insert on beneficiary_findings
+create trigger v5_freeze_decision_set before insert on beneficiary_findings
 for each row execute function freeze_decision_set();
 
-create trigger v5_freeze_decision_set_benefit_installments before insert on benefit_installments
+create trigger v5_freeze_decision_set before insert on benefit_installments
 for each row execute function freeze_decision_set();
 
-create trigger iso_installment_survival before insert on installment_survival
+create trigger iso before insert on installment_survival
 for each row execute function require_serializable();
 
-create trigger v5_freeze_decision_set_installment_survival before insert on installment_survival
+create trigger v5_freeze_decision_set before insert on installment_survival
 for each row execute function freeze_decision_set();
 
-create trigger iso_installment_findings before insert on installment_findings
+create trigger iso before insert on installment_findings
 for each row execute function require_serializable();
 
-create trigger v5_freeze_decision_set_installment_findings before insert on installment_findings
+create trigger v5_freeze_decision_set before insert on installment_findings
 for each row execute function freeze_decision_set();
 
-create trigger v5_freeze_decision_set_benefit_allocations before insert on benefit_allocations
+create trigger v5_freeze_decision_set before insert on benefit_allocations
 for each row execute function freeze_decision_set();
 
-create trigger iso_decision_losses before insert on decision_losses
+create trigger iso before insert on decision_losses
 for each row execute function require_serializable();
 
-create trigger v5_freeze_decision_set_decision_losses before insert on decision_losses
+create trigger v5_freeze_decision_set before insert on decision_losses
 for each row execute function freeze_decision_set();
 
-create trigger iso_liability_shares before insert on liability_shares
+create trigger iso before insert on liability_shares
 for each row execute function require_serializable();
 
-create trigger v5_freeze_decision_set_liability_shares before insert on liability_shares
+create trigger v5_freeze_decision_set before insert on liability_shares
 for each row execute function freeze_decision_set();
 
-create trigger iso_beneficiary_finding_evidence before insert on beneficiary_finding_evidence
+create trigger iso before insert on beneficiary_finding_evidence
 for each row execute function require_serializable();
 
-create trigger v5_freeze_decision_set_beneficiary_finding_evidence before insert on beneficiary_finding_evidence
+create trigger v5_freeze_decision_set before insert on beneficiary_finding_evidence
 for each row execute function freeze_decision_set();
 
-create trigger iso_loss_assessment_evidence before insert on loss_assessment_evidence
+create trigger iso before insert on loss_assessment_evidence
 for each row execute function require_serializable();
 
-create trigger v5_freeze_decision_set_loss_assessment_evidence before insert on loss_assessment_evidence
+create trigger v5_freeze_decision_set before insert on loss_assessment_evidence
 for each row execute function freeze_decision_set();
 
-create trigger iso_decision_evidence before insert on decision_evidence
+create trigger iso before insert on decision_evidence
 for each row execute function require_serializable();
 
-create trigger v5_freeze_decision_set_decision_evidence before insert on decision_evidence
+create trigger v5_freeze_decision_set before insert on decision_evidence
 for each row execute function freeze_decision_set();
 
-create trigger v5_freeze_decision_set_limit_movements before insert on limit_movements
+create trigger v5_freeze_decision_set before insert on limit_movements
 for each row execute function freeze_decision_set();
 
-create trigger v5_freeze_decision_set_decision_recoveries before insert on decision_recoveries
+create trigger v5_freeze_decision_set before insert on decision_recoveries
 for each row execute function freeze_decision_set();
 
-create trigger v5_freeze_decision_set_decision_offsets before insert on decision_offsets
+create trigger v5_freeze_decision_set before insert on decision_offsets
 for each row execute function freeze_decision_set();
 
-create trigger iso_claim_events before insert on claim_events
+create trigger iso before insert on claim_events
 for each row execute function require_serializable();
 
-create trigger v5_check_claim_gate_claim_events before insert on claim_events
+create trigger v5_check_claim_gate before insert on claim_events
 for each row execute function check_claim_gate();
 
-create trigger iso_review_unit_events before insert on review_unit_events
+create trigger iso before insert on review_unit_events
 for each row execute function require_serializable();
 
-create trigger v5_check_claim_gate_review_unit_events before insert on review_unit_events
+create trigger v5_check_claim_gate before insert on review_unit_events
 for each row execute function check_claim_gate();
 
-create trigger v5_check_claim_gate_review_cases before insert on review_cases
+create trigger v5_check_claim_gate before insert on review_cases
 for each row execute function check_claim_gate();
 
-create trigger v5_check_claim_gate_claim_decisions before insert on claim_decisions
+create trigger v5_check_claim_gate before insert on claim_decisions
 for each row execute function check_claim_gate();
 
-create trigger v5_check_claim_gate_claim_calculations before insert on claim_calculations
+create trigger v5_check_claim_gate before insert on claim_calculations
 for each row execute function check_claim_gate();
 
-create trigger iso_coverage_assessments before insert on coverage_assessments
+create trigger iso before insert on coverage_assessments
 for each row execute function require_serializable();
 
-create trigger v5_check_claim_gate_coverage_assessments before insert on coverage_assessments
+create trigger v5_check_claim_gate before insert on coverage_assessments
 for each row execute function check_claim_gate();
 
-create trigger iso_claim_targets before insert on claim_targets
+create trigger iso before insert on claim_targets
 for each row execute function require_serializable();
 
-create trigger v5_check_claim_gate_claim_targets before insert on claim_targets
+create trigger v5_check_claim_gate before insert on claim_targets
 for each row execute function check_claim_gate();
 
-create trigger iso_claim_identities before insert on claim_identities
+create trigger iso before insert on claim_identities
 for each row execute function require_serializable();
 
-create trigger v5_check_claim_gate_claim_identities before insert on claim_identities
+create trigger v5_check_claim_gate before insert on claim_identities
 for each row execute function check_claim_gate();
 
-create trigger v5_check_claim_gate_claim_review_units before insert or update on claim_review_units
+create trigger v5_check_claim_gate before insert or update on claim_review_units
 for each row execute function check_claim_gate();
 
-create constraint trigger v5_check_completion_claim_events after insert on claim_events deferrable initially deferred
+create constraint trigger v5_check_completion after insert on claim_events deferrable initially deferred
 for each row execute function check_completion();
 
-create constraint trigger v5_check_completion_review_unit_events after insert on review_unit_events deferrable initially deferred
+create constraint trigger v5_check_completion after insert on review_unit_events deferrable initially deferred
 for each row execute function check_completion();
 
-create trigger iso_reserve_movements before insert on reserve_movements
+create trigger iso before insert on reserve_movements
 for each row execute function require_serializable();
 
-create trigger v5_gate_followup_reserve_movements before insert on reserve_movements
+create trigger v5_gate_followup before insert on reserve_movements
 for each row execute function gate_followup();
 
-create trigger v5_gate_followup_settlement_adjustments before insert on settlement_adjustments
+create trigger v5_gate_followup before insert on settlement_adjustments
 for each row execute function gate_followup();
 
-create trigger v5_gate_followup_payout_reversals before insert on payout_reversals
+create trigger v5_gate_followup before insert on payout_reversals
 for each row execute function gate_followup();
 
-create trigger v5_gate_followup_instruction_lines before insert on instruction_lines
+create trigger v5_gate_followup before insert on instruction_lines
 for each row execute function gate_followup();
 
-create trigger iso_item_review_units before insert or delete on item_review_units
+create trigger iso before insert or delete on item_review_units
 for each row execute function require_serializable();
 
-create trigger v5_gate_followup_item_review_units before insert or delete on item_review_units
+create trigger v5_gate_followup before insert or delete on item_review_units
 for each row execute function gate_followup();
 
-create trigger iso_review_unit_losses before insert or delete on review_unit_losses
+create trigger iso before insert or delete on review_unit_losses
 for each row execute function require_serializable();
 
-create trigger v5_gate_followup_review_unit_losses before insert or delete on review_unit_losses
+create trigger v5_gate_followup before insert or delete on review_unit_losses
 for each row execute function gate_followup();
 
-create trigger iso_coverage_effectivity before insert on coverage_effectivity
+create trigger iso before insert on coverage_effectivity
 for each row execute function require_serializable();
 
-create trigger v5_gate_followup_coverage_effectivity before insert on coverage_effectivity
+create trigger v5_gate_followup before insert on coverage_effectivity
 for each row execute function gate_followup();
 
 create function fixed_allocation_context() returns trigger language plpgsql as $$
 begin
-    if tg_table_name='recovery_sources' then
-        if exists(select 1 from decision_recoveries x join decision_seals s using(decision_id)
-                  where x.recovery_id=new.recovery_id) then raise exception 'Recovery sealed'; end if;
-    elsif tg_table_name='collection_authorities' then
-        if exists(select 1 from payment_events where instruction_id=new.instruction_id)
-           or exists(select 1 from payouts where instruction_id=new.instruction_id) then
-            raise exception 'Authorization too late';
-        end if;
-    elsif tg_table_name='claim_targets' then
-        if not exists(select 1 from policy_claims c join policy_coverages g using(policy_id)
-            join coverage_subjects t using(coverage_id) where c.claim_id=new.claim_id
-            and t.subject_id=new.subject_id) then
-            raise exception 'Unknown insured target for policy';
-        end if;
+  if tg_table_name='recovery_sources' then
+    if exists(select 1 from decision_recoveries x join allocation_seals s using(decision_id)
+         where x.recovery_id=new.recovery_id) then raise exception 'Recovery sealed'; end if;
+  elsif tg_table_name='collection_authorities' then
+    if exists(select 1 from payment_events where instruction_id=new.instruction_id)
+      or exists(select 1 from payouts where instruction_id=new.instruction_id) then
+      raise exception 'Authorization too late';
     end if;
-    return new;
+  elsif tg_table_name='claim_targets' then
+    if not exists(select 1 from policy_claims c join policy_coverages g using(policy_id)
+      join coverage_subjects t using(coverage_id) where c.claim_id=new.claim_id
+      and t.subject_id=new.subject_id) then
+      raise exception 'Unknown insured target for policy';
+    end if;
+  end if;
+  return new;
 end;
 $$;
 
 create trigger freeze_sources before insert on recovery_sources
 for each row execute function fixed_allocation_context();
-create trigger iso_collection_authorities before insert on collection_authorities
+create trigger iso before insert on collection_authorities
 for each row execute function require_serializable();
 create trigger authorize_before_sending before insert on collection_authorities
 for each row execute function fixed_allocation_context();
@@ -15110,208 +15365,208 @@ for each row execute function fixed_allocation_context();
 
 create function validate_scope() returns trigger language plpgsql as $$
 declare
-    e claim_review_units%rowtype;
-    s limit_scopes%rowtype;
+  e claim_review_units%rowtype;
+  s limit_scopes%rowtype;
 begin
-    select * into strict s from limit_scopes where scope_ref=new.scope_ref;
-    if not exists(select 1 from limit_programs where program_ref=new.program_ref and scope_kind=s.scope_kind) then
-        raise exception 'Scope mismatch';
-    end if;
-    if tg_table_name='limit_accounts' then
-        if exists(select 1 from limit_accounts a where a.scope_ref=s.scope_ref and a.program_ref=new.program_ref
-           and daterange(a.valid_from,a.valid_until,'[)') && daterange(new.valid_from,new.valid_until,'[)')) then
-            raise exception 'Overlapping account period';
-        end if;
-        return new;
-    end if;
-    select * into strict e from claim_review_units where review_unit_id=new.review_unit_id;
-    if not exists(select 1 from coverage_limits c where c.coverage_id=e.coverage_id
-       and c.benefit_ref=e.benefit_ref and c.program_ref=new.program_ref)
-       or (s.subject_id is not null and s.subject_id<>e.subject_id)
-       or (s.incident_id is not null and not exists(select 1 from review_unit_incidents x
-           where x.review_unit_id=e.review_unit_id and x.incident_id=s.incident_id))
-       or (s.party_id is not null and s.party_id is distinct from insured_person(e.review_unit_id))
-       or exists(select 1 from claim_calculations r where r.review_unit_id=e.review_unit_id) then
-        raise exception 'Wrong or late account assignment';
+  select * into strict s from limit_scopes where scope_ref=new.scope_ref;
+  if not exists(select 1 from limit_programs where program_ref=new.program_ref and scope_kind=s.scope_kind) then
+    raise exception 'Scope mismatch';
+  end if;
+  if tg_table_name='limit_accounts' then
+    if exists(select 1 from limit_accounts a where a.scope_ref=s.scope_ref and a.program_ref=new.program_ref
+      and daterange(a.valid_from,a.valid_until,'[)') && daterange(new.valid_from,new.valid_until,'[)')) then
+      raise exception 'Overlapping account period';
     end if;
     return new;
+  end if;
+  select * into strict e from claim_review_units where review_unit_id=new.review_unit_id;
+  if not exists(select 1 from coverage_limits c where c.coverage_id=e.coverage_id
+    and c.benefit_ref=e.benefit_ref and c.program_ref=new.program_ref)
+    or (s.subject_id is not null and s.subject_id<>e.subject_id)
+    or (s.incident_id is not null and not exists(select 1 from review_unit_incidents x
+      where x.review_unit_id=e.review_unit_id and x.incident_id=s.incident_id))
+    or (s.party_id is not null and s.party_id is distinct from insured_person(e.review_unit_id))
+    or exists(select 1 from claim_calculations r where r.review_unit_id=e.review_unit_id) then
+    raise exception 'Wrong or late account assignment';
+  end if;
+  return new;
 end;
 $$;
 
 create function check_run_context() returns trigger language plpgsql as $$
 declare
-    r claim_calculations%rowtype;
-    e claim_review_units%rowtype;
-    person_key uuid;
+  r claim_calculations%rowtype;
+  e claim_review_units%rowtype;
+  person_key uuid;
 begin
-    select * into strict r from claim_calculations where run_id=new.run_id;
-    select * into strict e from claim_review_units where review_unit_id=r.review_unit_id;
-    person_key:=insured_person(e.review_unit_id);
-    if not exists(select 1 from evidence_records where evidence_id=r.snapshot_id and received_at<=r.knowledge_at)
-       or exists(select 1 from run_basis_dates x join evidence_records y using(evidence_id)
-                 where x.run_id=r.run_id and y.received_at>r.knowledge_at)
-       or exists(select 1 from review_unit_scopes s join evidence_records z using(evidence_id)
-                 where s.review_unit_id=e.review_unit_id and z.received_at>r.knowledge_at)
-       or not exists(select 1 from run_incidents where run_id=r.run_id)
-          and not exists(select 1 from benefit_due_events where review_unit_id=e.review_unit_id) then
-        raise exception 'Missing occurrence, due event or timely snapshot';
-    end if;
-    if not exists(select 1 from benefit_occurrences o join evidence_records v on v.evidence_id=o.basis_id
-        where o.claim_id=e.claim_id and o.coverage_id=e.coverage_id and o.benefit_ref=e.benefit_ref
-          and o.subject_id=e.subject_id and o.occurrence_ref=e.occurrence_ref and v.received_at<=r.knowledge_at) then
-        raise exception 'Occurrence unknown at calculation cutoff'; end if;
-    if exists(select 1 from claim_identities j where j.claim_id=e.claim_id and j.reviewed_at<=r.knowledge_at)
-       and not exists(select 1 from run_identities x where x.run_id=r.run_id) then
-        raise exception 'Explicitly select identity findings';
-    end if;
-    if exists(select 1 from run_identities x join identity_reviews y using(identity_entry_id,reviewed_at)
-       where x.run_id=r.run_id and (y.party_id is null or y.reviewed_at>r.knowledge_at
-         or not exists(select 1 from claim_identities j where j.claim_id=e.claim_id
-            and j.identity_entry_id=x.identity_entry_id and j.reviewed_at=x.reviewed_at))) then
-        raise exception 'Invalid identity version';
-    end if;
-    if exists(select 1 from benefit_eligibility_periods p join claim_calculations earlier using(run_id)
-        join claim_decisions v on v.run_id=earlier.run_id where earlier.review_unit_id=e.review_unit_id)
-       and new.decision_code<>'DENIED' and not exists(select 1 from benefit_eligibility_periods p where p.run_id=r.run_id) then
-        raise exception 'Restate continuing benefit periods on revision';
-    end if;
-    if exists(select 1 from calculation_inputs i where i.run_id=r.run_id and not exists(
-         select 1 from input_evidence b where b.run_id=i.run_id and b.input_code=i.input_code and b.item_no=i.item_no)) then
-        raise exception 'Missing input provenance';
-    end if;
-    if exists(select 1 from benefit_term_applications a where a.coverage_id=e.coverage_id and a.benefit_ref=e.benefit_ref
-          and not exists(select 1 from run_terms t where t.run_id=r.run_id and t.modifier_id=a.modifier_id))
-       or exists(select 1 from run_terms t where t.run_id=r.run_id and (
-          not exists(select 1 from benefit_term_applications a where a.coverage_id=e.coverage_id
-             and a.benefit_ref=e.benefit_ref and a.modifier_id=t.modifier_id)
-          or (t.result_code='APPLIED' and coverage_status(t.modifier_id,run_day(r.run_id,'COVERAGE'),r.knowledge_at,r.run_id)
-              is distinct from 'ACTIVE')))
-       or exists(select 1 from (select modifier_id from run_terms where run_id=r.run_id and result_code='APPLIED') t
-          full join (select modifier_id from rule_modifiers where rule_version_id=r.rule_version_id) m using(modifier_id)
-          where t.modifier_id is null or m.modifier_id is null) then
-        raise exception 'Incorrect modifier set';
-    end if;
-    if exists(select 1 from required_reviews q where q.rule_version_id=r.rule_version_id and
-        (select x.result_code from run_reviews x where x.run_id=r.run_id and x.stage_code=q.stage_code
-         order by x.step_no desc limit 1) is distinct from 'AUTHORIZED')
-       or exists(select 1 from run_reviews x where x.run_id=r.run_id and x.actor_ref=r.prepared_by
-          and x.result_code='AUTHORIZED') then raise exception 'Approval incomplete or self-approved'; end if;
-    if new.decision_code<>'DENIED' and exists(select 1 from run_group_basis g join party_assignments j using(assignment_id)
-       join group_coverage_units u on u.unit_id=j.unit_id and u.coverage_id=e.coverage_id
-       where g.run_id=r.run_id and not exists(select 1 from plan_benefits b where b.plan_ref=u.plan_ref
-          and b.coverage_id=e.coverage_id and b.benefit_ref=e.benefit_ref)) then raise exception 'Plan excludes item'; end if;
-    if new.decision_code<>'DENIED' and coalesce(new.cash_entitlement,0)>0 and exists(select 1 from coverage_benefits z
-       where z.coverage_id=e.coverage_id and z.benefit_ref=e.benefit_ref and z.expense_pool is not null)
-       and not exists(select 1 from run_expenses x where x.run_id=r.run_id) then
-        raise exception 'Missing expense recognition';
-    end if;
-    if exists(select 1 from run_expenses x where x.run_id=r.run_id) and not exists(select 1 from coverage_benefits z where z.coverage_id=e.coverage_id and z.benefit_ref=e.benefit_ref and z.expense_pool is not null) then raise exception 'Contract must define reimbursement pool'; end if;
-    if exists(select 1 from run_expenses x join medical_encounters m using(encounter_id)
-       join incident_parties p on p.incident_party_id=m.incident_party_id
-       where x.run_id=r.run_id and (((p.party_id=insured_person(e.review_unit_id) or exists(select 1 from affected_parties h join subject_liabilities l on l.subject_id=e.subject_id where h.review_unit_id=e.review_unit_id and h.incident_party_id=p.incident_party_id))) is not true
-          or not exists(select 1 from run_incidents i join incident_revisions v using(revision_id)
-                         where i.run_id=x.run_id and v.incident_id=p.incident_id)
-          or not exists(select 1 from item_receipt_lines l join item_review_units h using(item_id)
-                         where h.review_unit_id=e.review_unit_id and l.receipt_ref=x.receipt_ref and l.line_no=x.line_no))) then
-        raise exception 'Expense not attributable to request, person and incident';
-    end if;
-    return new;
+  select * into strict r from claim_calculations where run_id=new.run_id;
+  select * into strict e from claim_review_units where review_unit_id=r.review_unit_id;
+  person_key:=insured_person(e.review_unit_id);
+  if not exists(select 1 from evidence_records where evidence_id=r.snapshot_id and received_at<=r.knowledge_at)
+    or exists(select 1 from run_basis_dates x join evidence_records y using(evidence_id)
+         where x.run_id=r.run_id and y.received_at>r.knowledge_at)
+    or exists(select 1 from review_unit_scopes s join evidence_records z using(evidence_id)
+         where s.review_unit_id=e.review_unit_id and z.received_at>r.knowledge_at)
+    or not exists(select 1 from run_incidents where run_id=r.run_id)
+     and not exists(select 1 from benefit_due_events where review_unit_id=e.review_unit_id) then
+    raise exception 'Missing occurrence, due event or timely snapshot';
+  end if;
+  if not exists(select 1 from benefit_occurrences o join evidence_records v on v.evidence_id=o.basis_id
+    where o.claim_id=e.claim_id and o.coverage_id=e.coverage_id and o.benefit_ref=e.benefit_ref
+     and o.subject_id=e.subject_id and o.occurrence_ref=e.occurrence_ref and v.received_at<=r.knowledge_at) then
+    raise exception 'Occurrence unknown at calculation cutoff'; end if;
+  if exists(select 1 from claim_identities j where j.claim_id=e.claim_id and j.reviewed_at<=r.knowledge_at)
+    and not exists(select 1 from run_identities x where x.run_id=r.run_id) then
+    raise exception 'Explicitly select identity findings';
+  end if;
+  if exists(select 1 from run_identities x join identity_reviews y using(identity_entry_id,reviewed_at)
+    where x.run_id=r.run_id and (y.party_id is null or y.reviewed_at>r.knowledge_at
+     or not exists(select 1 from claim_identities j where j.claim_id=e.claim_id
+      and j.identity_entry_id=x.identity_entry_id and j.reviewed_at=x.reviewed_at))) then
+    raise exception 'Invalid identity version';
+  end if;
+  if exists(select 1 from benefit_eligibility_periods p join claim_calculations earlier using(run_id)
+    join claim_decisions v on v.run_id=earlier.run_id where earlier.review_unit_id=e.review_unit_id)
+    and new.decision_code<>'DENIED' and not exists(select 1 from benefit_eligibility_periods p where p.run_id=r.run_id) then
+    raise exception 'Restate continuing benefit periods on revision';
+  end if;
+  if exists(select 1 from calculation_inputs i where i.run_id=r.run_id and not exists(
+     select 1 from input_evidence b where b.run_id=i.run_id and b.input_code=i.input_code and b.item_no=i.item_no)) then
+    raise exception 'Missing input provenance';
+  end if;
+  if exists(select 1 from benefit_term_applications a where a.coverage_id=e.coverage_id and a.benefit_ref=e.benefit_ref
+     and not exists(select 1 from run_terms t where t.run_id=r.run_id and t.modifier_id=a.modifier_id))
+    or exists(select 1 from run_terms t where t.run_id=r.run_id and (
+     not exists(select 1 from benefit_term_applications a where a.coverage_id=e.coverage_id
+       and a.benefit_ref=e.benefit_ref and a.modifier_id=t.modifier_id)
+     or (t.result_code='APPLIED' and coverage_status(t.modifier_id,run_day(r.run_id,'COVERAGE'),r.knowledge_at,r.run_id)
+       is distinct from 'ACTIVE')))
+    or exists(select 1 from (select modifier_id from run_terms where run_id=r.run_id and result_code='APPLIED') t
+     full join (select modifier_id from rule_modifiers where rule_version_id=r.rule_version_id) m using(modifier_id)
+     where t.modifier_id is null or m.modifier_id is null) then
+    raise exception 'Incorrect modifier set';
+  end if;
+  if exists(select 1 from required_reviews q where q.rule_version_id=r.rule_version_id and
+    (select x.result_code from run_reviews x where x.run_id=r.run_id and x.stage_code=q.stage_code
+     order by x.step_no desc limit 1) is distinct from 'AUTHORIZED')
+    or exists(select 1 from run_reviews x where x.run_id=r.run_id and x.actor_ref=r.prepared_by
+     and x.result_code='AUTHORIZED') then raise exception 'Approval incomplete or self-approved'; end if;
+  if new.decision_code<>'DENIED' and exists(select 1 from run_group_basis g join party_assignments j using(assignment_id)
+    join group_coverage_units u on u.unit_id=j.unit_id and u.coverage_id=e.coverage_id
+    where g.run_id=r.run_id and not exists(select 1 from plan_benefits b where b.plan_ref=u.plan_ref
+     and b.coverage_id=e.coverage_id and b.benefit_ref=e.benefit_ref)) then raise exception 'Plan excludes item'; end if;
+  if new.decision_code<>'DENIED' and coalesce(new.cash_entitlement,0)>0 and exists(select 1 from coverage_benefits z
+    where z.coverage_id=e.coverage_id and z.benefit_ref=e.benefit_ref and z.expense_pool is not null)
+    and not exists(select 1 from run_expenses x where x.run_id=r.run_id) then
+    raise exception 'Missing expense recognition';
+  end if;
+  if exists(select 1 from run_expenses x where x.run_id=r.run_id) and not exists(select 1 from coverage_benefits z where z.coverage_id=e.coverage_id and z.benefit_ref=e.benefit_ref and z.expense_pool is not null) then raise exception 'Contract must define reimbursement pool'; end if;
+  if exists(select 1 from run_expenses x join medical_encounters m using(encounter_id)
+    join incident_parties p on p.incident_party_id=m.incident_party_id
+    where x.run_id=r.run_id and (((p.party_id=insured_person(e.review_unit_id) or exists(select 1 from affected_parties h join subject_liabilities l on l.subject_id=e.subject_id where h.review_unit_id=e.review_unit_id and h.incident_party_id=p.incident_party_id))) is not true
+     or not exists(select 1 from run_incidents i join incident_revisions v using(revision_id)
+             where i.run_id=x.run_id and v.incident_id=p.incident_id)
+     or not exists(select 1 from item_receipt_lines l join item_review_units h using(item_id)
+             where h.review_unit_id=e.review_unit_id and l.receipt_ref=x.receipt_ref and l.line_no=x.line_no))) then
+    raise exception 'Expense not attributable to request, person and incident';
+  end if;
+  return new;
 end;
 $$;
 
 create function installment_payable(iid uuid) returns boolean language sql stable as $$
-    select coalesce((select state_code from installment_events x where x.installment_id=iid
-                     order by event_no desc limit 1),'RELEASED')='RELEASED'
-       and (not exists(select 1 from benefit_eligibility_periods p where p.run_id=latest.run_id)
-            or exists(select 1 from benefit_eligibility_periods p where p.run_id=latest.run_id
-                      and p.state_code<>'SUSPENDED' and daterange(p.valid_from,p.valid_until,'[)') @> i.entitlement_on))
-       and latest.decision_code<>'DENIED'
-    from benefit_installments i join awarded_benefits b using(benefit_id)
-    join claim_decisions d using(decision_id) join claim_calculations r using(run_id)
-    cross join lateral (select x.run_id,x.decision_code from claim_calculations j join claim_decisions x using(run_id)
-         where j.review_unit_id=r.review_unit_id order by x.decided_at desc limit 1) latest
-    where i.installment_id=iid
+  select coalesce((select state_code from installment_events x where x.installment_id=iid
+           order by event_no desc limit 1),'RELEASED')='RELEASED'
+    and (not exists(select 1 from benefit_eligibility_periods p where p.run_id=latest.run_id)
+      or exists(select 1 from benefit_eligibility_periods p where p.run_id=latest.run_id
+           and p.state_code<>'SUSPENDED' and daterange(p.valid_from,p.valid_until,'[)') @> i.entitlement_on))
+    and latest.decision_code<>'DENIED'
+  from benefit_installments i join awarded_benefits b using(benefit_id)
+  join v_allocation_versions d using(decision_id) join claim_calculations r using(run_id)
+  cross join lateral (select x.run_id,x.decision_code from claim_calculations j join claim_decisions x using(run_id)
+     where j.review_unit_id=r.review_unit_id order by x.decided_at desc limit 1) latest
+  where i.installment_id=iid
 $$;
 
 create function protect_payment() returns trigger language plpgsql as $$
 begin
-    if tg_table_name='installment_events' then
-        if new.event_no<>(select coalesce(max(event_no),0)+1 from installment_events where installment_id=new.installment_id)
-          or exists(select 1 from installment_events where installment_id=new.installment_id and state_code='CANCELLED')
-          or exists(select 1 from benefit_allocations a join v_allocation_balance v using(allocation_id)
-                 where a.installment_id=new.installment_id and (v.principal_pending<>0
-                 or (new.state_code='CANCELLED' and v.principal_open<>0))) then
-            raise exception 'Resolve pending payment or balance before changing installment';
-        end if;
-    elsif tg_table_name='instruction_lines' then
-        if not exists(select 1 from benefit_allocations a where a.allocation_id=new.allocation_id
-                      and (new.interest_amount=new.reserved_amount or installment_payable(a.installment_id))) then raise exception 'Payment suspended'; end if;
-    elsif tg_table_name='payouts' then
-        if exists(select 1 from instruction_lines l join benefit_allocations a using(allocation_id)
-                  where l.instruction_id=new.instruction_id and l.reserved_amount>l.interest_amount and installment_payable(a.installment_id) is not true)
-            then raise exception 'Reconcile suspended payment before posting'; end if;
-    elsif tg_table_name='settlement_adjustments' then
-        if new.adjustment_code<>'REVISION' and not exists(select 1 from settlement_authorizations x
-          where x.authorization_ref=new.adjustment_ref and x.allocation_id=new.allocation_id
-            and x.adjustment_code=new.adjustment_code and x.amount=new.amount) then
-            raise exception 'Missing exact authorized adjustment';
-        end if;
-    elsif tg_table_name='reserve_movements' then
-        if exists(select 1 from (select sum(sum(delta_amount)) over(order by posted_on) balance
-             from reserve_movements where reserve_line_id=new.reserve_line_id group by posted_on) x
-             where balance<0) then raise exception 'Negative daily reserve'; end if;
-    else
-        if exists(select 1 from payment_instructions q join instruction_lines l using(instruction_id)
-          join benefit_allocations a using(allocation_id) join benefit_installments i using(installment_id)
-          join awarded_benefits b using(benefit_id) join claim_decisions d using(decision_id) join claim_calculations r using(run_id)
-          join claim_review_units e using(review_unit_id) join policy_claims c using(claim_id)
-          left join fx_confirmations f on f.instruction_id=q.instruction_id
-          where q.instruction_id=new.instruction_id
-          group by c.currency_code,q.currency_code,q.requested_amount,f.rate,f.rounding_scale
-          having (c.currency_code=q.currency_code and f.rate is not null)
-             or (c.currency_code<>q.currency_code and (f.rate is null
-                 or round(sum(l.reserved_amount)*f.rate,f.rounding_scale)<>q.requested_amount))) then
-            raise exception 'Invalid FX confirmation';
-        end if;
+  if tg_table_name='installment_events' then
+    if new.event_no<>(select coalesce(max(event_no),0)+1 from installment_events where installment_id=new.installment_id)
+     or exists(select 1 from installment_events where installment_id=new.installment_id and state_code='CANCELLED')
+     or exists(select 1 from benefit_allocations a join v_allocation_balance v using(allocation_id)
+         where a.installment_id=new.installment_id and (v.principal_pending<>0
+         or (new.state_code='CANCELLED' and v.principal_open<>0))) then
+      raise exception 'Resolve pending payment or balance before changing installment';
     end if;
-    return new;
+  elsif tg_table_name='instruction_lines' then
+    if not exists(select 1 from benefit_allocations a where a.allocation_id=new.allocation_id
+           and (new.interest_amount=new.reserved_amount or installment_payable(a.installment_id))) then raise exception 'Payment suspended'; end if;
+  elsif tg_table_name='payouts' then
+    if exists(select 1 from instruction_lines l join benefit_allocations a using(allocation_id)
+         where l.instruction_id=new.instruction_id and l.reserved_amount>l.interest_amount and installment_payable(a.installment_id) is not true)
+      then raise exception 'Reconcile suspended payment before posting'; end if;
+  elsif tg_table_name='settlement_adjustments' then
+    if new.adjustment_code<>'REVISION' and not exists(select 1 from settlement_authorizations x
+     where x.authorization_ref=new.adjustment_ref and x.allocation_id=new.allocation_id
+      and x.adjustment_code=new.adjustment_code and x.amount=new.amount) then
+      raise exception 'Missing exact authorized adjustment';
+    end if;
+  elsif tg_table_name='reserve_movements' then
+    if exists(select 1 from (select sum(sum(delta_amount)) over(order by posted_on) balance
+       from reserve_movements where reserve_line_id=new.reserve_line_id group by posted_on) x
+       where balance<0) then raise exception 'Negative daily reserve'; end if;
+  else
+    if exists(select 1 from payment_instructions q join instruction_lines l using(instruction_id)
+     join benefit_allocations a using(allocation_id) join benefit_installments i using(installment_id)
+     join awarded_benefits b using(benefit_id) join v_allocation_versions d using(decision_id) join claim_calculations r using(run_id)
+     join claim_review_units e using(review_unit_id) join policy_claims c using(claim_id)
+     left join fx_confirmations f on f.instruction_id=q.instruction_id
+     where q.instruction_id=new.instruction_id
+     group by c.currency_code,q.currency_code,q.requested_amount,f.rate,f.rounding_scale
+     having (c.currency_code=q.currency_code and f.rate is not null)
+       or (c.currency_code<>q.currency_code and (f.rate is null
+         or round(sum(l.reserved_amount)*f.rate,f.rounding_scale)<>q.requested_amount))) then
+      raise exception 'Invalid FX confirmation';
+    end if;
+  end if;
+  return new;
 end;
 $$;
 
 create function check_direction() returns trigger language plpgsql as $$
 declare
-    target uuid;
+  target uuid;
 begin
-    select review_unit_id into strict target from v_decision_delta where decision_id=new.decision_id;
-    if exists(select 1 from benefit_allocations a join v_allocation_balance x using(allocation_id)
-       join benefit_installments i using(installment_id) join awarded_benefits b using(benefit_id)
-       join claim_decisions d using(decision_id) join claim_calculations r using(run_id)
-       where r.review_unit_id=target and x.principal_pending>0 and installment_payable(i.installment_id) is not true) then
-        raise exception 'Resolve pending transfers before suspending an obligation';
-    end if;
-    if exists(select 1 from period_rights p join benefit_obligations o using(obligation_id)
-       where p.decision_id=new.decision_id and o.review_unit_id<>target)
-    or exists(select 1 from awarded_benefits b join benefit_installments i using(benefit_id) join benefit_obligations o using(obligation_id)
-       where b.decision_id=new.decision_id and o.review_unit_id<>target)
-    or exists(select 1 from beneficiary_findings f where f.decision_id=new.decision_id
-       and coalesce(f.right_amount,0)<>coalesce((select sum(p.amount) from period_rights p where p.decision_id=f.decision_id and p.beneficiary_id=f.beneficiary_id),0))
-    or exists(with expected as (
-       select p.beneficiary_id,p.obligation_id,sum(case when p.decision_id=new.decision_id then p.amount else -p.amount end) as qty
-       from period_rights p join claim_decisions d on d.decision_id=new.decision_id
-       where p.decision_id in (d.decision_id,d.prior_decision_id) group by p.beneficiary_id,p.obligation_id)
-       select 1 from expected f full join (select * from v_period_postings where decision_id=new.decision_id) x using(beneficiary_id,obligation_id)
-       where coalesce(f.qty,0)<>coalesce(x.booked,0) or coalesce(x.increases,0)<>greatest(coalesce(f.qty,0),0))
-    or exists(select 1 from awarded_benefits nb join benefit_installments ni using(benefit_id) join benefit_allocations na using(installment_id)
-       join benefit_allocations oa on oa.beneficiary_id=na.beneficiary_id join benefit_installments oi on oi.installment_id=oa.installment_id
-       join v_recovery_open rs on rs.allocation_id=oa.allocation_id join claim_recoveries rr on rr.recovery_id=rs.recovery_id
-       where nb.decision_id=new.decision_id and oi.obligation_id=ni.obligation_id and rr.review_unit_id=target
-       and rs.uncollected>0)
-    or exists(select 1 from decision_recoveries d join recovery_sources z using(recovery_id)
-       join benefit_allocations a using(allocation_id) join v_allocation_balance v using(allocation_id)
-       where d.decision_id=new.decision_id and (v.principal_pending>0 or v.principal_open>0))
-    then raise exception 'Reconcile by beneficiary and entitlement date before collection';
-    end if;
-    return new;
+  select review_unit_id into strict target from v_allocation_delta where decision_id=new.decision_id;
+  if exists(select 1 from benefit_allocations a join v_allocation_balance x using(allocation_id)
+    join benefit_installments i using(installment_id) join awarded_benefits b using(benefit_id)
+    join v_allocation_versions d using(decision_id) join claim_calculations r using(run_id)
+    where r.review_unit_id=target and x.principal_pending>0 and installment_payable(i.installment_id) is not true) then
+    raise exception 'Resolve pending transfers before suspending an obligation';
+  end if;
+  if exists(select 1 from period_rights p join benefit_obligations o using(obligation_id)
+    where p.decision_id=new.decision_id and o.review_unit_id<>target)
+  or exists(select 1 from awarded_benefits b join benefit_installments i using(benefit_id) join benefit_obligations o using(obligation_id)
+    where b.decision_id=new.decision_id and o.review_unit_id<>target)
+  or exists(select 1 from beneficiary_findings f where f.decision_id=new.decision_id
+    and coalesce(f.right_amount,0)<>coalesce((select sum(p.amount) from period_rights p where p.decision_id=f.decision_id and p.beneficiary_id=f.beneficiary_id),0))
+  or exists(with expected as (
+    select p.beneficiary_id,p.obligation_id,sum(case when p.decision_id=new.decision_id then p.amount else -p.amount end) as qty
+    from period_rights p join v_allocation_versions d on d.decision_id=new.decision_id
+    where p.decision_id in (d.decision_id,d.prior_decision_id) group by p.beneficiary_id,p.obligation_id)
+    select 1 from expected f full join (select * from v_period_postings where decision_id=new.decision_id) x using(beneficiary_id,obligation_id)
+    where coalesce(f.qty,0)<>coalesce(x.booked,0) or coalesce(x.increases,0)<>greatest(coalesce(f.qty,0),0))
+  or exists(select 1 from awarded_benefits nb join benefit_installments ni using(benefit_id) join benefit_allocations na using(installment_id)
+    join benefit_allocations oa on oa.beneficiary_id=na.beneficiary_id join benefit_installments oi on oi.installment_id=oa.installment_id
+    join v_recovery_open rs on rs.allocation_id=oa.allocation_id join claim_recoveries rr on rr.recovery_id=rs.recovery_id
+    where nb.decision_id=new.decision_id and oi.obligation_id=ni.obligation_id and rr.review_unit_id=target
+    and rs.uncollected>0)
+  or exists(select 1 from decision_recoveries d join recovery_sources z using(recovery_id)
+    join benefit_allocations a using(allocation_id) join v_allocation_balance v using(allocation_id)
+    where d.decision_id=new.decision_id and (v.principal_pending>0 or v.principal_open>0))
+  then raise exception 'Reconcile by beneficiary and entitlement date before collection';
+  end if;
+  return new;
 end;
 $$;
 
@@ -15321,291 +15576,291 @@ where not exists(select 1 from claim_item_assignments a where a.item_id=i.item_i
 
 create function verify_dispatch() returns trigger language plpgsql as $$
 declare
-    cid uuid;
+  cid uuid;
 begin
-    if tg_table_name='item_review_units' then
-        select claim_id into strict cid from claim_review_units where review_unit_id=new.review_unit_id;
-    else
-        cid:=new.claim_id;
+  if tg_table_name='item_review_units' then
+    select claim_id into strict cid from claim_review_units where review_unit_id=new.review_unit_id;
+  else
+    cid:=new.claim_id;
+  end if;
+  if tg_table_name='benefit_occurrences' then
+    if not exists(select 1 from policy_claims c join policy_coverages g using(policy_id)
+     join claim_targets t using(claim_id) where c.claim_id=cid and g.coverage_id=new.coverage_id
+     and t.subject_id=new.subject_id) then raise exception 'Wrong occurrence scope'; end if;
+  elsif tg_table_name in ('item_review_units','coverage_assessments') then
+    if not exists(select 1 from claim_item_assignments where claim_id=cid and item_id=new.item_id) then
+      raise exception 'Assign item before reviewing';
     end if;
-    if tg_table_name='benefit_occurrences' then
-        if not exists(select 1 from policy_claims c join policy_coverages g using(policy_id)
-          join claim_targets t using(claim_id) where c.claim_id=cid and g.coverage_id=new.coverage_id
-          and t.subject_id=new.subject_id) then raise exception 'Wrong occurrence scope'; end if;
-    elsif tg_table_name in ('item_review_units','coverage_assessments') then
-        if not exists(select 1 from claim_item_assignments where claim_id=cid and item_id=new.item_id) then
-            raise exception 'Assign item before reviewing';
-        end if;
-    elsif tg_table_name='claim_events' then
-        if new.state_code='CLOSED' and exists(select 1 from coverage_assessments z where z.claim_id=cid and z.assessed_at>new.occurred_at) then raise exception 'Close time predates assessment'; end if;
-        if new.state_code='CLOSED' and exists(select 1 from claim_item_assignments a join submission_items i using(item_id)
-           where a.claim_id=cid and (exists(select 1 from v_unassigned_items u where u.submission_id=i.submission_id)
-             or not exists(select 1 from coverage_assessments z where z.claim_id=cid
-                     and z.item_id=a.item_id and z.assessed_at between a.assigned_at and new.occurred_at))) then
-            raise exception 'Unassigned sibling item or missing assessment';
-        end if;
+  elsif tg_table_name='claim_events' then
+    if new.state_code='CLOSED' and exists(select 1 from coverage_assessments z where z.claim_id=cid and z.assessed_at>new.occurred_at) then raise exception 'Close time predates assessment'; end if;
+    if new.state_code='CLOSED' and exists(select 1 from claim_item_assignments a join submission_items i using(item_id)
+      where a.claim_id=cid and (exists(select 1 from v_unassigned_items u where u.submission_id=i.submission_id)
+       or not exists(select 1 from coverage_assessments z where z.claim_id=cid
+           and z.item_id=a.item_id and z.assessed_at between a.assigned_at and new.occurred_at))) then
+      raise exception 'Unassigned sibling item or missing assessment';
     end if;
-    return new;
+  end if;
+  return new;
 end;
 $$;
 
 create function verify_resolution() returns trigger language plpgsql as $$
 begin
-    if tg_table_name='review_outcomes' then
-        if not exists(select 1 from review_evidence x join evidence_records y using(evidence_id)
-                      where x.review_id=new.review_id and y.received_at<=new.closed_at)
-           or exists(select 1 from review_cases c where c.review_id=new.review_id and c.review_kind='APPEAL'
-              and (new.result_code not in ('UPHELD','REVISED')
-               or (new.result_code='REVISED')<>(new.replacement_id is not null)
-               or (new.replacement_id is not null and not exists(select 1 from review_decisions x
-                  join claim_decisions d on d.prior_decision_id=x.decision_id join decision_seals s on s.decision_id=d.decision_id
-                  where x.review_id=c.review_id and d.decision_id=new.replacement_id
-                  and d.decided_at>=c.opened_at and s.sealed_at<=new.closed_at)))) then
-            raise exception 'Incomplete appeal outcome or supporting evidence';
-        end if;
-    elsif tg_table_name in ('review_evidence','review_decisions') then
-        if exists(select 1 from review_outcomes where review_id=new.review_id) then raise exception 'Review sealed'; end if;
-    else
-        if new.state_code='CLOSED' and exists(select 1 from claim_calculations r join claim_decisions d using(run_id)
-             where r.review_unit_id=new.review_unit_id and (
-             not exists(select 1 from decision_notices n join evidence_records z using(evidence_id)
-                         where n.decision_id=d.decision_id and z.received_at between d.decided_at and new.occurred_at)
-             or exists(select 1 from awarded_benefits b join premium_waivers w using(benefit_id)
-                where b.decision_id=d.decision_id and not exists(select 1 from waiver_events v
-                where v.benefit_id=w.benefit_id and v.premium_ref=w.premium_ref and v.starts_on=w.starts_on)))) then
-            raise exception 'Missing notification or waiver implementation';
-        end if;
+  if tg_table_name='review_outcomes' then
+    if not exists(select 1 from review_evidence x join evidence_records y using(evidence_id)
+           where x.review_id=new.review_id and y.received_at<=new.closed_at)
+      or exists(select 1 from review_cases c where c.review_id=new.review_id and c.review_kind='APPEAL'
+       and (new.result_code not in ('UPHELD','REVISED')
+        or (new.result_code='REVISED')<>(new.replacement_id is not null)
+        or (new.replacement_id is not null and not exists(select 1 from review_decisions x
+         join claim_decisions d on d.prior_decision_id=x.decision_id join decision_seals s on s.decision_id=d.decision_id
+         where x.review_id=c.review_id and d.decision_id=new.replacement_id
+         and d.decided_at>=c.opened_at and s.sealed_at<=new.closed_at)))) then
+      raise exception 'Incomplete appeal outcome or supporting evidence';
     end if;
-    return new;
+  elsif tg_table_name in ('review_evidence','review_decisions') then
+    if exists(select 1 from review_outcomes where review_id=new.review_id) then raise exception 'Review sealed'; end if;
+  else
+    if new.state_code='CLOSED' and exists(select 1 from claim_calculations r join claim_decisions d using(run_id)
+       where r.review_unit_id=new.review_unit_id and (
+       not exists(select 1 from decision_notices n join evidence_records z using(evidence_id)
+             where n.decision_id=d.decision_id and z.received_at between d.decided_at and new.occurred_at)
+       or exists(select 1 from awarded_benefits b join premium_waivers w using(benefit_id)
+        where b.decision_id in (select decision_id from allocation_decisions where award_id=d.decision_id) and not exists(select 1 from waiver_events v
+        where v.benefit_id=w.benefit_id and v.premium_ref=w.premium_ref and v.starts_on=w.starts_on)))) then
+      raise exception 'Missing notification or waiver implementation';
+    end if;
+  end if;
+  return new;
 end;
 $$;
 
-create trigger iso_run_basis_dates before insert on run_basis_dates
+create trigger iso before insert on run_basis_dates
 for each row execute function require_serializable();
 
-create trigger v6_guard_run_run_basis_dates before insert on run_basis_dates
+create trigger v6_guard_run before insert on run_basis_dates
 for each row execute function guard_run();
 
-create trigger iso_run_terms before insert on run_terms
+create trigger iso before insert on run_terms
 for each row execute function require_serializable();
 
-create trigger v6_guard_run_run_terms before insert on run_terms
+create trigger v6_guard_run before insert on run_terms
 for each row execute function guard_run();
 
-create trigger iso_run_identities before insert on run_identities
+create trigger iso before insert on run_identities
 for each row execute function require_serializable();
 
-create trigger v6_guard_run_run_identities before insert on run_identities
+create trigger v6_guard_run before insert on run_identities
 for each row execute function guard_run();
 
-create trigger iso_input_evidence before insert on input_evidence
+create trigger iso before insert on input_evidence
 for each row execute function require_serializable();
 
-create trigger v6_guard_run_input_evidence before insert on input_evidence
+create trigger v6_guard_run before insert on input_evidence
 for each row execute function guard_run();
 
-create trigger v6_freeze_basis_run_basis_dates before insert on run_basis_dates
+create trigger v6_freeze_basis before insert on run_basis_dates
 for each row execute function freeze_basis();
 
-create trigger iso_benefit_due_events before insert or update on benefit_due_events
+create trigger iso before insert or update on benefit_due_events
 for each row execute function require_serializable();
 
-create trigger v6_freeze_basis_benefit_due_events before insert or update on benefit_due_events
+create trigger v6_freeze_basis before insert or update on benefit_due_events
 for each row execute function freeze_basis();
 
-create trigger iso_member_eligibility before insert or update on member_eligibility
+create trigger iso before insert or update on member_eligibility
 for each row execute function require_serializable();
 
-create trigger v6_freeze_basis_member_eligibility before insert or update on member_eligibility
+create trigger v6_freeze_basis before insert or update on member_eligibility
 for each row execute function freeze_basis();
 
-create trigger iso_benefit_occurrences before insert on benefit_occurrences
+create trigger iso before insert on benefit_occurrences
 for each row execute function require_serializable();
 
-create trigger v6_check_claim_gate_benefit_occurrences before insert on benefit_occurrences
+create trigger v6_check_claim_gate before insert on benefit_occurrences
 for each row execute function check_claim_gate();
 
-create trigger iso_claim_item_assignments before insert on claim_item_assignments
+create trigger iso before insert on claim_item_assignments
 for each row execute function require_serializable();
 
-create trigger v6_check_claim_gate_claim_item_assignments before insert on claim_item_assignments
+create trigger v6_check_claim_gate before insert on claim_item_assignments
 for each row execute function check_claim_gate();
 
-create trigger v6_verify_dispatch_benefit_occurrences before insert on benefit_occurrences
+create trigger v6_verify_dispatch before insert on benefit_occurrences
 for each row execute function verify_dispatch();
 
-create trigger v6_verify_dispatch_item_review_units before insert on item_review_units
+create trigger v6_verify_dispatch before insert on item_review_units
 for each row execute function verify_dispatch();
 
-create trigger v6_verify_dispatch_coverage_assessments before insert on coverage_assessments
+create trigger v6_verify_dispatch before insert on coverage_assessments
 for each row execute function verify_dispatch();
 
-create trigger v6_verify_dispatch_claim_events before insert on claim_events
+create trigger v6_verify_dispatch before insert on claim_events
 for each row execute function verify_dispatch();
 
-create constraint trigger v6_verify_resolution_review_outcomes after insert on review_outcomes deferrable initially deferred
+create constraint trigger v6_verify_resolution after insert on review_outcomes deferrable initially deferred
 for each row execute function verify_resolution();
 
-create constraint trigger v6_verify_resolution_review_unit_events after insert on review_unit_events deferrable initially deferred
+create constraint trigger v6_verify_resolution after insert on review_unit_events deferrable initially deferred
 for each row execute function verify_resolution();
 
-create trigger iso_review_evidence before insert on review_evidence
+create trigger iso before insert on review_evidence
 for each row execute function require_serializable();
 
-create trigger v6_verify_resolution_review_evidence before insert on review_evidence
+create trigger v6_verify_resolution before insert on review_evidence
 for each row execute function verify_resolution();
 
-create trigger v6_verify_resolution_review_decisions before insert on review_decisions
+create trigger v6_verify_resolution before insert on review_decisions
 for each row execute function verify_resolution();
 
-create trigger v6_check_run_context_claim_decisions before insert on claim_decisions
+create trigger v6_check_run_context before insert on claim_decisions
 for each row execute function check_run_context();
 
-create trigger iso_limit_accounts before insert on limit_accounts
+create trigger iso before insert on limit_accounts
 for each row execute function require_serializable();
 
-create trigger v6_validate_scope_limit_accounts before insert on limit_accounts
+create trigger v6_validate_scope before insert on limit_accounts
 for each row execute function validate_scope();
 
-create trigger iso_review_unit_scopes before insert on review_unit_scopes
+create trigger iso before insert on review_unit_scopes
 for each row execute function require_serializable();
 
-create trigger v6_validate_scope_review_unit_scopes before insert on review_unit_scopes
+create trigger v6_validate_scope before insert on review_unit_scopes
 for each row execute function validate_scope();
 
-create trigger iso_installment_events before insert on installment_events
+create trigger iso before insert on installment_events
 for each row execute function require_serializable();
 
-create trigger v6_protect_payment_installment_events before insert on installment_events
+create trigger v6_protect_payment before insert on installment_events
 for each row execute function protect_payment();
 
-create constraint trigger v6_protect_payment_settlement_adjustments after insert on settlement_adjustments deferrable initially deferred
+create constraint trigger v6_protect_payment after insert on settlement_adjustments deferrable initially deferred
 for each row execute function protect_payment();
 
-create constraint trigger v6_protect_payment_instruction_lines after insert on instruction_lines deferrable initially deferred
+create constraint trigger v6_protect_payment after insert on instruction_lines deferrable initially deferred
 for each row execute function protect_payment();
 
-create constraint trigger v6_protect_payment_payouts after insert on payouts deferrable initially deferred
+create constraint trigger v6_protect_payment after insert on payouts deferrable initially deferred
 for each row execute function protect_payment();
 
-create constraint trigger v6_protect_payment_payment_instructions after insert on payment_instructions deferrable initially deferred
+create constraint trigger v6_protect_payment after insert on payment_instructions deferrable initially deferred
 for each row execute function protect_payment();
 
-create trigger iso_fx_confirmations before insert on fx_confirmations
+create trigger iso before insert on fx_confirmations
 for each row execute function require_serializable();
 
-create constraint trigger v6_protect_payment_fx_confirmations after insert on fx_confirmations deferrable initially deferred
+create constraint trigger v6_protect_payment after insert on fx_confirmations deferrable initially deferred
 for each row execute function protect_payment();
 
-create constraint trigger v6_protect_payment_reserve_movements after insert on reserve_movements deferrable initially deferred
+create constraint trigger v6_protect_payment after insert on reserve_movements deferrable initially deferred
 for each row execute function protect_payment();
 
-create trigger v6_check_direction_decision_seals before insert on decision_seals
+create trigger direction14 before insert on allocation_seals
 for each row execute function check_direction();
 
-create trigger iso_decision_notices before insert on decision_notices
+create trigger iso before insert on decision_notices
 for each row execute function require_serializable();
 
-create trigger iso_waiver_events before insert on waiver_events
+create trigger iso before insert on waiver_events
 for each row execute function require_serializable();
 
-create trigger iso_settlement_authorizations before insert on settlement_authorizations
+create trigger iso before insert on settlement_authorizations
 for each row execute function require_serializable();
 
-create trigger write_benefit_occurrences before update or delete on benefit_occurrences
+create trigger write before update or delete on benefit_occurrences
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_limit_programs before update or delete on limit_programs
+create trigger write before update or delete on limit_programs
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_limit_scopes before update or delete on limit_scopes
+create trigger write before update or delete on limit_scopes
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_review_unit_scopes before update or delete on review_unit_scopes
+create trigger write before update or delete on review_unit_scopes
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_claim_item_assignments before update or delete on claim_item_assignments
+create trigger write before update or delete on claim_item_assignments
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_claim_links before update or delete on claim_links
+create trigger write before update or delete on claim_links
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_run_basis_dates before update or delete on run_basis_dates
+create trigger write before update or delete on run_basis_dates
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_run_terms before update or delete on run_terms
+create trigger write before update or delete on run_terms
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_rule_modifiers before update or delete on rule_modifiers
+create trigger write before update or delete on rule_modifiers
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_input_evidence before update or delete on input_evidence
+create trigger write before update or delete on input_evidence
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_run_identities before update or delete on run_identities
+create trigger write before update or delete on run_identities
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_required_reviews before update or delete on required_reviews
+create trigger write before update or delete on required_reviews
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_plan_benefits before update or delete on plan_benefits
+create trigger write before update or delete on plan_benefits
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_review_evidence before update or delete on review_evidence
+create trigger write before update or delete on review_evidence
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_decision_notices before update or delete on decision_notices
+create trigger write before update or delete on decision_notices
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_installment_events before update or delete on installment_events
+create trigger write before update or delete on installment_events
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_waiver_events before update or delete on waiver_events
+create trigger write before update or delete on waiver_events
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_settlement_authorizations before update or delete on settlement_authorizations
+create trigger write before update or delete on settlement_authorizations
 for each row execute function enforce_row_write_mode('APPEND');
 
-create trigger write_fx_confirmations before update or delete on fx_confirmations
+create trigger write before update or delete on fx_confirmations
 for each row execute function enforce_row_write_mode('APPEND');
 
 create function preserve_ledger_basis() returns trigger language plpgsql as $$
 begin
-    if tg_table_name='review_unit_incidents' then
-        if exists(select 1 from review_unit_scopes x join limit_scopes s using(scope_ref)
-            where x.review_unit_id=old.review_unit_id and s.incident_id=old.incident_id)
-          then raise exception 'Incident owns an assigned limit'; end if;
-        return old;
-    elsif tg_table_name='coverage_assessments' then
-        if new.assessed_at<(select assigned_at from claim_item_assignments where
-            item_id=new.item_id and claim_id=new.claim_id) then raise exception 'Assessment before assignment'; end if;
-        if new.result_code='TRANSFERRED' and not exists(select 1 from claim_links k
-             join claim_item_assignments a on a.claim_id=k.related_id
-             where k.claim_id=new.claim_id and a.item_id=new.item_id)
-             then raise exception 'Missing receiving assignment'; end if;
-    elsif tg_table_name='claim_links' then
-        if exists(with recursive related(id) as (
-            select new.related_id union select k.related_id from claim_links k join related p on k.claim_id=p.id
-        ) select 1 from related where id=new.claim_id) then raise exception 'Case transfer cycle'; end if;
-    elsif tg_table_name='installment_events' then
-        if exists(select 1 from installment_events where installment_id=new.installment_id
-             and event_no=new.event_no-1 and state_code=new.state_code)
-           or (new.event_no=1 and new.state_code='RELEASED') then raise exception 'Invalid payment hold change'; end if;
-    elsif tg_table_name='benefit_eligibility_periods' then
-        if new.state_code='SUSPENDED' and exists(select 1 from claim_calculations r join claim_calculations earlier
-            on earlier.review_unit_id=r.review_unit_id join claim_decisions d on d.run_id=earlier.run_id
-            join awarded_benefits b using(decision_id) join benefit_installments i using(benefit_id)
-            join benefit_allocations a using(installment_id) join v_allocation_balance v using(allocation_id)
-            where r.run_id=new.run_id and v.principal_pending>0
-             and daterange(new.valid_from,new.valid_until,'[)') @> i.entitlement_on) then
-            raise exception 'Resolve pending bank transactions before suspension';
-        end if;
+  if tg_table_name='review_unit_incidents' then
+    if exists(select 1 from review_unit_scopes x join limit_scopes s using(scope_ref)
+      where x.review_unit_id=old.review_unit_id and s.incident_id=old.incident_id)
+     then raise exception 'Incident owns an assigned limit'; end if;
+    return old;
+  elsif tg_table_name='coverage_assessments' then
+    if new.assessed_at<(select assigned_at from claim_item_assignments where
+      item_id=new.item_id and claim_id=new.claim_id) then raise exception 'Assessment before assignment'; end if;
+    if new.result_code='TRANSFERRED' and not exists(select 1 from claim_links k
+       join claim_item_assignments a on a.claim_id=k.related_id
+       where k.claim_id=new.claim_id and a.item_id=new.item_id)
+       then raise exception 'Missing receiving assignment'; end if;
+  elsif tg_table_name='claim_links' then
+    if exists(with recursive related(id) as (
+      select new.related_id union select k.related_id from claim_links k join related p on k.claim_id=p.id
+    ) select 1 from related where id=new.claim_id) then raise exception 'Case transfer cycle'; end if;
+  elsif tg_table_name='installment_events' then
+    if exists(select 1 from installment_events where installment_id=new.installment_id
+       and event_no=new.event_no-1 and state_code=new.state_code)
+      or (new.event_no=1 and new.state_code='RELEASED') then raise exception 'Invalid payment hold change'; end if;
+  elsif tg_table_name='benefit_eligibility_periods' then
+    if new.state_code='SUSPENDED' and exists(select 1 from claim_calculations r join claim_calculations earlier
+      on earlier.review_unit_id=r.review_unit_id join v_allocation_versions d on d.run_id=earlier.run_id
+      join awarded_benefits b using(decision_id) join benefit_installments i using(benefit_id)
+      join benefit_allocations a using(installment_id) join v_allocation_balance v using(allocation_id)
+      where r.run_id=new.run_id and v.principal_pending>0
+       and daterange(new.valid_from,new.valid_until,'[)') @> i.entitlement_on) then
+      raise exception 'Resolve pending bank transactions before suspension';
     end if;
-    return new;
+  end if;
+  return new;
 end;
 $$;
 
-create trigger iso_claim_links before insert on claim_links
+create trigger iso before insert on claim_links
 for each row execute function require_serializable();
 create trigger enforce_case_link before insert on claim_links
 for each row execute function preserve_ledger_basis();
@@ -15621,57 +15876,57 @@ for each row execute function preserve_ledger_basis();
 create function validate_history8() returns trigger language plpgsql as $$
 begin
  if tg_table_name='assessment_relations' then
-  if exists(select 1 from run_assessments where determination_id=new.replacement_id)
-    or not exists(select 1 from v_assessments a join v_assessments b using(assessment_case_id)
-      where a.determination_id=new.previous_id and b.determination_id=new.replacement_id and b.assessed_at>a.assessed_at
-      and (new.relation_type not in ('PROGRESSION','CONFIRMATION','REASSESSMENT') or b.effective_on>=a.effective_on)
-      and (new.relation_type<>'CONFIRMATION' or b.result_code=a.result_code)
-      and (new.relation_type='REVOCATION')=(b.result_code='REVOKED'))
-  then raise exception 'Invalid or frozen assessment relation'; end if;
+ if exists(select 1 from run_assessments where determination_id=new.replacement_id)
+  or not exists(select 1 from v_assessments a join v_assessments b using(assessment_case_id)
+   where a.determination_id=new.previous_id and b.determination_id=new.replacement_id and b.assessed_at>a.assessed_at
+   and (new.relation_type not in ('PROGRESSION','CONFIRMATION','REASSESSMENT') or b.effective_on>=a.effective_on)
+   and (new.relation_type<>'CONFIRMATION' or b.result_code=a.result_code)
+   and (new.relation_type='REVOCATION')=(b.result_code='REVOKED'))
+ then raise exception 'Invalid or frozen assessment relation'; end if;
  elsif tg_table_name='diagnosis_sources' then
-  if exists(select 1 from assessment_diagnoses where fact_version_id=new.fact_version_id)
-   or exists(select 1 from evidence_records f join diagnosis_versions v on v.fact_version_id=new.fact_version_id
-        where f.evidence_id=new.evidence_id and f.received_at>v.recorded_at)
-  then raise exception 'Frozen or premature source'; end if;
+ if exists(select 1 from assessment_diagnoses where fact_version_id=new.fact_version_id)
+  or exists(select 1 from evidence_records f join diagnosis_versions v on v.fact_version_id=new.fact_version_id
+    where f.evidence_id=new.evidence_id and f.received_at>v.recorded_at)
+ then raise exception 'Frozen or premature source'; end if;
  elsif tg_table_name='diagnosis_versions' then
-  if exists(select 1 from diagnosis_versions where fact_ref=new.fact_ref and
-     (recorded_at>=new.recorded_at or incident_party_id<>new.incident_party_id))
-  then raise exception 'Append fact versions in order'; end if;
+ if exists(select 1 from diagnosis_versions where fact_ref=new.fact_ref and
+   (recorded_at>=new.recorded_at or incident_party_id<>new.incident_party_id))
+ then raise exception 'Append fact versions in order'; end if;
  elsif tg_table_name='decision_exceptions' then
-  if exists(select 1 from claim_decisions where run_id=new.run_id) then raise exception 'Already decided'; end if;
+ if exists(select 1 from claim_decisions where run_id=new.run_id) then raise exception 'Already decided'; end if;
  elsif tg_table_name='document_requirements' then
-  if exists(select 1 from completeness_assessments c where c.review_unit_id=new.review_unit_id and c.assessed_at>=new.requested_at)
-  then raise exception 'Backdated document request'; end if;
+ if exists(select 1 from completeness_assessments c where c.review_unit_id=new.review_unit_id and (new.beneficiary_id is null or c.beneficiary_id=new.beneficiary_id) and c.assessed_at>=new.requested_at)
+ then raise exception 'Backdated document request'; end if;
  elsif tg_table_name='requirement_assessments' then
-  if not exists(select 1 from document_requirements d where d.requirement_id=new.requirement_id and d.requested_at<=new.assessed_at
-   and not exists(select 1 from completeness_assessments c where c.review_unit_id=d.review_unit_id and c.assessed_at>=new.assessed_at))
-  then raise exception 'Document determination outside open window'; end if;
+ if not exists(select 1 from document_requirements d where d.requirement_id=new.requirement_id and d.requested_at<=new.assessed_at
+  and not exists(select 1 from completeness_assessments c where c.review_unit_id=d.review_unit_id and c.assessed_at>=new.assessed_at))
+ then raise exception 'Document determination outside open window'; end if;
  elsif tg_table_name='requirement_evidence' then
-  if not exists(select 1 from requirement_assessments f join document_requirements d using(requirement_id)
-   join evidence_records s on s.evidence_id=new.evidence_id where f.finding_id=new.finding_id and s.received_at<=f.assessed_at
-   and not exists(select 1 from completeness_assessments c where c.review_unit_id=d.review_unit_id and c.assessed_at>=f.assessed_at))
-  then raise exception 'Invalid document evidence time'; end if;
+ if not exists(select 1 from requirement_assessments f join document_requirements d using(requirement_id)
+  join evidence_records s on s.evidence_id=new.evidence_id where f.finding_id=new.finding_id and s.received_at<=f.assessed_at
+  and not exists(select 1 from completeness_assessments c where c.review_unit_id=d.review_unit_id and c.assessed_at>=f.assessed_at))
+ then raise exception 'Invalid document evidence time'; end if;
  elsif tg_table_name='completeness_assessments' then
-  if exists(select 1 from completeness_assessments where review_unit_id=new.review_unit_id and assessed_at>=new.assessed_at)
-   or (new.complete_on is not null and exists(select 1 from document_requirements d
-   left join lateral (select * from requirement_assessments x where x.requirement_id=d.requirement_id and x.assessed_at<=new.assessed_at
-     order by x.assessed_at desc limit 1) h on true
-   where d.review_unit_id=new.review_unit_id and d.requested_at<=new.assessed_at and
-    (coalesce(h.result_code,'MISSING')='MISSING' or not exists(select 1 from requirement_evidence z where z.finding_id=h.finding_id))))
-  then raise exception 'Unresolved requirement or stale completeness'; end if;
+ if exists(select 1 from completeness_assessments where review_unit_id=new.review_unit_id and beneficiary_id is not distinct from new.beneficiary_id and assessed_at>=new.assessed_at)
+  or (new.complete_on is not null and exists(select 1 from document_requirements d
+  left join lateral (select * from requirement_assessments x where x.requirement_id=d.requirement_id and x.assessed_at<=new.assessed_at
+   order by x.assessed_at desc limit 1) h on true
+  where d.review_unit_id=new.review_unit_id and (d.beneficiary_id is null or d.beneficiary_id=new.beneficiary_id) and d.requested_at<=new.assessed_at and
+  (coalesce(h.result_code,'MISSING')='MISSING' or not exists(select 1 from requirement_evidence z where z.finding_id=h.finding_id))))
+ then raise exception 'Unresolved requirement or stale completeness'; end if;
  elsif tg_table_name='claim_deadlines' then
-  if not exists(select 1 from completeness_assessments c join claim_review_units e using(review_unit_id)
-    join benefit_deadline_rules b using(coverage_id,benefit_ref)
-    where c.completeness_id=new.completeness_id and c.assessed_at<=new.assessed_at and b.rule_ref=new.rule_ref
-      and (new.purpose='REVIEW' or c.complete_on is not null))
-  then raise exception 'Invalid deadline basis'; end if;
+ if not exists(select 1 from completeness_assessments c join claim_review_units e using(review_unit_id)
+  join benefit_deadline_rules b using(coverage_id,benefit_ref)
+  where c.completeness_id=new.completeness_id and c.assessed_at<=new.assessed_at and b.rule_ref=new.rule_ref
+   and (new.purpose='REVIEW' or c.complete_on is not null))
+ then raise exception 'Invalid deadline basis'; end if;
  elsif tg_table_name='candidate_results' then
-  if not exists(select 1 from review_candidates c join evidence_records z using(evidence_id)
-      where c.claim_id=new.claim_id and c.coverage_id=new.coverage_id and c.benefit_ref=new.benefit_ref
-      and c.procedure_id=new.procedure_id and z.received_at<=new.reviewed_at)
-   or exists(select 1 from candidate_results c where c.claim_id=new.claim_id and c.coverage_id=new.coverage_id
-     and c.benefit_ref=new.benefit_ref and c.procedure_id=new.procedure_id and c.reviewed_at>=new.reviewed_at)
-  then raise exception 'Append candidate result in order'; end if;
+ if not exists(select 1 from review_candidates c join evidence_records z using(evidence_id)
+   where c.claim_id=new.claim_id and c.coverage_id=new.coverage_id and c.benefit_ref=new.benefit_ref
+   and c.procedure_id=new.procedure_id and z.received_at<=new.reviewed_at)
+  or exists(select 1 from candidate_results c where c.claim_id=new.claim_id and c.coverage_id=new.coverage_id
+   and c.benefit_ref=new.benefit_ref and c.procedure_id=new.procedure_id and c.reviewed_at>=new.reviewed_at)
+ then raise exception 'Append candidate result in order'; end if;
  end if;
  return new;
 end;
@@ -15682,19 +15937,19 @@ declare
  rid uuid;
 begin
  if tg_table_name='interest_returns' then
-   if not exists(select 1 from v_allocation_balance a where a.allocation_id=new.allocation_id
-     and a.net_interest_paid>=a.interest_due and a.interest_available>=0)
-   then raise exception 'Excess interest refund'; end if;
-   return null;
+  if not exists(select 1 from v_allocation_balance a where a.allocation_id=new.allocation_id
+   and a.net_interest_paid>=a.interest_due and a.interest_available>=0)
+  then raise exception 'Excess interest refund'; end if;
+  return null;
  end if;
  select recovery_id into strict rid from recovery_receipts where receipt_key=new.receipt_key;
  if exists(select 1 from recovery_sources where recovery_id=rid) or tg_table_name='recovery_applications' then
-   if (select sum(amount) from recovery_applications where receipt_key=new.receipt_key) is distinct from
-      (select amount from recovery_receipts where receipt_key=new.receipt_key)
-     or exists(select 1 from recovery_applications h left join v_recovery_open s
-       on s.recovery_id=rid and s.allocation_id=h.allocation_id and s.payment_ref=h.payment_ref
-       where h.receipt_key=new.receipt_key and (s.recovery_id is null or s.uncollected<0))
-   then raise exception 'Invalid recovery distribution'; end if;
+  if (select sum(amount) from recovery_applications where receipt_key=new.receipt_key) is distinct from
+   (select amount from recovery_receipts where receipt_key=new.receipt_key)
+   or exists(select 1 from recovery_applications h left join v_recovery_open s
+    on s.recovery_id=rid and s.allocation_id=h.allocation_id and s.payment_ref=h.payment_ref
+    where h.receipt_key=new.receipt_key and (s.recovery_id is null or s.uncollected<0))
+  then raise exception 'Invalid recovery distribution'; end if;
  end if;
  return null;
 end;
@@ -15740,25 +15995,25 @@ create constraint trigger cash8 after insert on interest_returns deferrable init
 create function guard11() returns trigger language plpgsql as $$
 begin
  if tg_table_name='assessment_cases' then
-  if not exists(select 1 from claim_review_units u join benefit_criteria b using(coverage_id,benefit_ref)
-      where u.review_unit_id=new.review_unit_id and b.criterion_ref=new.criterion_ref)
-  then raise exception 'Criterion outside benefit'; end if;
+ if not exists(select 1 from claim_review_units u join benefit_criteria b using(coverage_id,benefit_ref)
+   where u.review_unit_id=new.review_unit_id and b.criterion_ref=new.criterion_ref)
+ then raise exception 'Criterion outside benefit'; end if;
  elsif tg_table_name='benefit_eligibility_assessments' then
-  if not exists(select 1 from assessment_cases c join criterion_outcomes o using(criterion_ref)
-       where c.assessment_case_id=new.assessment_case_id and o.result_code=new.result_code)
-  then raise exception 'Unknown criterion outcome'; end if;
+ if not exists(select 1 from assessment_cases c join criterion_outcomes o using(criterion_ref)
+    where c.assessment_case_id=new.assessment_case_id and o.result_code=new.result_code)
+ then raise exception 'Unknown criterion outcome'; end if;
  elsif tg_table_name='calculation_prior_awards' then
-  if exists(select 1 from claim_decisions where run_id=new.run_id)
-  then raise exception 'Decided run'; end if;
+ if exists(select 1 from claim_decisions where run_id=new.run_id)
+ then raise exception 'Decided run'; end if;
  else
-  if exists(select 1 from claim_calculations r join claim_review_units u using(review_unit_id)
-    where (u.coverage_id,u.benefit_ref,r.rule_version_id)=(new.coverage_id,new.benefit_ref,new.rule_version_id))
-  then raise exception 'Used coordination rule'; end if;
-  if tg_table_name='benefit_dependencies' then
-   if not exists(select 1 from policy_coverages a join policy_coverages b using(policy_id)
-     where a.coverage_id=new.coverage_id and b.coverage_id=new.source_coverage_id)
-   then raise exception 'Different policies'; end if;
-  end if;
+ if exists(select 1 from claim_calculations r join claim_review_units u using(review_unit_id)
+  where (u.coverage_id,u.benefit_ref,r.rule_version_id)=(new.coverage_id,new.benefit_ref,new.rule_version_id))
+ then raise exception 'Used coordination rule'; end if;
+ if tg_table_name='benefit_dependencies' then
+  if not exists(select 1 from policy_coverages a join policy_coverages b using(policy_id)
+   where a.coverage_id=new.coverage_id and b.coverage_id=new.source_coverage_id)
+  then raise exception 'Different policies'; end if;
+ end if;
  end if;
  return new;
 end;
@@ -15766,7 +16021,7 @@ $$;
 
 create view v_prior_awards as
 select r.run_id,d.decision_id as source_decision_id,d.cash_entitlement,
-       pc.currency_code=sc.currency_code as same_currency
+    pc.currency_code=sc.currency_code as same_currency
 from claim_calculations r join claim_review_units u using(review_unit_id)
 join policy_claims pc on pc.claim_id=u.claim_id
 join benefit_dependencies b on (b.coverage_id,b.benefit_ref,b.rule_version_id)=(u.coverage_id,u.benefit_ref,r.rule_version_id)
@@ -15804,15 +16059,15 @@ begin
  select count(*),sum(cash_entitlement) into n,prior_total from v_prior_awards where run_id=new.run_id;
  if n=0 then return new; end if;
  if m in ('EXCLUSIVE','TERMINATED') then
-  if new.decision_code<>'DENIED' or exists(select 1 from calculation_prior_awards where run_id=new.run_id and line_no is not null)
-  then raise exception 'Prior award precludes benefit'; end if;
+ if new.decision_code<>'DENIED' or exists(select 1 from calculation_prior_awards where run_id=new.run_id and line_no is not null)
+ then raise exception 'Prior award precludes benefit'; end if;
  else
-  select coalesce(t.suggested_amount,0)-coalesce((select sum(amount) from calculation_items
-    where run_id=new.run_id and component_code='PRIOR_AWARD'),0) into gross
-  from v_calculation_totals t where t.run_id=new.run_id;
-  if (m='HIGHEST' and n>1) or gross<0 or coalesce(new.cash_entitlement,0)<>greatest(0,gross-prior_total)
-    or (select coalesce(sum(-amount),0) from calculation_items where run_id=new.run_id and component_code='PRIOR_AWARD')<>least(gross,prior_total)
-  then raise exception 'Incorrect coordinated entitlement'; end if;
+ select coalesce(t.suggested_amount,0)-coalesce((select sum(amount) from calculation_items
+  where run_id=new.run_id and component_code='PRIOR_AWARD'),0) into gross
+ from v_calculation_totals t where t.run_id=new.run_id;
+ if (m='HIGHEST' and n>1) or gross<0 or coalesce(new.cash_entitlement,0)<>greatest(0,gross-prior_total)
+  or (select coalesce(sum(-amount),0) from calculation_items where run_id=new.run_id and component_code='PRIOR_AWARD')<>least(gross,prior_total)
+ then raise exception 'Incorrect coordinated entitlement'; end if;
  end if;
  return new;
 end;
@@ -15842,32 +16097,32 @@ create index ix_clause_version on coverage_clauses (clause_version_id);
 create function contract_guard12() returns trigger language plpgsql as $$
 begin
  if tg_table_name='benefit_rules' then
-  if not exists(select 1 from coverage_benefits b join clause_versions v using(clause_id)
-    join clause_benefits cb using(clause_version_id,benefit_code)
-    where b.coverage_id=new.coverage_id and b.benefit_ref=new.benefit_ref and v.clause_version_id=new.clause_version_id)
-  then raise exception 'Rule references an unrelated clause or benefit'; end if;
+ if not exists(select 1 from coverage_benefits b join clause_versions v using(clause_id)
+  join clause_benefits cb using(clause_version_id,benefit_code)
+  where b.coverage_id=new.coverage_id and b.benefit_ref=new.benefit_ref and v.clause_version_id=new.clause_version_id)
+ then raise exception 'Rule references an unrelated clause or benefit'; end if;
  elsif tg_table_name='policies' then
-  if new.policy_id<>old.policy_id then raise exception 'Immutable policy identity'; end if;
+ if new.policy_id<>old.policy_id then raise exception 'Immutable policy identity'; end if;
  elsif tg_table_name='coverage_amounts' then
-  if exists(select 1 from run_coverage_terms where coverage_term_id=new.coverage_term_id)
-  then raise exception 'Frozen amount set'; end if;
+ if exists(select 1 from run_coverage_terms where coverage_term_id=new.coverage_term_id)
+ then raise exception 'Frozen amount set'; end if;
  elsif tg_table_name='clause_benefits' then
-  if exists(select 1 from coverage_clauses where clause_version_id=new.clause_version_id)
-  then raise exception 'Published clause version'; end if;
+ if exists(select 1 from coverage_clauses where clause_version_id=new.clause_version_id)
+ then raise exception 'Published clause version'; end if;
  elsif tg_table_name in ('run_clauses','run_coverage_terms') then
-  if exists(select 1 from claim_decisions where run_id=new.run_id)
-  then raise exception 'Decided contract basis'; end if;
+ if exists(select 1 from claim_decisions where run_id=new.run_id)
+ then raise exception 'Decided contract basis'; end if;
  elsif tg_table_name in ('coverage_clauses','coverage_terms') then
-  if not exists(select 1 from evidence_records where evidence_id=new.evidence_id and received_at<=new.recorded_at)
-  then raise exception 'Premature contract evidence'; end if;
-  if tg_table_name='coverage_clauses' then
-   if not exists(select 1 from clause_versions v join evidence_records e on e.evidence_id=v.document_id
-       where v.clause_version_id=new.clause_version_id and e.received_at<=new.recorded_at)
-    or exists(select 1 from coverage_clauses a join clause_versions v using(clause_version_id)
-       join clause_versions b on b.clause_id=v.clause_id where b.clause_version_id=new.clause_version_id
-       and a.coverage_id=new.coverage_id and a.valid_from=new.valid_from and a.recorded_at=new.recorded_at)
-   then raise exception 'Unavailable or ambiguous clause edition'; end if;
-  end if;
+ if not exists(select 1 from evidence_records where evidence_id=new.evidence_id and received_at<=new.recorded_at)
+ then raise exception 'Premature contract evidence'; end if;
+ if tg_table_name='coverage_clauses' then
+  if not exists(select 1 from clause_versions v join evidence_records e on e.evidence_id=v.document_id
+    where v.clause_version_id=new.clause_version_id and e.received_at<=new.recorded_at)
+  or exists(select 1 from coverage_clauses a join clause_versions v using(clause_version_id)
+    join clause_versions b on b.clause_id=v.clause_id where b.clause_version_id=new.clause_version_id
+    and a.coverage_id=new.coverage_id and a.valid_from=new.valid_from and a.recorded_at=new.recorded_at)
+  then raise exception 'Unavailable or ambiguous clause edition'; end if;
+ end if;
  end if;
  return new;
 end;
@@ -15912,23 +16167,23 @@ begin
  select e.* into strict u from claim_calculations r join claim_review_units e using(review_unit_id)
  where r.run_id=new.run_id;
  if exists(select 1 from (select coverage_clause_id from v_applicable_clauses where run_id=new.run_id) a
-    full join (select coverage_clause_id from run_clauses where run_id=new.run_id) b using(coverage_clause_id)
-    where a.coverage_clause_id is null or b.coverage_clause_id is null)
+  full join (select coverage_clause_id from run_clauses where run_id=new.run_id) b using(coverage_clause_id)
+  where a.coverage_clause_id is null or b.coverage_clause_id is null)
  or exists(select 1 from (select coverage_term_id from v_applicable_terms where run_id=new.run_id) a
-    full join (select coverage_term_id from run_coverage_terms where run_id=new.run_id) b using(coverage_term_id)
-    where a.coverage_term_id is null or b.coverage_term_id is null)
+  full join (select coverage_term_id from run_coverage_terms where run_id=new.run_id) b using(coverage_term_id)
+  where a.coverage_term_id is null or b.coverage_term_id is null)
  then raise exception 'Incomplete or foreign contract basis'; end if;
  if new.decision_code<>'DENIED' and (
-    not exists(select 1 from v_applicable_clauses a join clause_benefits b using(clause_version_id)
-      join coverage_benefits c on c.coverage_id=a.coverage_id and c.clause_id=a.clause_id and c.benefit_code=b.benefit_code
-      join benefit_rules br on br.coverage_id=c.coverage_id and br.benefit_ref=c.benefit_ref and br.clause_version_id=a.clause_version_id
-      join claim_calculations cr on cr.run_id=a.run_id and cr.rule_version_id=br.rule_version_id
-      where a.run_id=new.run_id and c.coverage_id=u.coverage_id and c.benefit_ref=u.benefit_ref)
-    or not exists(select 1 from v_applicable_terms t join coverage_terms h using(coverage_term_id)
-      join coverage_benefits cb on cb.coverage_id=t.coverage_id and cb.benefit_ref=u.benefit_ref
-      where t.run_id=new.run_id and t.coverage_id=u.coverage_id and (h.clause_id is null or h.clause_id=cb.clause_id))
-    or exists(select 1 from v_contract_scope s where s.run_id=new.run_id and not exists(
-       select 1 from v_applicable_clauses a where a.run_id=s.run_id and a.coverage_id=s.coverage_id)))
+  not exists(select 1 from v_applicable_clauses a join clause_benefits b using(clause_version_id)
+   join coverage_benefits c on c.coverage_id=a.coverage_id and c.clause_id=a.clause_id and c.benefit_code=b.benefit_code
+   join benefit_rules br on br.coverage_id=c.coverage_id and br.benefit_ref=c.benefit_ref and br.clause_version_id=a.clause_version_id
+   join claim_calculations cr on cr.run_id=a.run_id and cr.rule_version_id=br.rule_version_id
+   where a.run_id=new.run_id and c.coverage_id=u.coverage_id and c.benefit_ref=u.benefit_ref)
+  or not exists(select 1 from v_applicable_terms t join coverage_terms h using(coverage_term_id)
+   join coverage_benefits cb on cb.coverage_id=t.coverage_id and cb.benefit_ref=u.benefit_ref
+   where t.run_id=new.run_id and t.coverage_id=u.coverage_id and (h.clause_id is null or h.clause_id=cb.clause_id))
+  or exists(select 1 from v_contract_scope s where s.run_id=new.run_id and not exists(
+    select 1 from v_applicable_clauses a where a.run_id=s.run_id and a.coverage_id=s.coverage_id)))
  then raise exception 'Missing active clause, benefit or terms'; end if;
  return new;
 end;
@@ -15967,18 +16222,18 @@ create view v_current_holds as
 
 create view v_limit_availability as
  select a.account_ref,a.ceiling,
-  coalesce((select sum(m.delta_amount) from limit_movements m where m.account_ref=a.account_ref),0) as used_qty,
-  coalesce((select sum(h.held_qty) from v_current_holds h where h.account_ref=a.account_ref),0) as held_qty
+ coalesce((select sum(m.delta_amount) from limit_movements m where m.account_ref=a.account_ref),0) as used_qty,
+ coalesce((select sum(h.held_qty) from v_current_holds h where h.account_ref=a.account_ref),0) as held_qty
  from limit_accounts a;
 
 create function check_holds13() returns trigger language plpgsql as $$
 declare k text;
 begin
  if tg_table_name='limit_hold_events' then
-  select account_ref into strict k from limit_holds where hold_id=new.hold_id;
-  if new.state_code='POSTED' and not exists(select 1 from limit_movements m
-    where m.account_ref=k and m.decision_id=new.decision_id and m.delta_amount>0)
-  then raise exception 'Hold conversion requires a positive posting'; end if;
+ select account_ref into strict k from limit_holds where hold_id=new.hold_id;
+ if new.state_code='POSTED' and not exists(select 1 from limit_movements m
+  where m.account_ref=k and m.decision_id=new.decision_id and m.delta_amount>0)
+ then raise exception 'Hold conversion requires a positive posting'; end if;
  else k:=new.account_ref;
  end if;
  if exists(select 1 from v_limit_availability where account_ref=k and used_qty+held_qty>ceiling)
@@ -15994,43 +16249,43 @@ create constraint trigger used13 after insert on limit_movements deferrable init
 create function freeze13() returns trigger language plpgsql as $$
 begin
  if tg_table_name='limit_hold_events' then
-  if exists(select 1 from limit_hold_events where hold_id=new.hold_id and
-    (recorded_at>=new.recorded_at or state_code in ('RELEASED','POSTED')))
-  then raise exception 'Hold out of order or closed'; end if;
+ if exists(select 1 from limit_hold_events where hold_id=new.hold_id and
+  (recorded_at>=new.recorded_at or state_code in ('RELEASED','POSTED')))
+ then raise exception 'Hold out of order or closed'; end if;
  elsif tg_table_name='benefit_election_items' then
-  if exists(select 1 from claim_calculations where review_unit_id=new.review_unit_id)
-    or exists(select 1 from benefit_elections where scope_id=new.scope_id)
-  then raise exception 'Register options before choosing and calculating'; end if;
+ if exists(select 1 from claim_calculations where review_unit_id=new.review_unit_id)
+  or exists(select 1 from benefit_elections where scope_id=new.scope_id)
+ then raise exception 'Register options before choosing and calculating'; end if;
  elsif tg_table_name='benefit_elections' then
-  if new.chosen_option is not null and not exists(select 1 from benefit_election_items
-   where scope_id=new.scope_id and option_code=new.chosen_option)
-  then raise exception 'Unknown election option'; end if;
+ if new.chosen_option is not null and not exists(select 1 from benefit_election_items
+  where scope_id=new.scope_id and option_code=new.chosen_option)
+ then raise exception 'Unknown election option'; end if;
  elsif tg_table_name='coverage_plan_selections' then
-  if exists(select 1 from run_coverage_terms where coverage_term_id=new.coverage_term_id)
-  then raise exception 'Terms already used'; end if;
+ if exists(select 1 from run_coverage_terms where coverage_term_id=new.coverage_term_id)
+ then raise exception 'Terms already used'; end if;
  elsif tg_table_name='plan_benefit_terms' then
-  if exists(select 1 from coverage_plan_selections where plan_version_id=new.plan_version_id)
-  then raise exception 'Plan already selected'; end if;
+ if exists(select 1 from coverage_plan_selections where plan_version_id=new.plan_version_id)
+ then raise exception 'Plan already selected'; end if;
  elsif tg_table_name like 'benefit_event_%' then
-  if exists(select 1 from run_event_groups where event_group_id=new.event_group_id)
-  then raise exception 'Event group already used'; end if;
+ if exists(select 1 from run_event_groups where event_group_id=new.event_group_id)
+ then raise exception 'Event group already used'; end if;
  elsif tg_table_name in ('other_payment_expenses','other_payment_evidence') then
-  if exists(select 1 from run_other_payments where payment_id=new.payment_id)
-  then raise exception 'Payment already used'; end if;
-  if tg_table_name='other_payment_expenses' then
-   if new.amount+coalesce((select sum(amount) from other_payment_expenses where payment_id=new.payment_id),0)>
-      (select paid_amount from other_insurance_payments where payment_id=new.payment_id)
-   then raise exception 'External allocation exceeds payment'; end if;
-  end if;
+ if exists(select 1 from run_other_payments where payment_id=new.payment_id)
+ then raise exception 'Payment already used'; end if;
+ if tg_table_name='other_payment_expenses' then
+  if new.amount+coalesce((select sum(amount) from other_payment_expenses where payment_id=new.payment_id),0)>
+   (select paid_amount from other_insurance_payments where payment_id=new.payment_id)
+  then raise exception 'External allocation exceeds payment'; end if;
+ end if;
  elsif tg_table_name='coverage_periods' then
-  if not exists(select 1 from policy_periods p join policy_coverages c using(policy_id)
-    where p.period_id=new.period_id and c.coverage_id=new.coverage_id and p.valid_from<=new.valid_from
-    and (p.valid_until is null or new.valid_until<=p.valid_until))
-  then raise exception 'Period outside contract'; end if;
+ if not exists(select 1 from policy_periods p join policy_coverages c using(policy_id)
+  where p.period_id=new.period_id and c.coverage_id=new.coverage_id and p.valid_from<=new.valid_from
+  and (p.valid_until is null or new.valid_until<=p.valid_until))
+ then raise exception 'Period outside contract'; end if;
  elsif tg_table_name in ('step_inputs','step_dependencies') then
-  if exists(select 1 from step_inputs where run_id=new.run_id and step_no=new.step_no and operand_no=new.operand_no)
-  or exists(select 1 from step_dependencies where run_id=new.run_id and step_no=new.step_no and operand_no=new.operand_no)
-  then raise exception 'Duplicate operand'; end if;
+ if exists(select 1 from step_inputs where run_id=new.run_id and step_no=new.step_no and operand_no=new.operand_no)
+ or exists(select 1 from step_dependencies where run_id=new.run_id and step_no=new.step_no and operand_no=new.operand_no)
+ then raise exception 'Duplicate operand'; end if;
  end if;
  return new;
 end;
@@ -16044,61 +16299,64 @@ begin
  select * into strict r from claim_calculations where run_id=new.run_id;
  select * into strict u from claim_review_units where review_unit_id=r.review_unit_id;
  if exists(select 1 from run_coverage_clocks c join evidence_records e using(evidence_id)
-     where c.run_id=r.run_id and ((c.basis_at at time zone c.zone_name)::date<>run_day(r.run_id,'COVERAGE')
-     or e.received_at>r.knowledge_at))
+   where c.run_id=r.run_id and ((c.basis_at at time zone c.zone_name)::date<>run_day(r.run_id,'COVERAGE')
+   or e.received_at>r.knowledge_at))
  then raise exception 'Clock disagrees with coverage day or evidence'; end if;
  if exists(select 1 from run_periods x join coverage_periods c using(span_id)
-    join policy_periods p using(period_id) left join premium_payment_terms s using(schedule_id)
-    where x.run_id=r.run_id and (c.coverage_id<>u.coverage_id or greatest(c.recorded_at,p.recorded_at,s.recorded_at)>r.knowledge_at
-    or not (daterange(c.valid_from,c.valid_until,'[)') @> run_day(r.run_id,'COVERAGE'))
-    or (s.schedule_id is not null and (s.coverage_id<>u.coverage_id or
-       not (daterange(s.valid_from,s.valid_until,'[)') @> run_day(r.run_id,'AMOUNT'))))))
+  join policy_periods p using(period_id) left join premium_payment_terms s using(schedule_id)
+  where x.run_id=r.run_id and (c.coverage_id<>u.coverage_id or greatest(c.recorded_at,p.recorded_at,s.recorded_at)>r.knowledge_at
+  or not (daterange(c.valid_from,c.valid_until,'[)') @> run_day(r.run_id,'COVERAGE'))
+  or (s.schedule_id is not null and (s.coverage_id<>u.coverage_id or
+    not (daterange(s.valid_from,s.valid_until,'[)') @> run_day(r.run_id,'AMOUNT'))))))
  or exists(select 1 from run_contract_values x join contract_value_records v using(value_id)
-    where x.run_id=r.run_id and (v.coverage_id<>u.coverage_id or v.recorded_at>r.knowledge_at))
+  where x.run_id=r.run_id and (v.coverage_id<>u.coverage_id or v.recorded_at>r.knowledge_at))
  then raise exception 'Unrelated or untimely contract basis'; end if;
  if exists(select 1 from run_qualifications x join qualification_intervals q using(interval_id)
-    where x.run_id=r.run_id and (q.recorded_at>r.knowledge_at or not exists(select 1 from run_assessments a
-    where a.run_id=r.run_id and a.determination_id=q.determination_id)))
+  where x.run_id=r.run_id and (q.recorded_at>r.knowledge_at or not exists(select 1 from run_assessments a
+  where a.run_id=r.run_id and a.determination_id=q.determination_id)))
  then raise exception 'Qualification lacks selected assessment'; end if;
  if exists(select 1 from run_event_groups x join benefit_event_groups g using(event_group_id)
-    where x.run_id=r.run_id and (g.determined_at>r.calculated_at
-    or not exists(select 1 from run_clauses a join coverage_clauses c using(coverage_clause_id)
-     where a.run_id=r.run_id and c.clause_version_id=g.clause_version_id)
-    or not exists(select 1 from benefit_event_incidents i where i.event_group_id=g.event_group_id)
-    or exists(select 1 from benefit_event_incidents i where i.event_group_id=g.event_group_id and not exists(
-      select 1 from run_incidents z where z.run_id=r.run_id and z.revision_id=i.revision_id))))
+  where x.run_id=r.run_id and (g.determined_at>r.calculated_at
+  or not exists(select 1 from run_clauses a join coverage_clauses c using(coverage_clause_id)
+   where a.run_id=r.run_id and c.clause_version_id=g.clause_version_id)
+  or not exists(select 1 from benefit_event_incidents i where i.event_group_id=g.event_group_id)
+  or exists(select 1 from benefit_event_incidents i where i.event_group_id=g.event_group_id and not exists(
+   select 1 from run_incidents z where z.run_id=r.run_id and z.revision_id=i.revision_id))))
  then raise exception 'Event group outside selected incidents or wording'; end if;
  if exists(select 1 from run_elections x join benefit_elections e using(election_id)
-    where x.run_id=r.run_id and (e.chosen_at>r.knowledge_at or not exists(
-    select 1 from benefit_election_items i where i.scope_id=e.scope_id and i.review_unit_id=u.review_unit_id)
-    or exists(select 1 from benefit_elections z where z.scope_id=e.scope_id and z.chosen_at>e.chosen_at and z.chosen_at<=r.knowledge_at)))
+  where x.run_id=r.run_id and (e.chosen_at>r.knowledge_at or not exists(
+  select 1 from benefit_election_items i where i.scope_id=e.scope_id and i.review_unit_id=u.review_unit_id)
+  or exists(select 1 from benefit_elections z where z.scope_id=e.scope_id and z.chosen_at>e.chosen_at and z.chosen_at<=r.knowledge_at)))
  then raise exception 'Invalid election basis'; end if;
  if new.decision_code<>'DENIED' and exists(select 1 from benefit_coordination_rules b
-    where b.coverage_id=u.coverage_id and b.benefit_ref=u.benefit_ref and b.rule_version_id=r.rule_version_id and b.mode_code='EXCLUSIVE')
-    and not exists(select 1 from benefit_election_items where review_unit_id=u.review_unit_id)
+  where b.coverage_id=u.coverage_id and b.benefit_ref=u.benefit_ref and b.rule_version_id=r.rule_version_id and b.mode_code='EXCLUSIVE')
+  and not exists(select 1 from benefit_election_items where review_unit_id=u.review_unit_id)
  then raise exception 'Register exclusive options before calculation'; end if;
  if new.decision_code<>'DENIED' and exists(
-   select 1 from benefit_election_items i where i.review_unit_id=u.review_unit_id and (
-    not exists(select 1 from run_elections x join benefit_elections e using(election_id)
-      where x.run_id=r.run_id and e.scope_id=i.scope_id and e.chosen_option=i.option_code
-      and not exists(select 1 from benefit_elections z where z.scope_id=i.scope_id and z.chosen_at>e.chosen_at and z.chosen_at<=new.decided_at))
-    or exists(select 1 from benefit_election_items j join claim_calculations c using(review_unit_id)
-       join claim_decisions d using(run_id) where j.scope_id=i.scope_id and j.option_code<>i.option_code
-       and d.decision_code<>'DENIED' and not exists(select 1 from claim_decisions next_d where next_d.prior_decision_id=d.decision_id))))
+  select 1 from benefit_election_items i where i.review_unit_id=u.review_unit_id and (
+  not exists(select 1 from run_elections x join benefit_elections e using(election_id)
+   where x.run_id=r.run_id and e.scope_id=i.scope_id and e.chosen_option=i.option_code
+   and not exists(select 1 from benefit_elections z where z.scope_id=i.scope_id and z.chosen_at>e.chosen_at and z.chosen_at<=new.decided_at))
+  or exists(select 1 from benefit_election_items j join claim_calculations c using(review_unit_id)
+    join claim_decisions d using(run_id) where j.scope_id=i.scope_id and j.option_code<>i.option_code
+    and d.decision_code<>'DENIED' and not exists(select 1 from claim_decisions next_d where next_d.prior_decision_id=d.decision_id))))
  then raise exception 'Missing election or conflicting award'; end if;
  if exists(select 1 from run_other_payments x join other_insurance_payments p using(payment_id)
-    join other_insurance_coverages o using(other_id)
-    where x.run_id=r.run_id and (greatest(p.recorded_at,o.recorded_at)>r.knowledge_at or p.paid_amount=0
-    or not exists(select 1 from other_payment_evidence where payment_id=p.payment_id)
-    or exists(select 1 from other_payment_evidence b join evidence_records f using(evidence_id)
-             where b.payment_id=p.payment_id and f.received_at>r.knowledge_at)
-    or exists(select 1 from other_insurance_payments z where z.other_id=p.other_id and z.source_ref=p.source_ref
-        and z.recorded_at>p.recorded_at and z.recorded_at<=r.knowledge_at)))
+  join other_insurance_coverages o using(other_id)
+  where x.run_id=r.run_id and (greatest(p.recorded_at,o.recorded_at)>r.knowledge_at or (p.paid_amount=0 and x.recognized<>0)
+  or (o.currency_code=(select currency_code from policy_claims where claim_id=u.claim_id) and x.recognized>p.paid_amount)
+  or (o.currency_code<>(select currency_code from policy_claims where claim_id=u.claim_id) and x.recognized>0
+    and not exists(select 1 from evidence_records where evidence_id=x.exchange_evidence_id and received_at<=r.knowledge_at))
+  or not exists(select 1 from other_payment_evidence where payment_id=p.payment_id)
+  or exists(select 1 from other_payment_evidence b join evidence_records f using(evidence_id)
+       where b.payment_id=p.payment_id and f.received_at>r.knowledge_at)
+  or exists(select 1 from other_insurance_payments z where z.external_event_id=p.external_event_id
+    and z.recorded_at>p.recorded_at and z.recorded_at<=r.knowledge_at)))
  or exists(select 1 from coordination_shares s join other_insurance_coverages o using(other_id)
-    where s.run_id=r.run_id and o.recorded_at>r.knowledge_at)
+  where s.run_id=r.run_id and o.recorded_at>r.knowledge_at)
  then raise exception 'Invalid external insurance basis'; end if;
  if exists(select 1 from calculation_steps s join calculation_items i using(run_id,line_no)
-    where s.run_id=r.run_id and s.result_value<>i.amount)
+  where s.run_id=r.run_id and s.result_value<>i.amount)
  then raise exception 'Step differs from posted line'; end if;
  return new;
 end;
@@ -16221,14 +16479,14 @@ create trigger iso13 before insert on priority_settlements for each row execute 
 create function check_event_members13() returns trigger language plpgsql as $$
 begin
  if exists(
-  select 1 from (
-    select ip.incident_id from benefit_event_encounters x join medical_encounters y using(encounter_id) join incident_parties ip using(incident_party_id)
-    where x.event_group_id=new.event_group_id
-    union all
-    select ip.incident_id from benefit_event_procedures x join procedures y using(procedure_id) join incident_parties ip using(incident_party_id)
-    where x.event_group_id=new.event_group_id
-  ) m where not exists(select 1 from benefit_event_incidents i join incident_revisions v using(revision_id)
-     where i.event_group_id=new.event_group_id and v.incident_id=m.incident_id)
+ select 1 from (
+  select ip.incident_id from benefit_event_encounters x join medical_encounters y using(encounter_id) join incident_parties ip using(incident_party_id)
+  where x.event_group_id=new.event_group_id
+  union all
+  select ip.incident_id from benefit_event_procedures x join procedures y using(procedure_id) join incident_parties ip using(incident_party_id)
+  where x.event_group_id=new.event_group_id
+ ) m where not exists(select 1 from benefit_event_incidents i join incident_revisions v using(revision_id)
+   where i.event_group_id=new.event_group_id and v.incident_id=m.incident_id)
  ) then raise exception 'Member outside grouped incidents'; end if;
  return new;
 end;
@@ -16244,13 +16502,13 @@ create view v_coverage_balances as
 create function check_movement13() returns trigger language plpgsql as $$
 begin
  if exists(select 1 from (
-   select a.amount+sum(m.delta_amount) over(order by m.effective_at,m.recorded_at,m.movement_id rows unbounded preceding) as balance
-   from coverage_amounts a join coverage_amount_movements m using(coverage_term_id,amount_type)
-   where a.coverage_term_id=new.coverage_term_id and a.amount_type=new.amount_type
+  select a.amount+sum(m.delta_amount) over(order by m.effective_at,m.recorded_at,m.movement_id rows unbounded preceding) as balance
+  from coverage_amounts a join coverage_amount_movements m using(coverage_term_id,amount_type)
+  where a.coverage_term_id=new.coverage_term_id and a.amount_type=new.amount_type
  ) z where z.balance<0) then raise exception 'Negative insured balance'; end if;
  if new.decision_id is not null and not exists(
-  select 1 from claim_decisions d join run_coverage_terms t using(run_id)
-  where d.decision_id=new.decision_id and t.coverage_term_id=new.coverage_term_id)
+ select 1 from claim_decisions d join run_coverage_terms t using(run_id)
+ where d.decision_id=new.decision_id and t.coverage_term_id=new.coverage_term_id)
  then raise exception 'Amount movement outside adopted terms'; end if;
  return null;
 end;
@@ -16261,13 +16519,13 @@ create constraint trigger movement13 after insert on coverage_amount_movements d
 create function check_priority13() returns trigger language plpgsql as $$
 begin
  if exists(select 1 from priority_settlements p join security_interests i using(interest_id)
-    join claim_decisions d using(decision_id) join claim_calculations r using(run_id)
-    join claim_review_units u using(review_unit_id)
-    where p.decision_id=new.decision_id and i.subject_id<>u.subject_id)
+  join v_allocation_versions d using(decision_id) join claim_calculations r using(run_id)
+  join claim_review_units u using(review_unit_id)
+  where p.decision_id=new.decision_id and i.subject_id<>u.subject_id)
  or exists(select 1 from priority_settlements p join security_interests i using(interest_id)
-    left join beneficiary_findings b on b.decision_id=p.decision_id and b.beneficiary_id=i.creditor_id
-    where p.decision_id=new.decision_id group by i.creditor_id,b.right_amount
-    having sum(p.allocated)>coalesce(b.right_amount,0))
+  left join beneficiary_findings b on b.decision_id=p.decision_id and b.beneficiary_id=i.creditor_id
+  where p.decision_id=new.decision_id group by i.creditor_id,b.right_amount
+  having sum(p.allocated)>coalesce(b.right_amount,0))
  then raise exception 'Security interest or creditor amount outside award'; end if;
  return null;
 end;
@@ -16284,7 +16542,7 @@ $$;
 create trigger seal13 before insert on decision_effects for each row execute function freeze_decision_effects();
 create function freeze_priority_settlements() returns trigger language plpgsql as $$
 begin
- if exists(select 1 from decision_seals where decision_id=new.decision_id)
+ if exists(select 1 from allocation_seals where decision_id=new.decision_id)
  then raise exception 'Decision sealed'; end if;
  return new;
 end;
@@ -16295,21 +16553,194 @@ create function verify_effect13() returns trigger language plpgsql as $$
 declare k uuid;
 begin
  if tg_table_name='payout_effects' then
-  select b.decision_id into strict k from payout_lines l join payouts p using(payment_ref)
-  join benefit_allocations a using(allocation_id) join benefit_installments i using(installment_id)
-  join awarded_benefits b using(benefit_id)
-  where l.payment_ref=new.payment_ref and l.allocation_id=new.allocation_id
-  and p.paid_on<=new.effective_on and not exists(select 1 from payout_reversals z where z.payment_ref=l.payment_ref);
+ select (select award_id from allocation_decisions where decision_id=b.decision_id) into strict k from payout_lines l join payouts p using(payment_ref)
+ join benefit_allocations a using(allocation_id) join benefit_installments i using(installment_id)
+ join awarded_benefits b using(benefit_id)
+ where l.payment_ref=new.payment_ref and l.allocation_id=new.allocation_id
+ and p.paid_on<=new.effective_on and not exists(select 1 from payout_reversals z where z.payment_ref=l.payment_ref);
  else k:=new.decision_id;
  end if;
  if not exists(select 1 from claim_decisions d join claim_calculations r using(run_id)
-    join claim_review_units u using(review_unit_id) join policy_coverages c using(coverage_id)
-    join policy_coverages t on t.policy_id=c.policy_id
-    where d.decision_id=k and t.coverage_id=new.coverage_id and d.decision_code<>'DENIED')
+  join claim_review_units u using(review_unit_id) join policy_coverages c using(coverage_id)
+  join policy_coverages t on t.policy_id=c.policy_id
+  where d.decision_id=k and t.coverage_id=new.coverage_id and d.decision_code<>'DENIED')
  then raise exception 'Effect outside awarded policy'; end if;
  return new;
 end;
 $$;
 create trigger effect13 before insert on payout_effects for each row execute function verify_effect13();
 create trigger effect13 before insert on decision_effects for each row execute function verify_effect13();
+
+create unique index uq_distribution_next on allocation_decisions(prior_decision_id) where prior_decision_id is not null;
+create index ix_distribution_award on allocation_decisions(award_id);
+create index ix_debt_use on offset_applications(debt_id);
+create index ix_settlement_source on settlement_items(allocation_id);
+create function distribution14() returns trigger language plpgsql as $$
+declare d v_allocation_versions%rowtype; prev uuid;
+begin
+ if tg_table_name='allocation_decisions' then
+  if not exists(select 1 from allocation_seals where decision_id=new.decision_id) then raise exception 'Missing distribution seal'; end if;
+  return null;
+ elsif tg_table_name='allocation_evidence' then
+  if exists(select 1 from allocation_seals where decision_id=new.decision_id) then raise exception 'Frozen allocation'; end if;
+  return new;
+ end if;
+ select * into strict d from v_allocation_versions where decision_id=new.decision_id;
+ select a.decision_id into prev from v_allocation_versions a join allocation_seals s using(decision_id)
+ join claim_calculations x on x.run_id=a.run_id join claim_calculations y using(review_unit_id)
+ where y.run_id=d.run_id order by a.decided_at desc limit 1;
+ if (select h.state_code from review_unit_events h join claim_calculations c using(review_unit_id)
+ where c.run_id=d.run_id order by h.event_no desc limit 1) in ('CLOSED','NOT_APPLICABLE')
+ or new.sealed_at<d.decided_at or prev is distinct from d.prior_decision_id
+ or exists(select 1 from v_allocation_versions a join allocation_seals s using(decision_id)
+  where a.decision_id=prev and (s.sealed_at>d.decided_at or a.decided_at>=d.decided_at))
+ or not exists(select 1 from decision_seals where decision_id=d.award_id and sealed_at<=d.decided_at)
+ or exists(select 1 from claim_decisions where prior_decision_id=d.award_id)
+ or not exists(select 1 from allocation_evidence where decision_id=d.decision_id)
+ or exists(select 1 from allocation_evidence e join evidence_records f using(evidence_id)
+  where e.decision_id=d.decision_id and f.received_at>d.decided_at)
+ then raise exception 'Invalid distribution sequence or basis'; end if;
+  if coalesce((select sum(right_amount) from beneficiary_findings where decision_id=d.decision_id),0)
+    <> coalesce(d.cash_entitlement,0) or exists(select 1 from v_right_changes
+     where decision_id=d.decision_id and right_delta<>booked_delta) then
+    raise exception 'Beneficiary rights and postings disagree';
+  end if;
+
+ if d.reason_code in ('TRANSFER','DISQUALIFICATION') and (
+  d.award_id is distinct from (select award_id from allocation_decisions where decision_id=prev)
+  or not exists(select 1 from decision_offsets where decision_id=d.decision_id)
+  or exists(select 1 from decision_offsets o join settlement_adjustments j using(allocation_id,adjustment_ref)
+   where o.decision_id=d.decision_id and -j.amount<>coalesce((select sum(t.amount) from entitlement_transfers t
+    where t.allocation_id=o.allocation_id and t.adjustment_ref=o.adjustment_ref),0))
+  or exists(select 1 from awarded_benefits b join benefit_installments i using(benefit_id)
+   join benefit_allocations a using(installment_id) where b.decision_id=d.decision_id
+   and a.principal<>coalesce((select sum(t.amount) from entitlement_transfers t where t.destination_id=a.allocation_id),0))
+  or exists(select 1 from decision_recoveries where decision_id=d.decision_id)
+  or exists(select 1 from recovery_releases where decision_id=d.decision_id))
+ then raise exception 'Transfer must pair all unpaid amounts'; end if;
+ return new;
+end;
+$$;
+create constraint trigger must_distribute14 after insert on allocation_decisions deferrable initially deferred for each row execute function distribution14();
+create trigger seal14 before insert on allocation_seals for each row execute function distribution14();
+create trigger proof14 before insert on allocation_evidence for each row execute function distribution14();
+
+create function transfer14() returns trigger language plpgsql as $$
+begin
+ if not exists(select 1 from decision_offsets o join allocation_decisions d using(decision_id)
+  join benefit_allocations a using(allocation_id) join benefit_installments i using(installment_id)
+  join benefit_allocations z on z.allocation_id=new.destination_id
+  join benefit_installments j on j.installment_id=z.installment_id join awarded_benefits b on b.benefit_id=j.benefit_id
+  where o.allocation_id=new.allocation_id and o.adjustment_ref=new.adjustment_ref
+  and d.reason_code in ('TRANSFER','DISQUALIFICATION') and b.decision_id=d.decision_id
+  and i.obligation_id=j.obligation_id and a.beneficiary_id<>z.beneficiary_id
+  and not exists(select 1 from allocation_seals where decision_id=d.decision_id))
+ then raise exception 'Invalid transfer'; end if;
+ return new;
+end;
+$$;
+create trigger transfer14 before insert on entitlement_transfers for each row execute function transfer14();
+
+create function check_settlement14() returns trigger language plpgsql as $$
+begin
+ if tg_table_name='settlement_adjustments' then
+  if new.adjustment_code='OFFSET' and not exists(select 1 from offset_applications
+   where allocation_id=new.allocation_id and adjustment_ref=new.adjustment_ref)
+  then raise exception 'Debt required'; end if;
+  return null;
+ elsif tg_table_name='offset_applications' then
+  if not exists(select 1 from settlement_adjustments j join benefit_allocations a using(allocation_id)
+   join benefit_installments i using(installment_id) join awarded_benefits b using(benefit_id)
+   join v_allocation_versions d using(decision_id) join claim_calculations r using(run_id)
+   join claim_review_units u using(review_unit_id) join policy_claims p using(claim_id)
+   join offset_debts t on t.debt_id=new.debt_id
+   where j.allocation_id=new.allocation_id and j.adjustment_ref=new.adjustment_ref
+    and j.adjustment_code='OFFSET' and j.amount<0 and t.currency_code=p.currency_code
+    and t.amount>=(select -sum(x.amount) from offset_applications w join settlement_adjustments x using(allocation_id,adjustment_ref)
+    where w.debt_id=new.debt_id))
+  then raise exception 'Invalid offset or debt exhausted'; end if;
+  return null;
+ elsif tg_table_name='settlements' then
+  if not exists(select 1 from settlement_items where settlement_id=new.settlement_id)
+  then raise exception 'No settlement details'; end if;
+  return null;
+ end if;
+ if not exists(select 1 from settlements s join v_allocation_balance v on v.allocation_id=new.allocation_id
+  join benefit_allocations a using(allocation_id) join benefit_installments i using(installment_id)
+  join awarded_benefits b using(benefit_id) join v_allocation_versions d using(decision_id)
+  join claim_calculations r using(run_id)
+  join v_allocation_versions latest on exists(select 1 from claim_calculations c where c.run_id=latest.run_id and c.review_unit_id=r.review_unit_id)
+  join allocation_seals f on f.decision_id=latest.decision_id
+  where s.settlement_id=new.settlement_id and f.sealed_at<=s.approved_at
+   and not exists(select 1 from allocation_decisions k where k.prior_decision_id=latest.decision_id)
+   and not exists(select 1 from claim_decisions k where k.prior_decision_id=latest.award_id)
+   and not exists(select 1 from settlement_items h join settlements y using(settlement_id)
+    where h.allocation_id=a.allocation_id and y.approved_at>=s.approved_at and h.settlement_id<>s.settlement_id))
+ then raise exception 'Latest sealed distribution and settlement required'; end if;
+ if tg_table_name='settlement_items' then
+  if not exists(select 1 from v_allocation_balance x where x.allocation_id=new.allocation_id and x.in_transit=0
+   and x.principal_open=new.principal_open and x.interest_open=new.interest_open)
+   or exists(select 1 from instruction_lines where settlement_id=new.settlement_id)
+  then raise exception 'Balance changed or batch in use'; end if;
+ elsif not exists(select 1 from settlement_items i join v_allocation_balance v using(allocation_id)
+  where i.settlement_id=new.settlement_id and i.allocation_id=new.allocation_id
+  and i.principal_open=v.principal_open and i.interest_open=v.interest_open)
+ then raise exception 'Settle changed balances again'; end if;
+ return new;
+end;
+$$;
+create constraint trigger debt14 after insert on settlement_adjustments deferrable initially deferred for each row execute function check_settlement14();
+create constraint trigger offset14 after insert on offset_applications deferrable initially deferred for each row execute function check_settlement14();
+create constraint trigger batch14 after insert on settlements deferrable initially deferred for each row execute function check_settlement14();
+create trigger balance14 before insert on settlement_items for each row execute function check_settlement14();
+create trigger payment14 before insert on instruction_lines for each row execute function check_settlement14();
+
+create function segment14() returns trigger language plpgsql as $$
+begin
+ if not exists(select 1 from claim_calculations r join claim_review_units u using(review_unit_id)
+  join coverage_terms t using(coverage_id) join evidence_records e on e.evidence_id=t.evidence_id
+  where r.run_id=new.run_id and t.coverage_term_id=new.coverage_term_id
+  and (t.subject_id is null or t.subject_id=u.subject_id) and (t.benefit_ref is null or t.benefit_ref=u.benefit_ref)
+  and greatest(e.received_at,t.recorded_at)<=r.knowledge_at)
+ then raise exception 'Term outside run'; end if;
+ if tg_table_name='calculation_segments' then
+  if not exists(select 1 from coverage_periods p join coverage_terms t using(coverage_id)
+   join claim_calculations r on r.run_id=new.run_id join evidence_records e on e.evidence_id=p.evidence_id
+   where t.coverage_term_id=new.coverage_term_id and p.span_id=new.span_id
+   and daterange(new.from_on,new.until_on) <@ daterange(p.valid_from,p.valid_until)
+   and daterange(new.from_on,new.until_on) <@ daterange(t.valid_from,t.valid_until)
+   and greatest(p.recorded_at,e.received_at)<=r.knowledge_at)
+  then raise exception 'Split at contract boundary'; end if;
+ elsif not exists(select 1 from evidence_records e join claim_calculations r on r.run_id=new.run_id
+  where e.evidence_id=new.evidence_id and e.received_at<=r.knowledge_at)
+ then raise exception 'Unknown correction'; end if;
+ return new;
+end;
+$$;
+create trigger segment14 before insert on calculation_segments for each row execute function segment14();
+create trigger correction14 before insert on run_corrections for each row execute function segment14();
+create trigger append14 before update or delete on allocation_decisions for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso14 before insert on allocation_decisions for each row execute function require_serializable();
+create trigger append14 before update or delete on allocation_evidence for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso14 before insert on allocation_evidence for each row execute function require_serializable();
+create trigger append14 before update or delete on allocation_seals for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso14 before insert on allocation_seals for each row execute function require_serializable();
+create trigger append14 before update or delete on offset_debts for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso14 before insert on offset_debts for each row execute function require_serializable();
+create trigger append14 before update or delete on offset_applications for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso14 before insert on offset_applications for each row execute function require_serializable();
+create trigger append14 before update or delete on settlements for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso14 before insert on settlements for each row execute function require_serializable();
+create trigger append14 before update or delete on settlement_items for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso14 before insert on settlement_items for each row execute function require_serializable();
+create trigger append14 before update or delete on calculation_segments for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso14 before insert on calculation_segments for each row execute function require_serializable();
+create trigger run14 before insert on calculation_segments for each row execute function guard_run();
+create trigger append14 before update or delete on run_corrections for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso14 before insert on run_corrections for each row execute function require_serializable();
+create trigger run14 before insert on run_corrections for each row execute function guard_run();
+create trigger append14 before update or delete on external_payment_events for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso14 before insert on external_payment_events for each row execute function require_serializable();
+create trigger append14 before update or delete on entitlement_transfers for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso14 before insert on entitlement_transfers for each row execute function require_serializable();
 ```
