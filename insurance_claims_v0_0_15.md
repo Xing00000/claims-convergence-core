@@ -1,8 +1,8 @@
-# 通用人身保險、財產保險與責任保險理賠模型 v0.0.14
+# 通用人身保險、財產保險與責任保險理賠模型 v0.0.15
 
-PostgreSQL 16 · 263 張表 · 1060 個實體欄位 · 140 個明建索引 · 30 個檢視表
+PostgreSQL 16 · 262 張表 · 1059 個實體欄位 · 140 個明建索引 · 30 個檢視表
 
-[理算、分配與付款](#money14) · [實際條款反推](#corpus13) · [保單、條款與保額](#contract12) · [多次認定與差額給付](#history11) · [保險專業詞彙](#terms) · [通用更新鎖](#locking) · [憑據串接](#evidence) · [保險標的](#subjects) · [給付範圍](#rules) · [組織與團險](#org) · [中英表名對照](#table-index) · [關係圖](#erd) · [逐欄字典](#fields) · [正規化](#fd) · [驗收案例](#checks) · [完整 DDL](#ddl)
+[收斂與反證](#audit15) · [理算、分配與付款](#money14) · [實際條款反推](#corpus13) · [保單、條款與保額](#contract12) · [多次認定與差額給付](#history11) · [保險專業詞彙](#terms) · [通用更新鎖](#locking) · [憑據串接](#evidence) · [保險標的](#subjects) · [給付範圍](#rules) · [組織與團險](#org) · [中英表名對照](#table-index) · [關係圖](#erd) · [逐欄字典](#fields) · [正規化](#fd) · [驗收案例](#checks) · [完整 DDL](#ddl)
 
 <a id="terms"></a>
 
@@ -10,7 +10,7 @@ PostgreSQL 16 · 263 張表 · 1060 個實體欄位 · 140 個明建索引 · 30
 
 **圖表導覽**　[流程總覽](#overview) · [契約與給付項目](#contract-map) · [分圖索引](#erd) · [欄位字典](#fields)
 
-**詞彙基準 0.0.9，設計版 0.0.14**　兩版共用下表。讀取時先確定保險契約約定、法域與險種，再選對應概念。「模型」表示本系統為區分業務階段所採的名稱。詞典提供概念，資料表名稱及鍵由本模型定義。中文以台灣保險實務為主要讀者，個別法域規則不寫死在通用 DDL。
+**詞彙基準 0.0.9，設計版 0.0.15**　兩版共用下表。讀取時先確定保險契約約定、法域與險種，再選對應概念。「模型」表示本系統為區分業務階段所採的名稱。詞典提供概念，資料表名稱及鍵由本模型定義。中文以台灣保險實務為主要讀者，個別法域規則不寫死在通用 DDL。
 
 ### 查證來源
 
@@ -39,7 +39,7 @@ PostgreSQL 16 · 263 張表 · 1060 個實體欄位 · 140 個明建索引 · 30
 |審查／共用|Claim calculation|理賠理算|按已採信事實、規則及限額算出建議金額，含試算|claim_calculations|模型|
 |審查／共用|Claim adjudication、claim decision|核賠、理賠決定|核賠是審核作業，理賠決定是其結果。核定可含核准、部分核准或拒賠。封存固定本次依據，仍可另版改判|claim_decisions、decision_seals|F、模型|
 |損失／產險|Loss adjustment|損失理算|調查與估算受損程度。定損額以外還須考量承保、限額及自負額|通用版 decision_losses|N Adjuster、Loss，流程為模型約定|
-|損失／損害填補型|Indemnity, Principle of|損害填補原則|依契約填補實際損失。定額給付另按約定金額計算|expense_caps、run_expenses|N|
+|損失／損害填補型|Indemnity, Principle of|損害填補原則|依契約填補實際損失。定額給付另按約定金額計算|benefit_rules.expense_limited、run_expenses|N|
 |費用／共用|Deductible|自負額|由契約約定自行負擔的金額。須區分金額與不給付期間|calculation_inputs、calculation_items|N、H|
 |期間／團體健康險示例|Waiting period|等待期間|W 的團體健康計畫例指具資格後至保障生效前。疾病等待期間依個別契約定義|benefit_criteria|W、模型|
 |期間／長照示例|Elimination period|給付免責期間|達給付資格後至開始給付前，可能也稱 waiting period。須辨別曆日或照護服務日|benefit_criteria、calculation_inputs|W|
@@ -149,6 +149,76 @@ PostgreSQL 16 · 263 張表 · 1060 個實體欄位 · 140 個明建索引 · 30
 
 B2 申訴改判時，新增 B2 認定與理算，沿用 B1，透過 prior_decision_id 串接原理賠決定。診斷 D1、A 和 C 全部維持原樣。待補件時保留未核定審理單元，不用拒賠代替。已確認的事實若更正，另存新來源版本並保留當時快照。
 
+<a id="audit15"></a>
+
+### BR-34　審計修正與條款反證
+
+**從條款版本查到實際入帳。** [規則](#tbl-benefit_rules) → [理算](#tbl-claim_calculations) → [核賠](#tbl-claim_decisions) → [分配](#tbl-allocation_decisions) → [結算行](#tbl-settlement_items) → [指令行](#tbl-instruction_lines) → [實付行](#tbl-payout_lines)。項次核賠可先完成。重分沿用核賠，匯款失敗沿用分配。
+
+|控制點|輸入及拒絕條件|
+|---|---|
+|純實支|每一承保給付項次與規則版本必填 `benefit_rules.expense_limited`。同幣純實支為真，定額或混合為假。未知須補查，禁止默認。純實支核定不得超過認列費用。跨版本更正須按原條款逐版核對，舊標記無法推知全部歷史。|
+|文件|`requirement_ref` 是單元內的請求序號，兩位權利人的同一種文件各有序號。共同需求影響所有採用者，個人需求只影響本人。兩人可同時齊備，同人同時點及共同範圍重送均拒絕。|
+|分配|`allocation_decision_id` 識別分配，`claim_decision_id` 引用核賠的 `decision_id`。首次 INITIAL。核賠鍵改變用 REASSESSMENT。原核賠下未付移轉 TRANSFER、未付失權重分 DISQUALIFICATION 逐筆配對。已付追收用 RECOVERY，其他更正用 CORRECTION。服務核對原因與原件。|
+|結算|先配置批次 UUID，在同一交易寫入所有明細，明細對主檔的外鍵延至提交檢查。再用獨立的 INSERT 寫入核准主檔，此時逐行重讀餘額，確認無在途款、分配最新且已封存。空批次、缺主檔或核准後補行均拒絕。之後另發指令，付款再驗最新批次與餘額。|
+|外鍵|移除 8 條已由非空複合鍵保障的直接引用，涉及審理單元、量表觀察、候選手術結果、逐期權利、付款指令行及追收釋放。候選手術一旦指派，須當下符合相同案件與給付項次。|
+
+**部署責任**　DDL 末尾的 manifest 逐表列出 K 核心 138、E 外部權威的本地投影 58、O 依商品啟用 66。保單、主體、規則及總帳的歷史鍵留在本地，團險保留組織與單位。建置完整 schema，關閉選配功能時停止對應業務入口，不能任意刪表。寫入鎖與單純新增時的隔離檢查共用清單產生，特殊事件另列。新建請在空白 schema 依序完整執行，既有資料庫另需遷移。
+
+**反證範圍**　下方 Python 3 範例對應[原條款案例](#accept13)，共 15 組及四個移轉、抵銷與更正情境。固定樣例核對公式與邊界，詳見各案例的原文、假設及人工判斷。條款服務仍須驗證適用對象、等待期、憑據、除外與時序。靜態驗算未連線資料庫，不能證明併發、觸發器執行或服務整合通過。
+
+```python
+from datetime import date
+from fractions import Fraction as F
+# 金額以萬元為單位，未列條件按案例假設。
+plans={1:(30,10,75),2:(30,20,50)}
+def plan_on(day): return plans[1 if day<date(2026,7,1) else 2]
+assert plan_on(date(2026,6,30))==(30,10,75) and plan_on(date(2026,7,1))==(30,20,50)  # 01
+def active(role,age): return age < (23 if role=='child' else 80)
+assert [active('child',23),active('spouse',60)]==[False,True]  # 02
+def before_notice(hour): return None if hour is None else hour<12
+assert list(map(before_notice,[9,12,15,None]))==[True,False,False,None]  # 03
+def dementia(year,paying,premium,insured):
+    return premium*F(102,100) if year==1 else insured*(1 if paying else F(105,100))
+assert [dementia(y,p,10,100) for y,p in [(1,True),(2,True),(2,False)]]==[F(51,5),100,105]  # 04
+def groups(days):
+    gaps=[(date(2026,m,d)-date(2026,n,e)).days for m,d,n,e in [(1,15,1,5),(2,10,1,20)]]
+    return 1+sum(g>days for g in gaps)
+assert [groups(14),groups(90)]==[2,1]  # 05
+def daily(days): return min(days,30)+2*max(days-30,0)
+def elected(scope,option): return {'event-1':'daily'}.get(scope)==option
+assert daily(32)==34 and elected('event-1','daily') and not elected('event-1','expense')  # 06
+allowed={(session,site) for session,site in [(1,'L'),(1,'L'),(1,'R')]}
+def can_pay(session,site,prior_count): return (session,site) not in allowed and prior_count<6
+assert len(allowed)==2 and not can_pay(1,'L',1) and can_pay(2,'L',5) and not can_pay(2,'L',6)  # 07
+def payable(cost,deductible,other,cap,eligible):
+    if eligible is None: return None
+    return max(0,min(cost-max(deductible,other),cap-deductible)) if eligible else 0
+assert [payable(28,10,15,30,e) for e in (True,False,None)]==[13,0,None]  # 08
+assert payable(28,10,0,30,True)==18 and payable(28,20,15,30,True)==8
+def remaining(limit,paid,unpaid,held): return limit-paid-unpaid-held
+assert remaining(75,50,10,8)==remaining(75,50,18,0)==7  # 09
+def qualifies(cdr,continuous,alive): return cdr>=2 and continuous>=90 and alive
+assert [qualifies(*v) for v in [(1,90,True),(2,89,True),(2,90,False),(2,90,True)]]==[False,False,False,True]  # 10
+def split(total,shares): return [F(total*x,sum(shares)) for x in shares]
+assert split(70-30,[60,40])==[24,16]  # 11
+
+assert [h<72 for h in (0,71,74)]==[True,True,False]  # 12
+ratio=F(600,1000)
+assert 200*ratio-20==100 and (200-20)*ratio==108  # 13
+def available(repaired,paid): return 1000-300-200+(500 if repaired and paid else 0)
+assert [available(True,p) for p in (False,True)]==[500,1000]  # 14
+priority=min(800,500)
+assert (priority,800-priority)==(500,300)  # 15
+
+assert split(1000,[30,20])==[600,400]  # 失權
+def transferable(award,paid,amount): return 0<amount<=award-paid
+assert transferable(100,40,60) and not transferable(100,40,100)  # 未給付部分
+def offset_ok(debt,applied,request): return sum(applied)+request<=debt
+assert offset_ok(8,[5],3) and not offset_ok(8,[5],4)  # 共用欠款
+assert 100*F(12000,10000)==120  # 年齡更正，事故後查明且公司有責
+```
+
 <a id="money14"></a>
 
 ### BR-33　理算、核賠、分配、結算與付款
@@ -173,9 +243,9 @@ flowchart TD
 |要回答的問題|資料與交易邊界|
 |---|---|
 |依條款應給多少|[理算](#fig-20b)保留算式及採用版本。[核賠](#fig-22)決定每個項次的累計本金。已知總額即可封存，待查受益人不阻塞核賠。|
-|誰有權領取|[分配決定](#fig-22b)以 `award_id` 引用核賠。分配及下游的 `decision_id` 指分配鍵，跨層必須經 `award_id`。每次引用至少一份證據，再寫完整候選結論、逐期權利、差額與封存。首次拒賠可無分配，原已給付後改拒賠須清理舊帳。|
+|誰有權領取|[分配決定](#fig-22b)以 `claim_decision_id` 引用核賠。分配及下游的 `allocation_decision_id` 指分配鍵，跨層必須經 `claim_decision_id`。每次引用至少一份證據，再寫完整候選結論、逐期權利、差額與封存。首次拒賠可無分配，原已給付後改拒賠須清理舊帳。|
 |如何改分|沿用同一審理單元的上一分配鍵。`v_allocation_delta` 比較兩次分配所依核定額，純重分為零。逐人及逐義務核對增減。已付溢款另走追收。結案後先行政重開，核賠金額改變才重走本金理算與核賠流程。|
-|現在可付多少|[抵銷及結算](#fig-25a)在無在途預占時保存本金、利息兩個餘額快照。先寫核准主檔及明細，再發指令。付款須符合最新分配、結算及餘額。部分付款後餘額改變須重新結算。全數抵銷不發零元指令。|
+|現在可付多少|[抵銷及結算](#fig-25a)在無在途預占時保存本金、利息兩個餘額快照。同一交易先寫全部明細，再以主檔核准，最後才可發指令。付款須符合最新分配、結算及餘額。部分付款後餘額改變須重新結算。全數抵銷不發零元指令。|
 |實際付了多少|[付款](#fig-26)可合併多筆結算行，同一分配可分次付款。失敗釋放預占，銀行退匯再沖正實付。重新匯款保留原權利及歷次指令，另用新指令鍵。|
 
 **正規化與控制**　每次分配屬一個核賠，透過檢視表取得理算鍵及核定額。分配快照、差額過帳、結算時點的核准餘額和銀行實付各有獨立鍵。每次寫入採 SERIALIZABLE，衝突整筆重試。服務負責查核授權、法律上可否抵銷、移轉原因、通知對象及結算批次完整性。禁止補寫已核准批次，金額有變另開批次。
@@ -285,7 +355,7 @@ flowchart TD
 4. 核定前將兩個適用檢視表對應的鍵分別寫入兩張採用表。資料庫比對完整集合，包含拒賠。核給另須有主給付條文、適用承保條件及每項採用批單的有效條文。未生效或已終止時可按事證拒賠。服務依條款選定各範圍的適用數值，將結果與憑據列入理算輸入。同一金額類別同時有共用值和特約值時禁止直接加總，優先序不明時停止核給。金額完整性、增額等待期、分層給付及匯率由規則服務核對。
 5. 團險按成員及給付項次維護個別約定，搭配加保資格與單位方案。採用批單的金額以該批單的共用、條款或標的層級保存。專屬某給付的改額登錄於被修改的承保項目。相同保單的跨項扣抵沿用穩定事由及承保對象，仍須驗證來源決定、幣別與條款。不同保單的責任與已付金額走 BR-32 的他保查證。
 
-**資料轉換**　0.0.14 是新建腳本。移轉舊資料時先按發號範圍核對保單號碼，再建立保單 UUID 與原各版的對照。依原始投保及批改明細確認承保項次與條款沿革，再補登效期、保額、憑據及歷史理算引用。舊資料只有約定參照時不能推算保額，缺失部分須回查原件。舊理算結果以當時採用的內容為準。
+**資料轉換**　0.0.15 是新建腳本。移轉舊資料時先按發號範圍核對保單號碼，再建立保單 UUID 與原各版的對照。依原始投保及批改明細確認承保項次與條款沿革，再補登效期、保額、憑據及歷史理算引用。舊資料只有約定參照時不能推算保額，缺失部分須回查原件。舊理算結果以當時採用的內容為準。
 
 **設計參考**　[Oracle OIPA 保單](https://docs.oracle.com/cd/F57435_01/service_layer/rest_api_doc/service_layer/op-policies-get.html) 與 [保單下的承保明細](https://docs.oracle.com/cd/F57435_01/service_layer/rest_api_doc/service_layer/op-policies-policyid-segments-get.html) 展示識別與明細間的關係。[Guidewire PolicyCenter](https://docs.guidewire.com/cloud/pc/202411/cloudapibf/cloudAPI/topics/121-PCaccts/03-managing-bound-policies/c_querying_for_policies.html) 區分保單及期間資料。[台灣保險法第 43、55 條](https://law.fsc.gov.tw/LawContent.aspx?id=FL006746) 涉及契約文件、保險期間與金額。資料表拆分及唯一鍵由本模型決定。
 
@@ -340,7 +410,7 @@ flowchart TD
 - DIFFERENCE 按來源核定本金合計扣抵，上限為本次扣前額。HIGHEST 支援一筆前項與本次擇高，超過一筆前項時停止核定。每個來源只引用一次，有扣抵才連到一筆負額 PRIOR_AWARD 行。前項較高時本次增額為零。EXCLUSIVE 與 TERMINATED 遇符合來源的正額給付須拒賠，均不產生扣抵行。
 - 條款服務負責確認扣前額、終止範圍、先後次序及禁止循環設定。此處限以核定本金為基準。跨保單與實付扣抵依 BR-32 取得憑據及分攤，服務另驗算多人共用上限與多項擇高。前項改判或晚到時由服務反查依賴項目並重新理算，封存紀錄仍按原時點查閱。
 
-**版本銜接**　0.0.14 提供空白資料庫建置 DDL。舊版轉換須逐筆核實標的、適用日、採用角色及取代原因。原時間戳無法推斷病況何時加重。圖、欄位字典與相依表依業務順序編排，壽險版略過財損專章並保留圖號。DDL 優先滿足外鍵相依。
+**版本銜接**　0.0.15 提供空白資料庫建置 DDL。舊版轉換須逐筆核實標的、適用日、採用角色及取代原因。原時間戳無法推斷病況何時加重。圖、欄位字典與相依表依業務順序編排，壽險版略過財損專章並保留圖號。DDL 優先滿足外鍵相依。
 
 ### BR-28　事實共用，認定逐項保存
 
@@ -378,7 +448,7 @@ A 累計 356.1644，若已核 273.9726，本次只新增 82.1918。C 獨立核�
 ### BR-24　改判、限額及結案
 
 - period_rights 是本版完整本金分布，按受益人及 obligation_id 勾稽，同日不同義務分列。一次金也填權利日。零額省略。v_period_postings 按期對照差額，v_right_changes 再核對受益人總額。七月追收一萬、八月補一萬須分別入帳。同一期先沖未付，再追已付。十萬已付改判六萬再恢復十萬時，尚未收回的四萬以 recovery_releases 沖銷。已收一萬則沖三萬並補一萬。合併多期追收須以 recovery_applications 指明實收歸屬。
-- limit_bases 逐計畫、憑據及來源行分配日期和用量。服務依來源拆期並核實日期，資料庫按帳戶勾稽來源總量。兩年各認列一萬、四萬時，零與五萬的帳戶分配應失敗。PERSON 使用統一對象，額度由計畫及期間區分。同幣純實支在 expense_caps 登錄，定額及混合給付另由規則核算。
+- limit_bases 逐計畫、憑據及來源行分配日期和用量。服務依來源拆期並核實日期，資料庫按帳戶勾稽來源總量。兩年各認列一萬、四萬時，零與五萬的帳戶分配應失敗。PERSON 使用統一對象，額度由計畫及期間區分。同幣純實支在 benefit_rules.expense_limited 登錄，定額及混合給付另由規則核算。
 - 撤件與移轉採最新 coverage_assessments，v_active_links 保留歷史且只取有效申請。未決且無其他有效申請的試算可用 NOT_APPLICABLE 加原因終止。有決定時須處理既有義務。涉及實體重審的 REOPENED 須選 reopen_kind = REASSESS，重新結案須有重開後的最新核定封存。行政重開仍可沿用本金決定。
 
 - 責任險以 affected_parties 明列該審理單元涵蓋的受傷者，對應事故及實際就醫者。僅法律責任標的可使用此路徑，服務核對求償資格及因果關係。
@@ -672,13 +742,13 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 |clause_versions.version_code|條款版次|條文修訂建新版，保額變動另記承保條件|
 |assessment_metrics.version_code|量表計分標準版次|量表規則改版時登錄新版指標|
 
-**按寫入方式配置。** 以下列出可更新表。完整 263 張表各自的寫入規則見第 3 節。
+**按寫入方式配置。** 以下列出可更新表。完整 262 張表各自的寫入規則見第 3 節。
 
 |方式|適用對象|資料庫與寫入端的責任|
 |---|---|---|
 |可更新，22 表|policies、parties、persons、evidence_sources、evidence_types、claim_submissions、submission_items、incidents、incident_parties、medical_encounters、ward_segments、procedures、assessments、assessment_results、medical_receipts、receipt_lines、risk_objects、policy_claims、claim_review_units、benefit_due_events、member_eligibility、losses|逐列加 lock_version。資料庫檢查初值及遞增值並禁止直接刪除。寫入端比對原版次、禁止修改識別鍵，結案後不得改寫已採信事實|
 |配對增刪，16 表|以第 3 節列明的父列為準|配對禁止 UPDATE。新增或移除時，服務先以原版次更新父列，再同交易增刪配對。改掛涉及兩個父列時，依鍵排序並檢查兩者。incident_links 以 prior_id 對應的事故為管理端|
-|僅新增，225 表|來源版本、查證及核定歷程、契約依據、準備金異動、已核定款項及支付等|拒絕 UPDATE 和 DELETE。改判或改版須建立新紀錄，已定案的引用集合也不得任意補掛。舊交易的更正依業務沖正或外部帳務更正程序處理|
+|僅新增，224 表|來源版本、查證及核定歷程、契約依據、準備金異動、已核定款項及支付等|拒絕 UPDATE 和 DELETE。改判或改版須建立新紀錄，已定案的引用集合也不得任意補掛。舊交易的更正依業務沖正或外部帳務更正程序處理|
 
 **更新範例。** $1 為住院鍵，$2 為讀取時取得的原版次，$3 為出院日。參數需由呼叫端繫結，以下為單獨的操作範例。
 
@@ -1384,6 +1454,7 @@ erDiagram
     text benefit_ref PK, FK "給付項次"
     uuid rule_version_id PK, FK "理算規則版本鍵"
     uuid clause_version_id FK "條款版本鍵，固定所依條文"
+    boolean expense_limited "是否受同幣純實支上限約束"
   }
   rule_modifiers["rule_modifiers　規則包修改條款"] {
     uuid rule_version_id PK, FK "版本鍵"
@@ -1421,10 +1492,6 @@ erDiagram
     uuid rule_version_id PK, FK "規則包"
     text stage_code PK "關卡碼"
   }
-  expense_caps["expense_caps　純實支給付項目"] {
-    uuid coverage_id PK, FK "承保項目鍵"
-    text benefit_ref PK, FK "給付項次"
-  }
   calculation_rule_versions ||--o{ benefit_rules : "理算規則版本鍵"
   coverage_benefits ||--o{ benefit_rules : "保險給付項目複合鍵"
   clause_versions ||..o{ benefit_rules : "條款版本鍵，固定所依條文"
@@ -1436,10 +1503,9 @@ erDiagram
   coverage_benefits ||--o{ benefit_dependencies : "保險給付項目複合鍵"
   coverage_benefits ||--o{ benefit_deadline_rules : "保險給付項目複合鍵"
   calculation_rule_versions ||--o{ required_reviews : "規則包"
-  coverage_benefits ||--o| expense_caps : "保險給付項目複合鍵"
 ```
 
-表名對照　[理算規則版本 `calculation_rule_versions`](#tbl-calculation_rule_versions)、[保險給付規則 `benefit_rules`](#tbl-benefit_rules)、[規則包修改條款 `rule_modifiers`](#tbl-rule_modifiers)、[給付要件 `benefit_criteria`](#tbl-benefit_criteria)、[判準允許結果 `criterion_outcomes`](#tbl-criterion_outcomes)、[給付項目協調規則 `benefit_coordination_rules`](#tbl-benefit_coordination_rules)、[給付項目間的扣抵與互斥 `benefit_dependencies`](#tbl-benefit_dependencies)、[給付期限規則 `benefit_deadline_rules`](#tbl-benefit_deadline_rules)、[必要覆核 `required_reviews`](#tbl-required_reviews)、[純實支給付項目 `expense_caps`](#tbl-expense_caps)、[保險條款版本 `clause_versions`](#tbl-clause_versions)、[保險給付項目 `coverage_benefits`](#tbl-coverage_benefits)、[承保項目 `policy_coverages`](#tbl-policy_coverages)
+表名對照　[理算規則版本 `calculation_rule_versions`](#tbl-calculation_rule_versions)、[保險給付規則 `benefit_rules`](#tbl-benefit_rules)、[規則包修改條款 `rule_modifiers`](#tbl-rule_modifiers)、[給付要件 `benefit_criteria`](#tbl-benefit_criteria)、[判準允許結果 `criterion_outcomes`](#tbl-criterion_outcomes)、[給付項目協調規則 `benefit_coordination_rules`](#tbl-benefit_coordination_rules)、[給付項目間的扣抵與互斥 `benefit_dependencies`](#tbl-benefit_dependencies)、[給付期限規則 `benefit_deadline_rules`](#tbl-benefit_deadline_rules)、[必要覆核 `required_reviews`](#tbl-required_reviews)、[保險條款版本 `clause_versions`](#tbl-clause_versions)、[保險給付項目 `coverage_benefits`](#tbl-coverage_benefits)、[承保項目 `policy_coverages`](#tbl-policy_coverages)
 
 
 <a id="fig-7"></a>
@@ -1739,7 +1805,6 @@ erDiagram
   policy_claims ||--o{ benefit_occurrences : "案件鍵"
   evidence_records ||..o{ benefit_occurrences : "事實清單原件"
   benefit_subjects ||--o{ benefit_occurrences : "給付適用對象複合鍵"
-  policy_claims ||..o{ claim_review_units : "案件鍵"
   benefit_occurrences ||..o| claim_review_units : "給付審理事由複合鍵"
   submission_items ||--o{ item_review_units : "理賠請求項目鍵"
   claim_review_units ||--o{ item_review_units : "審理單元鍵"
@@ -1843,7 +1908,7 @@ erDiagram
     timestamptz assessed_at UK "按時間取得當時有效認定"
     date complete_on "視為齊備之日，空值表示尚未齊備"
     text assessor_ref "認定人或規則服務"
-    uuid beneficiary_id FK "權利人鍵，留空代表全項共用"
+    uuid beneficiary_id FK, UK "權利人鍵，留空代表全項共用"
   }
   claim_deadlines["claim_deadlines　理賠期限"] {
     uuid deadline_id PK "固定計息採用的期限版本"
@@ -2289,7 +2354,6 @@ erDiagram
   benefit_eligibility_assessments ||--o{ assessment_procedures : "引用認定版本"
   procedures ||--o{ assessment_procedures : "區分同次事故多次手術"
   benefit_eligibility_assessments ||--o{ assessment_observations : "引用認定版本"
-  assessments ||--o{ assessment_observations : "原量測紀錄"
   assessment_results ||--o{ assessment_observations : "量測結果複合鍵"
 ```
 
@@ -2900,8 +2964,6 @@ erDiagram
   procedures ||--o{ review_candidates : "待審手術"
   evidence_records ||..o{ review_candidates : "來源憑據鍵"
   coverage_benefits ||--o{ review_candidates : "保險給付項目複合鍵"
-  policy_claims ||--o{ candidate_results : "候選手術所屬案件"
-  procedures ||--o{ candidate_results : "定位原手術紀錄"
   claim_review_units |o..o{ candidate_results : "審理單元鍵"
   review_candidates ||--o{ candidate_results : "候選手術複合鍵"
   claim_calculations ||--o{ run_reviews : "理算版本鍵"
@@ -3087,26 +3149,26 @@ erDiagram
   claim_decisions["claim_decisions　理賠決定"]
   evidence_records["evidence_records　來源憑據"]
   allocation_decisions["allocation_decisions　分配決定"] {
-    uuid decision_id PK "理賠決定鍵"
-    uuid award_id FK "已核定給付的理賠決定鍵"
-    uuid prior_decision_id FK "前次分配鍵，首次留空"
+    uuid allocation_decision_id PK "分配決定鍵"
+    uuid claim_decision_id FK "已核定給付的理賠決定鍵"
+    uuid prior_allocation_decision_id FK "前次分配鍵，首次留空"
     timestamptz decided_at "判定時間，控制先後與證據截點"
     text reviewer_ref "分配審核人，供覆核追蹤"
     text reason_code "首次分配"
   }
   allocation_evidence["allocation_evidence　分配決定憑據"] {
-    uuid decision_id PK, FK "理賠決定鍵"
+    uuid allocation_decision_id PK, FK "分配決定鍵"
     uuid evidence_id PK, FK "來源憑據鍵"
   }
   allocation_seals["allocation_seals　分配封存"] {
-    uuid decision_id PK, FK "理賠決定鍵"
+    uuid allocation_decision_id PK, FK "分配決定鍵"
     timestamptz sealed_at "封存時間，禁止事後追加明細"
   }
   claim_decisions ||..o{ allocation_decisions : "已核定給付的理賠決定鍵"
   allocation_decisions |o..o{ allocation_decisions : "前次分配鍵，首次留空"
-  allocation_decisions ||--o{ allocation_evidence : "理賠決定鍵"
+  allocation_decisions ||--o{ allocation_evidence : "分配決定鍵"
   evidence_records ||--o{ allocation_evidence : "來源憑據鍵"
-  allocation_decisions ||--o| allocation_seals : "理賠決定鍵"
+  allocation_decisions ||--o| allocation_seals : "分配決定鍵"
 ```
 
 表名對照　[分配決定 `allocation_decisions`](#tbl-allocation_decisions)、[分配決定憑據 `allocation_evidence`](#tbl-allocation_evidence)、[分配封存 `allocation_seals`](#tbl-allocation_seals)、[理賠決定 `claim_decisions`](#tbl-claim_decisions)、[來源憑據 `evidence_records`](#tbl-evidence_records)
@@ -3127,14 +3189,14 @@ erDiagram
   evidence_records["evidence_records　來源憑據"]
   parties["parties　主體"]
   beneficiary_findings["beneficiary_findings　給付權利人認定"] {
-    uuid decision_id PK, FK "理賠決定鍵"
+    uuid allocation_decision_id PK, FK "分配決定鍵"
     uuid beneficiary_id PK, FK "候選權利人"
     text basis_code "取得權利依據"
     text result_code "權利結論"
     numeric right_amount "本版現金權利本金"
   }
   beneficiary_finding_evidence["beneficiary_finding_evidence　給付權利認定憑據"] {
-    uuid decision_id PK, FK "理賠決定鍵"
+    uuid allocation_decision_id PK, FK "分配決定鍵"
     uuid beneficiary_id PK, FK "候選權利人"
     uuid evidence_id PK, FK "來源憑據鍵"
   }
@@ -3144,14 +3206,14 @@ erDiagram
     text obligation_ref UK "審理單元內穩定的業務識別"
   }
   period_rights["period_rights　各版給付權利"] {
-    uuid decision_id PK, FK "理賠決定鍵"
+    uuid allocation_decision_id PK, FK "分配決定鍵"
     uuid beneficiary_id PK, FK "核對各受益人的權利份額"
     uuid obligation_id PK, FK "給付義務鍵"
     numeric amount "本筆理賠幣金額，用於逐筆平衡"
   }
   awarded_benefits["awarded_benefits　核定給付內容"] {
     uuid benefit_id PK "給付鍵，連到現金期款或保費豁免"
-    uuid decision_id FK, UK "理賠決定鍵"
+    uuid allocation_decision_id FK, UK "分配決定鍵"
     text benefit_kind UK "履行方式，決定是否產生現金支付"
   }
   premium_waivers["premium_waivers　保費豁免"] {
@@ -3176,16 +3238,14 @@ erDiagram
     numeric units "贖回單位"
     numeric proceeds "理賠幣實際淨額"
   }
-  allocation_decisions ||--o{ beneficiary_findings : "理賠決定鍵"
+  allocation_decisions ||--o{ beneficiary_findings : "分配決定鍵"
   parties ||--o{ beneficiary_findings : "候選權利人"
   evidence_records ||--o{ beneficiary_finding_evidence : "來源憑據鍵"
   beneficiary_findings ||--o{ beneficiary_finding_evidence : "給付權利人認定複合鍵"
   claim_review_units ||..o{ benefit_obligations : "審理單元鍵"
   benefit_obligations ||--o{ period_rights : "給付義務鍵"
-  allocation_decisions ||--o{ period_rights : "理賠決定鍵"
-  parties ||--o{ period_rights : "核對各受益人的權利份額"
   beneficiary_findings ||--o{ period_rights : "給付權利人認定複合鍵"
-  allocation_decisions ||..o{ awarded_benefits : "理賠決定鍵"
+  allocation_decisions ||..o{ awarded_benefits : "分配決定鍵"
   awarded_benefits ||--o{ premium_waivers : "給付鍵"
   evidence_records ||..o{ waiver_events : "來源憑據鍵"
   premium_waivers ||--o{ waiver_events : "保費豁免複合鍵"
@@ -3216,7 +3276,7 @@ erDiagram
     uuid evidence_id FK "來源憑據鍵"
   }
   priority_settlements["priority_settlements　優先清償明細"] {
-    uuid decision_id PK, FK "理賠決定鍵"
+    uuid allocation_decision_id PK, FK "分配決定鍵"
     uuid interest_id PK, FK "擔保權鍵"
     integer priority_no "清償順位"
     numeric outstanding "核定時查證未償額"
@@ -3227,7 +3287,7 @@ erDiagram
   parties ||..o{ security_interests : "優先受償的債權人"
   parties ||..o{ security_interests : "債務人鍵"
   evidence_records ||..o{ security_interests : "來源憑據鍵"
-  allocation_decisions ||--o{ priority_settlements : "理賠決定鍵"
+  allocation_decisions ||--o{ priority_settlements : "分配決定鍵"
   security_interests ||--o{ priority_settlements : "擔保權鍵"
   evidence_records ||..o{ priority_settlements : "來源憑據鍵"
 ```
@@ -3491,7 +3551,6 @@ erDiagram
   parties ||..o{ payment_instructions : "指定收款人"
   settlement_items ||..o{ instruction_lines : "結算明細複合鍵"
   payment_instructions ||--o{ instruction_lines : "指令鍵，付款前辨認已送出的請求"
-  benefit_allocations ||--o{ instruction_lines : "權利人分配鍵"
   payment_instructions ||--o{ payment_events : "管理對象"
   payment_instructions ||..o| payouts : "支付指令"
   parties ||..o{ payouts : "實收人"
@@ -3559,7 +3618,7 @@ erDiagram
   }
   decision_recoveries["decision_recoveries　改判追收"] {
     uuid recovery_id PK, FK "應收鍵"
-    uuid decision_id FK "理賠決定鍵"
+    uuid allocation_decision_id FK "分配決定鍵"
   }
   recovery_sources["recovery_sources　追收來源"] {
     uuid recovery_id PK, FK "應收鍵"
@@ -3570,7 +3629,7 @@ erDiagram
   decision_offsets["decision_offsets　改判沖減"] {
     uuid allocation_id PK, FK "權利人分配鍵"
     text adjustment_ref PK, FK "沖減明細鍵"
-    uuid decision_id FK "理賠決定鍵"
+    uuid allocation_decision_id FK "分配決定鍵"
   }
   collection_authorities["collection_authorities　代領授權"] {
     uuid instruction_id PK, FK "指令鍵"
@@ -3578,7 +3637,7 @@ erDiagram
     uuid evidence_id PK, FK "來源憑據鍵"
   }
   recovery_releases["recovery_releases　追收沖銷"] {
-    uuid decision_id PK, FK "理賠決定鍵"
+    uuid allocation_decision_id PK, FK "分配決定鍵"
     uuid recovery_id PK, FK "原追收"
     text payment_ref PK, FK "原付款"
     uuid allocation_id PK, FK "權利人分配鍵"
@@ -3599,15 +3658,14 @@ erDiagram
   claim_review_units ||..o{ claim_recoveries : "審理單元鍵"
   parties ||..o{ claim_recoveries : "相對人"
   claim_recoveries ||--o| decision_recoveries : "應收鍵"
-  allocation_decisions ||..o{ decision_recoveries : "理賠決定鍵"
+  allocation_decisions ||..o{ decision_recoveries : "分配決定鍵"
   claim_recoveries ||--o{ recovery_sources : "應收鍵"
   payout_lines ||--o{ recovery_sources : "實付明細複合鍵"
-  allocation_decisions ||..o{ decision_offsets : "理賠決定鍵"
+  allocation_decisions ||..o{ decision_offsets : "分配決定鍵"
   settlement_adjustments ||--o| decision_offsets : "給付結算調整複合鍵"
   evidence_records ||--o{ collection_authorities : "來源憑據鍵"
   instruction_lines ||--o{ collection_authorities : "付款指示明細複合鍵"
-  allocation_decisions ||--o{ recovery_releases : "理賠決定鍵"
-  claim_recoveries ||--o{ recovery_releases : "原追收"
+  allocation_decisions ||--o{ recovery_releases : "分配決定鍵"
   benefit_allocations ||--o{ recovery_releases : "權利人分配鍵"
   recovery_sources ||--o{ recovery_releases : "追收來源複合鍵"
   claim_recoveries ||..o{ recovery_receipts : "理賠回收鍵"
@@ -3773,7 +3831,6 @@ erDiagram
 |[`benefit_dependencies`](#tbl-benefit_dependencies)|給付項目間的扣抵與互斥|[圖 6](#fig-6)|[3NF](#nf-6)|
 |[`benefit_deadline_rules`](#tbl-benefit_deadline_rules)|給付期限規則|[圖 6](#fig-6)|[3NF](#nf-6)|
 |[`required_reviews`](#tbl-required_reviews)|必要覆核|[圖 6](#fig-6)|[3NF](#nf-6)|
-|[`expense_caps`](#tbl-expense_caps)|純實支給付項目|[圖 6](#fig-6)|[3NF](#nf-6)|
 |[`limit_programs`](#tbl-limit_programs)|限額制度|[圖 7](#fig-7)|[3NF](#nf-7)|
 |[`limit_scopes`](#tbl-limit_scopes)|限額歸屬範圍|[圖 7](#fig-7)|[3NF](#nf-7)|
 |[`limit_accounts`](#tbl-limit_accounts)|限額帳戶|[圖 7](#fig-7)|[3NF](#nf-7)|
@@ -4963,6 +5020,7 @@ erDiagram
 |`benefit_ref`|`text`|是|給付項次，區分同種不同約定的給付|
 |`rule_version_id`|`uuid`|是|理算規則版本鍵，對應該次適用的規則包|
 |`clause_version_id`|`uuid`|是|條款版本鍵，固定所依條文|
+| `expense_limited` | `boolean` | 是 | 是否限定同幣純實支，按規則版本檢查核定本金不得超過認列費用。定額及混合填 false |
 
 - `(rule_version_id)` → [`calculation_rule_versions` 理算規則版本](#tbl-calculation_rule_versions)
 - `(coverage_id, benefit_ref)` → [`coverage_benefits` 保險給付項目](#tbl-coverage_benefits)
@@ -5065,17 +5123,6 @@ erDiagram
 |`stage_code` PK|`text`|是|關卡碼|對應審查歷程並要求完成|
 
 - `(rule_version_id)` → `calculation_rule_versions(rule_version_id)`
-
-<a id="tbl-expense_caps"></a>
-
-#### `expense_caps`　純實支給付項目
-
-限同幣別純實支的項目
-
-|欄位|型別|必填|用途與必要性|
-|---|---|---|---|
-|`coverage_id`|uuid|是|承保項目鍵|
-|`benefit_ref`|text|是|保障內給付項次|
 
 <a id="dict-7"></a>
 
@@ -5529,7 +5576,6 @@ erDiagram
 |`occurrence_ref` FK UK|`text`|是|發生鍵|每一應審事實至多建立一次審理單元|
 |`lock_version`|`bigint`|是|更新鎖版次，初值 1|偵測其他交易已修改一案中一個可獨立核定的審理單元，避免以舊資料覆蓋新值|
 
-- `(claim_id)` → `policy_claims(claim_id)`
 - `(claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref)` → `benefit_occurrences(claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref)`
 
 <a id="tbl-item_review_units"></a>
@@ -5781,7 +5827,7 @@ erDiagram
 
 理賠文件齊備認定，一個審理單元的一次判斷
 
-僅新增。PK `(completeness_id)`UK `(review_unit_id, assessed_at)`
+僅新增。PK `(completeness_id)`　範圍唯一 `(review_unit_id, beneficiary_id, assessed_at)`，NULL 視為相同
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
@@ -7720,19 +7766,19 @@ erDiagram
 
 每次分配引用已封存核賠。分配可獨立更正，保留歷次權利人、期別和差額。
 
-僅新增。PK `(decision_id)`
+僅新增。PK `(allocation_decision_id)`
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-|`decision_id`|`uuid`|是|分配決定鍵，與核賠鍵分屬不同關係|
-|`award_id`|`uuid`|是|已核定給付的理賠決定鍵|
-|`prior_decision_id`|`uuid`|否|前次分配鍵，首次留空|
+|`allocation_decision_id`|`uuid`|是|分配決定鍵，與核賠鍵分屬不同關係|
+|`claim_decision_id`|`uuid`|是|已核定給付的理賠決定鍵|
+|`prior_allocation_decision_id`|`uuid`|否|前次分配鍵，首次留空|
 |`decided_at`|`timestamptz`|是|判定時間，控制先後與證據截點|
 |`reviewer_ref`|`text`|是|分配審核人，供覆核追蹤|
-|`reason_code`|`text`|是|首次分配、失權、權利移轉或改判等原因|
+|`reason_code`|`text`|是|必填原因碼，限定 BR-34 的六種分配情形|
 
-- `(award_id)` → [`claim_decisions` 理賠決定](#tbl-claim_decisions)
-- `(prior_decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
+- `(claim_decision_id)` → [`claim_decisions` 理賠決定](#tbl-claim_decisions)
+- `(prior_allocation_decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
 
 <a id="tbl-allocation_evidence"></a>
 
@@ -7740,14 +7786,14 @@ erDiagram
 
 每次分配引用已封存核賠。分配可獨立更正，保留歷次權利人、期別和差額。
 
-僅新增。PK `(decision_id, evidence_id)`
+僅新增。PK `(allocation_decision_id, evidence_id)`
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-|`decision_id`|`uuid`|是|分配決定鍵|
+|`allocation_decision_id`|`uuid`|是|分配決定鍵|
 |`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
 
-- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
+- `(allocation_decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
 - `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
 
 <a id="tbl-allocation_seals"></a>
@@ -7756,14 +7802,14 @@ erDiagram
 
 每次分配引用已封存核賠。分配可獨立更正，保留歷次權利人、期別和差額。
 
-僅新增。PK `(decision_id)`
+僅新增。PK `(allocation_decision_id)`
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-|`decision_id`|`uuid`|是|完成逐人逐期核對的分配鍵|
+|`allocation_decision_id`|`uuid`|是|完成逐人逐期核對的分配鍵|
 |`sealed_at`|`timestamptz`|是|封存時間，禁止事後追加明細|
 
-- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
+- `(allocation_decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
 
 <a id="dict-23"></a>
 
@@ -7775,17 +7821,17 @@ erDiagram
 
 一次分配對一位候選權利人的認定
 
-僅新增。PK `(decision_id, beneficiary_id)`
+僅新增。PK `(allocation_decision_id, beneficiary_id)`
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-|`decision_id`|`uuid`|是|分配決定鍵，透過分配主檔的 award_id 回查核賠|
+|`allocation_decision_id`|`uuid`|是|分配決定鍵，透過分配主檔的 claim_decision_id 回查核賠|
 |`beneficiary_id`|`uuid`|是|候選權利人，區別實際有權者與未獲分配者|
 |`basis_code`|`text`|是|取得權利依據，辨別指定、法定繼承或本人受領|
 |`result_code`|`text`|是|權利結論，保留有權、放棄與失格紀錄|
 |`right_amount`|`numeric(22,4)`|否|本版現金權利本金，逐人核對重新分配與追補，非現金或無權留空|
 
-- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
+- `(allocation_decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
 - `(beneficiary_id)` → [`parties` 主體](#tbl-parties)
 
 <a id="tbl-beneficiary_finding_evidence"></a>
@@ -7794,16 +7840,16 @@ erDiagram
 
 一筆權利認定引用的一份憑據
 
-僅新增。PK `(decision_id, beneficiary_id, evidence_id)`
+僅新增。PK `(allocation_decision_id, beneficiary_id, evidence_id)`
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-|`decision_id`|`uuid`|是|分配決定鍵，透過分配主檔的 award_id 回查核賠|
+|`allocation_decision_id`|`uuid`|是|分配決定鍵，透過分配主檔的 claim_decision_id 回查核賠|
 |`beneficiary_id`|`uuid`|是|候選權利人，避免在不同繼承人間錯用文件|
 |`evidence_id`|`uuid`|是|憑據鍵，該權利人的指定、身分或放棄證明|
 
 - `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
-- `(decision_id, beneficiary_id)` → [`beneficiary_findings` 給付權利人認定](#tbl-beneficiary_findings)
+- `(allocation_decision_id, beneficiary_id)` → [`beneficiary_findings` 給付權利人認定](#tbl-beneficiary_findings)
 
 <a id="tbl-benefit_obligations"></a>
 
@@ -7823,19 +7869,17 @@ erDiagram
 
 本版每位受益人每項義務的完整本金
 
-僅新增。PK `(decision_id, beneficiary_id, obligation_id)`
+僅新增。PK `(allocation_decision_id, beneficiary_id, obligation_id)`
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-|`decision_id`|`uuid`|是|分配決定鍵，透過分配主檔的 award_id 回查核賠|
+|`allocation_decision_id`|`uuid`|是|分配決定鍵，透過分配主檔的 claim_decision_id 回查核賠|
 |`beneficiary_id`|`uuid`|是|核對各受益人的權利份額|
 |`obligation_id`|`uuid`|是|給付義務鍵|
 |`amount`|`numeric(22,4)`|是|本筆理賠幣金額，用於逐筆平衡|
 
 - `(obligation_id)` → [`benefit_obligations` 保險給付義務](#tbl-benefit_obligations)
-- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
-- `(beneficiary_id)` → [`parties` 主體](#tbl-parties)
-- `(decision_id, beneficiary_id)` → [`beneficiary_findings` 給付權利人認定](#tbl-beneficiary_findings)
+- `(allocation_decision_id, beneficiary_id)` → [`beneficiary_findings` 給付權利人認定](#tbl-beneficiary_findings)
 
 <a id="tbl-awarded_benefits"></a>
 
@@ -7843,15 +7887,15 @@ erDiagram
 
 分配給付內容，一次分配決定的一種履行方式
 
-僅新增。PK `(benefit_id)`UK `(decision_id, benefit_kind)`
+僅新增。PK `(benefit_id)`UK `(allocation_decision_id, benefit_kind)`
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
 |`benefit_id`|`uuid`|是|給付鍵，連到現金期款或保費豁免|
-|`decision_id`|`uuid`|是|分配決定鍵，透過分配主檔的 award_id 回查核賠|
+|`allocation_decision_id`|`uuid`|是|分配決定鍵，透過分配主檔的 claim_decision_id 回查核賠|
 |`benefit_kind`|`text`|是|履行方式，決定是否產生現金支付|
 
-- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
+- `(allocation_decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
 
 <a id="tbl-premium_waivers"></a>
 
@@ -7940,18 +7984,18 @@ erDiagram
 
 按擔保標的、債權及分配時未償額核對優先清償。
 
-僅新增。PK `(decision_id, interest_id)`
+僅新增。PK `(allocation_decision_id, interest_id)`
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-|`decision_id`|`uuid`|是|分配決定鍵，透過分配主檔的 award_id 回查核賠|
+|`allocation_decision_id`|`uuid`|是|分配決定鍵，透過分配主檔的 claim_decision_id 回查核賠|
 |`interest_id`|`uuid`|是|擔保權鍵|
 |`priority_no`|`int4`|是|清償順位|
 |`outstanding`|`numeric(22,4)`|是|核定時查證未償額|
 |`allocated`|`numeric(22,4)`|是|案件幣別優先清償額|
 |`evidence_id`|`uuid`|是|來源憑據鍵，回查約定或查證原件|
 
-- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
+- `(allocation_decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
 - `(interest_id)` → [`security_interests` 標的擔保權](#tbl-security_interests)
 - `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
 
@@ -8283,7 +8327,6 @@ erDiagram
 
 - `(settlement_id, allocation_id)` → [`settlement_items` 結算明細](#tbl-settlement_items)
 - `(instruction_id)` → [`payment_instructions` 付款指示](#tbl-payment_instructions)
-- `(allocation_id)` → [`benefit_allocations` 給付權利人分配明細](#tbl-benefit_allocations)
 
 <a id="tbl-payment_events"></a>
 
@@ -8431,10 +8474,10 @@ erDiagram
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
 |`recovery_id`|`uuid`|是|應收鍵，追查返還人、金額及分次實收|
-|`decision_id`|`uuid`|是|分配決定鍵，透過分配主檔的 award_id 回查核賠|
+|`allocation_decision_id`|`uuid`|是|分配決定鍵，透過分配主檔的 claim_decision_id 回查核賠|
 
 - `(recovery_id)` → [`claim_recoveries` 理賠回收](#tbl-claim_recoveries)
-- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
+- `(allocation_decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
 
 <a id="tbl-recovery_sources"></a>
 
@@ -8466,9 +8509,9 @@ erDiagram
 |---|---|---|---|
 |`allocation_id`|`uuid`|是|權利人分配鍵，定位被調減的舊款項|
 |`adjustment_ref`|`text`|是|沖減明細鍵，連同分配鍵識別負向加減款|
-|`decision_id`|`uuid`|是|分配決定鍵，透過分配主檔的 award_id 回查核賠|
+|`allocation_decision_id`|`uuid`|是|分配決定鍵，透過分配主檔的 claim_decision_id 回查核賠|
 
-- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
+- `(allocation_decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
 - `(allocation_id, adjustment_ref)` → [`settlement_adjustments` 給付結算調整](#tbl-settlement_adjustments)
 
 <a id="tbl-collection_authorities"></a>
@@ -8494,18 +8537,17 @@ erDiagram
 
 改判撤銷尚未收回的一筆來源本金
 
-僅新增。PK `(decision_id, recovery_id, payment_ref, allocation_id)`
+僅新增。PK `(allocation_decision_id, recovery_id, payment_ref, allocation_id)`
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-|`decision_id`|`uuid`|是|分配決定鍵，透過分配主檔的 award_id 回查核賠|
+|`allocation_decision_id`|`uuid`|是|分配決定鍵，透過分配主檔的 claim_decision_id 回查核賠|
 |`recovery_id`|`uuid`|是|原追收|
 |`payment_ref`|`text`|是|原付款|
 |`allocation_id`|`uuid`|是|權利人分配鍵|
 |`amount`|`numeric(22,4)`|是|本次減免債權金額|
 
-- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
-- `(recovery_id)` → [`claim_recoveries` 理賠回收](#tbl-claim_recoveries)
+- `(allocation_decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
 - `(allocation_id)` → [`benefit_allocations` 給付權利人分配明細](#tbl-benefit_allocations)
 - `(recovery_id, payment_ref, allocation_id)` → [`recovery_sources` 追收來源](#tbl-recovery_sources)
 
@@ -8800,7 +8842,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
 |[`calculation_rule_versions`](#tbl-calculation_rule_versions)　理算規則版本|(rule_version_id)、(rule_code, version_code)|valid_from, valid_until, recorded_at, artifact_ref|BR-11 條件成立時符合|
-|[`benefit_rules`](#tbl-benefit_rules)　保險給付規則|(coverage_id, benefit_ref, rule_version_id)|clause_version_id|BR-31 條件成立時符合|
+|[`benefit_rules`](#tbl-benefit_rules)　保險給付規則|(coverage_id, benefit_ref, rule_version_id)|clause_version_id, expense_limited|BR-31 條件成立時符合|
 |[`rule_modifiers`](#tbl-rule_modifiers)　規則包修改條款|(rule_version_id, modifier_id)|全為主屬性|BR-20 條件成立時符合|
 |[`benefit_criteria`](#tbl-benefit_criteria)　給付要件|(coverage_id, benefit_ref, rule_version_id, criterion_ref)|全為主屬性|BR-31 條件成立時符合|
 |[`criterion_outcomes`](#tbl-criterion_outcomes)　判準允許結果|(criterion_ref,result_code)|全為主屬性|通過¹|
@@ -8808,7 +8850,6 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |[`benefit_dependencies`](#tbl-benefit_dependencies)　給付項目間的扣抵與互斥|(coverage_id,benefit_ref,rule_version_id,source_coverage_id,source_benefit_ref)|全為主屬性|BR-30 條件成立時符合|
 |[`benefit_deadline_rules`](#tbl-benefit_deadline_rules)　給付期限規則|(coverage_id,benefit_ref,rule_ref)|全為主屬性|通過¹|
 |[`required_reviews`](#tbl-required_reviews)　必要覆核|(rule_version_id, stage_code)|全為主屬性|BR-20 條件成立時符合|
-|[`expense_caps`](#tbl-expense_caps)　純實支給付項目|(coverage_id,benefit_ref)|全為主屬性|通過¹|
 
 <a id="nf-7"></a>
 
@@ -8891,7 +8932,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |[`document_requirements`](#tbl-document_requirements)　理賠應備文件|(requirement_id) 或 (review_unit_id, requirement_ref)|requested_at, beneficiary_id|BR-33 條件成立時符合|
 |[`requirement_assessments`](#tbl-requirement_assessments)　文件需求審查|(finding_id) 或 (requirement_id,assessed_at)|result_code, reviewer_ref|通過¹|
 |[`requirement_evidence`](#tbl-requirement_evidence)　文件審查憑據|(finding_id,evidence_id)|全為主屬性|通過¹|
-|[`completeness_assessments`](#tbl-completeness_assessments)　文件齊備認定|(completeness_id) 或 (review_unit_id, assessed_at)|complete_on, assessor_ref, beneficiary_id|BR-33 條件成立時符合|
+|[`completeness_assessments`](#tbl-completeness_assessments)　文件齊備認定|(completeness_id)|review_unit_id, assessed_at, complete_on, assessor_ref, beneficiary_id|BR-33 條件成立時符合|
 |[`claim_deadlines`](#tbl-claim_deadlines)　理賠期限|(deadline_id) 或 (completeness_id,purpose,assessed_at)|rule_ref, due_on, starts_on, assessor_ref|通過¹|
 |[`deadline_evidence`](#tbl-deadline_evidence)　期限認定憑據|(deadline_id,evidence_id)|全為主屬性|通過¹|
 
@@ -9140,9 +9181,9 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`allocation_decisions`](#tbl-allocation_decisions)　分配決定|(decision_id)|award_id, prior_decision_id, decided_at, reviewer_ref, reason_code|BR-33 條件成立時符合|
-|[`allocation_evidence`](#tbl-allocation_evidence)　分配決定憑據|(decision_id, evidence_id)|全為主屬性|BR-33 條件成立時符合|
-|[`allocation_seals`](#tbl-allocation_seals)　分配封存|(decision_id)|sealed_at|BR-33 條件成立時符合|
+|[`allocation_decisions`](#tbl-allocation_decisions)　分配決定|(allocation_decision_id)|claim_decision_id, prior_allocation_decision_id, decided_at, reviewer_ref, reason_code|BR-33 條件成立時符合|
+|[`allocation_evidence`](#tbl-allocation_evidence)　分配決定憑據|(allocation_decision_id, evidence_id)|全為主屬性|BR-33 條件成立時符合|
+|[`allocation_seals`](#tbl-allocation_seals)　分配封存|(allocation_decision_id)|sealed_at|BR-33 條件成立時符合|
 
 <a id="nf-23"></a>
 
@@ -9150,11 +9191,11 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`beneficiary_findings`](#tbl-beneficiary_findings)　給付權利人認定|(decision_id, beneficiary_id)|basis_code, result_code, right_amount|BR-33 條件成立時符合|
-|[`beneficiary_finding_evidence`](#tbl-beneficiary_finding_evidence)　給付權利認定憑據|(decision_id, beneficiary_id, evidence_id)|全為主屬性|BR-33 條件成立時符合|
+|[`beneficiary_findings`](#tbl-beneficiary_findings)　給付權利人認定|(allocation_decision_id, beneficiary_id)|basis_code, result_code, right_amount|BR-33 條件成立時符合|
+|[`beneficiary_finding_evidence`](#tbl-beneficiary_finding_evidence)　給付權利認定憑據|(allocation_decision_id, beneficiary_id, evidence_id)|全為主屬性|BR-33 條件成立時符合|
 |[`benefit_obligations`](#tbl-benefit_obligations)　保險給付義務|(obligation_id) 或 (review_unit_id,obligation_ref)|全為主屬性|通過¹|
-|[`period_rights`](#tbl-period_rights)　各版給付權利|(decision_id, beneficiary_id, obligation_id)|amount|BR-33 條件成立時符合|
-|[`awarded_benefits`](#tbl-awarded_benefits)　核定給付內容|(benefit_id) 或 (decision_id, benefit_kind)|全為主屬性|BR-33 條件成立時符合|
+|[`period_rights`](#tbl-period_rights)　各版給付權利|(allocation_decision_id, beneficiary_id, obligation_id)|amount|BR-33 條件成立時符合|
+|[`awarded_benefits`](#tbl-awarded_benefits)　核定給付內容|(benefit_id) 或 (allocation_decision_id, benefit_kind)|全為主屬性|BR-33 條件成立時符合|
 |[`premium_waivers`](#tbl-premium_waivers)　保費豁免|(benefit_id, premium_ref, starts_on)|ends_before|BR-06 條件成立時符合|
 |[`waiver_events`](#tbl-waiver_events)　豁免狀態異動|(benefit_id, premium_ref, starts_on, effective_on)|state_code, evidence_id|BR-21 條件成立時符合|
 |[`fund_redemptions`](#tbl-fund_redemptions)　基金贖回|(trade_ref)|decision_id, fund_ref, valuation_on, units, proceeds|BR-06 條件成立時符合|
@@ -9166,7 +9207,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
 |[`security_interests`](#tbl-security_interests)　標的擔保權|(interest_id)|subject_id, creditor_id, debtor_id, evidence_id|BR-32 條件成立時符合|
-|[`priority_settlements`](#tbl-priority_settlements)　優先清償明細|(decision_id, interest_id)|priority_no, outstanding, allocated, evidence_id|BR-33 條件成立時符合|
+|[`priority_settlements`](#tbl-priority_settlements)　優先清償明細|(allocation_decision_id, interest_id)|priority_no, outstanding, allocated, evidence_id|BR-33 條件成立時符合|
 
 <a id="nf-24"></a>
 
@@ -9234,11 +9275,11 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
 |[`claim_recoveries`](#tbl-claim_recoveries)　理賠回收|(recovery_id)|review_unit_id, recovery_kind, counterparty_id, basis_ref, expected_amount|BR-13 條件成立時符合|
-|[`decision_recoveries`](#tbl-decision_recoveries)　改判追收|(recovery_id)|decision_id|BR-33 條件成立時符合|
+|[`decision_recoveries`](#tbl-decision_recoveries)　改判追收|(recovery_id)|allocation_decision_id|BR-33 條件成立時符合|
 |[`recovery_sources`](#tbl-recovery_sources)　追收來源|(recovery_id, payment_ref, allocation_id)|amount|BR-19 條件成立時符合|
-|[`decision_offsets`](#tbl-decision_offsets)　改判沖減|(allocation_id, adjustment_ref)|decision_id|BR-33 條件成立時符合|
+|[`decision_offsets`](#tbl-decision_offsets)　改判沖減|(allocation_id, adjustment_ref)|allocation_decision_id|BR-33 條件成立時符合|
 |[`collection_authorities`](#tbl-collection_authorities)　代領授權|(instruction_id, allocation_id, evidence_id)|全為主屬性|BR-19 條件成立時符合|
-|[`recovery_releases`](#tbl-recovery_releases)　追收沖銷|(decision_id, recovery_id, payment_ref, allocation_id)|amount|BR-33 條件成立時符合|
+|[`recovery_releases`](#tbl-recovery_releases)　追收沖銷|(allocation_decision_id, recovery_id, payment_ref, allocation_id)|amount|BR-33 條件成立時符合|
 |[`recovery_receipts`](#tbl-recovery_receipts)　理賠回收款實收|(receipt_key)|recovery_id, received_on, amount|BR-13 條件成立時符合|
 |[`recovery_applications`](#tbl-recovery_applications)　回收款分攤|(receipt_key,payment_ref,allocation_id)|amount|通過¹|
 
@@ -9276,13 +9317,13 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |編號|條款來源|輸入|預期結果與反查重點|
 |---|---|---|---|
 |01|[全鑫附表一](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽全鑫一年期住院醫療健康保險附約_條款.txt#L386-L402)|計畫一改二|住院醫療限額仍為 30 萬，自負額由 10 萬改為 20 萬，年度總額由 75 萬改為 50 萬。變更前理算仍連原計畫。核對計畫版本、單位和年度帳戶|
-|02|[全鑫第十六條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽全鑫一年期住院醫療健康保險附約_條款.txt#L313-L324)|同一附約下子女達終止條件，配偶仍有效|只變更該子女的效力。另測主約終止後依條款延續的附約，不可整批關閉|
+|02|[全鑫第十六條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽全鑫一年期住院醫療健康保險附約_條款.txt#L313-L324)|同一附約下子女達終止條件，配偶仍有效|只變更該子女的效力。子女保險年齡達 23 歲時配偶仍可有效。另測主約終止後依條款延續的附約，不可整批關閉|
 |03|[全鑫第十六條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽全鑫一年期住院醫療健康保險附約_條款.txt#L313-L316)|當地中午收到終止通知|假設當時立即終止。上午九時效力有效，下午三時失效，只有當日日期時待查|
-|04|[憶心相守第十四、十五條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽憶心相守終身健康保險_條款.txt#L206-L223)|中重度免責期屆滿在第二年度，保額 100 萬|繳費期間內 100 萬，繳費期滿後 105 萬。首年度另按年繳保險費總和計算。增額日不改週年|
+|04|[憶心相守第十四、十五條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽憶心相守終身健康保險_條款.txt#L206-L223)|中重度免責期屆滿在第二年度，保額 100 萬|繳費期間內 100 萬，繳費期滿後 105 萬。首年度按年繳保險費總和的 1.02 倍計算。增額日不改週年|
 |05|[全鑫第十一條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽全鑫一年期住院醫療健康保險附約_條款.txt#L215-L219)|同病同院，住院 1/1 至 1/5、1/15 至 1/20、2/10 至 2/15|14 日條件下前兩段合併。另按 [綜合住院第二十條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽綜合住院醫療保險附約_條款.txt#L259-L261) 的 90 日條件測試三段合併。該附約 [第二條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽綜合住院醫療保險附約_條款.txt#L38-L39) 另有 14 日事故定義，兩種目的分開送審，不預設優先順序|
-|06|[綜合住院第十三條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽綜合住院醫療保險附約_條款.txt#L166-L173)|選日額後同事故送審實支項目|同一範圍只容許所選選項核給。兩案並行時重試後重讀，不能同時成立。超過 30 日部分另按條文加倍|
-|07|[全鑫第九條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽全鑫一年期住院醫療健康保險附約_條款.txt#L175-L183)|同次左膝手術及處置，另有右膝處置|左膝兩項互斥。右膝另查適用條件，不因同日一併排除。年度次數另占帳戶|
-|08|[全鑫第八條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽全鑫一年期住院醫療健康保險附約_條款.txt#L119-L132)|假設符合健保及其他給付要件，支出 28 萬、自負額 10 萬、他保 15 萬、限額 30 萬|只驗算公式 min(28−max(10,15),30−10) 得 13 萬。另依第十二條先審除外和例外。撤銷版及未附證明的通報不得作正額來源|
+|06|[綜合住院第十三條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽綜合住院醫療保險附約_條款.txt#L166-L173)|選日額後同事故送審實支項目|同一範圍只容許所選選項核給。兩案並行時重試後重讀，不能同時成立。超過 30 日部分另按條文加倍，入出院日都算，32 天對應 34 個日額|
+|07|[全鑫第九條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽全鑫一年期住院醫療健康保險附約_條款.txt#L175-L183)|同次左膝手術及處置，另有右膝處置|左膝兩項互斥。右膝另查適用條件，不因同日一併排除。門診手術每保單年度最多六次，另占帳戶|
+|08|[全鑫第八條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽全鑫一年期住院醫療健康保險附約_條款.txt#L119-L132)|假設符合健保及其他給付要件，支出 28 萬、自負額 10 萬、他保 15 萬、限額 30 萬|先依第十二條確認除外及例外。若除外成立則 0，資格未明待查。僅在可給付且他保屬扣抵範圍時，公式 min(28−max(10,15),30−10) 得 13 萬。撤銷版及未附證明的通報不得作正額來源|
 |09|[全鑫第十二條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽全鑫一年期住院醫療健康保險附約_條款.txt#L220-L227)|年限 75 萬，已付 50 萬、已核未付 10 萬、已知應付未申請 8 萬|同帳戶正式占用 60 萬、保留 8 萬，可用 7 萬。轉正後正式占用 68 萬、保留零，不重扣|
 |10|[憶心相守第二條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽憶心相守終身健康保險_條款.txt#L54-L64)|輕度已核，後續中重度須持續 90 日|分別作成要件認定，記中斷與重算，屆滿另核生存。依第十五條給付後才處理契約終止，不自動扣除輕度給付|
 |11|[憶心相守第十六條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽憶心相守終身健康保險_條款.txt#L229-L238)|示例上限 70 萬，先順位 30 萬，後兩筆 60 萬、40 萬同順位|依要保時間排序，餘額 40 萬分攤 24 萬與 16 萬。無法區分先後須保留證據，超額退費另記。示例金額不代表法定上限|
@@ -10111,6 +10152,7 @@ create table benefit_rules (
   benefit_ref text not null,
   rule_version_id uuid not null,
   clause_version_id uuid not null,
+  expense_limited boolean not null,
   primary key (coverage_id,benefit_ref,rule_version_id),
   foreign key (rule_version_id) references calculation_rule_versions (rule_version_id),
   foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref),
@@ -10182,14 +10224,6 @@ create table required_reviews (
   primary key (rule_version_id, stage_code),
   foreign key (rule_version_id) references calculation_rule_versions (rule_version_id) on delete restrict,
   check (btrim(stage_code) <> '')
-);
-
--- 6 給付規則與判準 · expense_caps　純實支給付項目
-create table expense_caps (
-  coverage_id uuid not null,
-  benefit_ref text not null check (btrim(benefit_ref) <> ''),
-  primary key (coverage_id,benefit_ref),
-  foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref) on delete restrict
 );
 
 -- 7 限額設定 · limit_programs　限額制度
@@ -10493,7 +10527,6 @@ create table claim_review_units (
   lock_version bigint not null default 1,
   primary key (review_unit_id),
   unique (claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref),
-  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
   foreign key (claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref) references benefit_occurrences (claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref) on delete restrict,
   check (btrim(benefit_ref) <> ''),
   check (btrim(occurrence_ref) <> ''),
@@ -10679,7 +10712,7 @@ create table completeness_assessments (
   beneficiary_id uuid,
   foreign key (beneficiary_id) references parties (party_id),
   primary key (completeness_id),
-  unique (review_unit_id,assessed_at),
+  unique nulls not distinct (review_unit_id,beneficiary_id,assessed_at),
   foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
 );
 
@@ -11170,7 +11203,6 @@ create table assessment_observations (
   metric_code text not null check (btrim(metric_code) <> ''),
   primary key (determination_id,assessment_id,instrument_code,version_code,metric_code),
   foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
-  foreign key (assessment_id) references assessments (assessment_id) on delete restrict,
   foreign key (assessment_id,instrument_code,version_code,metric_code) references assessment_results (assessment_id,instrument_code,version_code,metric_code) on delete restrict
 );
 
@@ -11737,8 +11769,6 @@ create table candidate_results (
   reviewed_at timestamptz not null,
   reviewer_ref text not null check (btrim(reviewer_ref)<>''),
   primary key (claim_id,coverage_id,benefit_ref,procedure_id,reviewed_at),
-  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-  foreign key (procedure_id) references procedures (procedure_id) on delete restrict,
   foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
   foreign key (claim_id,coverage_id,benefit_ref,procedure_id) references review_candidates (claim_id,coverage_id,benefit_ref,procedure_id) on delete restrict,
   check ((review_unit_id is null)<>(reason is null))
@@ -12007,43 +12037,44 @@ create table decision_effects (
 
 -- 22b 受益權分配決定與封存 · allocation_decisions　分配決定
 create table allocation_decisions (
-  decision_id uuid not null,
-  award_id uuid not null,
-  prior_decision_id uuid,
+  allocation_decision_id uuid not null,
+  claim_decision_id uuid not null,
+  prior_allocation_decision_id uuid,
   decided_at timestamptz not null,
   reviewer_ref text not null check (btrim(reviewer_ref)<>''),
   reason_code text not null check (btrim(reason_code)<>''),
-  primary key (decision_id),
-  foreign key (award_id) references claim_decisions (decision_id),
-  foreign key (prior_decision_id) references allocation_decisions (decision_id)
+  check (reason_code in ('INITIAL','TRANSFER','DISQUALIFICATION','REASSESSMENT','CORRECTION','RECOVERY')),
+  primary key (allocation_decision_id),
+  foreign key (claim_decision_id) references claim_decisions (decision_id),
+  foreign key (prior_allocation_decision_id) references allocation_decisions (allocation_decision_id)
 );
 
 -- 22b 受益權分配決定與封存 · allocation_evidence　分配決定憑據
 create table allocation_evidence (
-  decision_id uuid not null,
+  allocation_decision_id uuid not null,
   evidence_id uuid not null,
-  primary key (decision_id,evidence_id),
-  foreign key (decision_id) references allocation_decisions (decision_id),
+  primary key (allocation_decision_id,evidence_id),
+  foreign key (allocation_decision_id) references allocation_decisions (allocation_decision_id),
   foreign key (evidence_id) references evidence_records (evidence_id)
 );
 
 -- 22b 受益權分配決定與封存 · allocation_seals　分配封存
 create table allocation_seals (
-  decision_id uuid not null,
+  allocation_decision_id uuid not null,
   sealed_at timestamptz not null,
-  primary key (decision_id),
-  foreign key (decision_id) references allocation_decisions (decision_id)
+  primary key (allocation_decision_id),
+  foreign key (allocation_decision_id) references allocation_decisions (allocation_decision_id)
 );
 
 -- 23 給付權利與義務 · beneficiary_findings　給付權利人認定
 create table beneficiary_findings (
-  decision_id uuid not null,
+  allocation_decision_id uuid not null,
   beneficiary_id uuid not null,
   basis_code text not null,
   result_code text not null,
   right_amount numeric(22,4),
-  primary key (decision_id, beneficiary_id),
-  foreign key (decision_id) references allocation_decisions (decision_id) on delete restrict,
+  primary key (allocation_decision_id, beneficiary_id),
+  foreign key (allocation_decision_id) references allocation_decisions (allocation_decision_id) on delete restrict,
   foreign key (beneficiary_id) references parties (party_id) on delete restrict,
   check (btrim(basis_code) <> ''),
   check (btrim(result_code) <> ''),
@@ -12054,12 +12085,12 @@ create table beneficiary_findings (
 
 -- 23 給付權利與義務 · beneficiary_finding_evidence　給付權利認定憑據
 create table beneficiary_finding_evidence (
-  decision_id uuid not null,
+  allocation_decision_id uuid not null,
   beneficiary_id uuid not null,
   evidence_id uuid not null,
-  primary key (decision_id, beneficiary_id, evidence_id),
+  primary key (allocation_decision_id, beneficiary_id, evidence_id),
   foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-  foreign key (decision_id, beneficiary_id) references beneficiary_findings (decision_id, beneficiary_id) on delete restrict
+  foreign key (allocation_decision_id, beneficiary_id) references beneficiary_findings (allocation_decision_id, beneficiary_id) on delete restrict
 );
 
 -- 23 給付權利與義務 · benefit_obligations　保險給付義務
@@ -12074,26 +12105,24 @@ create table benefit_obligations (
 
 -- 23 給付權利與義務 · period_rights　各版給付權利
 create table period_rights (
-  decision_id uuid not null,
+  allocation_decision_id uuid not null,
   beneficiary_id uuid not null,
   obligation_id uuid not null,
   foreign key (obligation_id) references benefit_obligations (obligation_id) on delete restrict,
   amount numeric(22,4) not null,
-  primary key (decision_id,beneficiary_id,obligation_id),
-  foreign key (decision_id) references allocation_decisions (decision_id) on delete restrict,
-  foreign key (beneficiary_id) references parties (party_id) on delete restrict,
+  primary key (allocation_decision_id,beneficiary_id,obligation_id),
   check (amount>0 and amount<'NaN'::numeric),
-  foreign key (decision_id,beneficiary_id) references beneficiary_findings (decision_id,beneficiary_id) on delete restrict
+  foreign key (allocation_decision_id,beneficiary_id) references beneficiary_findings (allocation_decision_id,beneficiary_id) on delete restrict
 );
 
 -- 23 給付權利與義務 · awarded_benefits　核定給付內容
 create table awarded_benefits (
   benefit_id uuid not null,
-  decision_id uuid not null,
+  allocation_decision_id uuid not null,
   benefit_kind text not null,
   primary key (benefit_id),
-  unique (decision_id, benefit_kind),
-  foreign key (decision_id) references allocation_decisions (decision_id) on delete restrict,
+  unique (allocation_decision_id, benefit_kind),
+  foreign key (allocation_decision_id) references allocation_decisions (allocation_decision_id) on delete restrict,
   check (btrim(benefit_kind) <> ''),
   check (benefit_kind in ('CASH','WAIVER'))
 );
@@ -12159,14 +12188,14 @@ create table security_interests (
 
 -- 23a 擔保權與清償順位 · priority_settlements　優先清償明細
 create table priority_settlements (
-  decision_id uuid not null,
+  allocation_decision_id uuid not null,
   interest_id uuid not null,
   priority_no integer not null,
   outstanding numeric(22,4) not null check (outstanding<>'NaN'::numeric),
   allocated numeric(22,4) not null check (allocated<>'NaN'::numeric),
   evidence_id uuid not null,
-  primary key (decision_id,interest_id),
-  foreign key (decision_id) references allocation_decisions (decision_id),
+  primary key (allocation_decision_id,interest_id),
+  foreign key (allocation_decision_id) references allocation_decisions (allocation_decision_id),
   foreign key (interest_id) references security_interests (interest_id),
   foreign key (evidence_id) references evidence_records (evidence_id),
   check (priority_no>0 and allocated>=0 and allocated<=outstanding)
@@ -12331,7 +12360,7 @@ create table settlement_items (
   principal_open numeric(22,4) not null check (principal_open<>'NaN'::numeric),
   interest_open numeric(22,4) not null check (interest_open<>'NaN'::numeric),
   primary key (settlement_id,allocation_id),
-  foreign key (settlement_id) references settlements (settlement_id),
+  foreign key (settlement_id) references settlements (settlement_id) deferrable initially deferred,
   foreign key (allocation_id) references benefit_allocations (allocation_id),
   check (principal_open>=0 and interest_open>=0 and principal_open+interest_open>0)
 );
@@ -12410,7 +12439,6 @@ create table instruction_lines (
   foreign key (settlement_id,allocation_id) references settlement_items (settlement_id,allocation_id),
   primary key (instruction_id, allocation_id),
   foreign key (instruction_id) references payment_instructions (instruction_id) on delete restrict,
-  foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
   check (reserved_amount <> 'NaN'::numeric),
   check (reserved_amount > 0)
 );
@@ -12519,10 +12547,10 @@ create table claim_recoveries (
 -- 27 追收與抵銷 · decision_recoveries　改判追收
 create table decision_recoveries (
   recovery_id uuid not null,
-  decision_id uuid not null,
+  allocation_decision_id uuid not null,
   primary key (recovery_id),
   foreign key (recovery_id) references claim_recoveries (recovery_id) on delete restrict,
-  foreign key (decision_id) references allocation_decisions (decision_id) on delete restrict
+  foreign key (allocation_decision_id) references allocation_decisions (allocation_decision_id) on delete restrict
 );
 
 -- 27 追收與抵銷 · recovery_sources　追收來源
@@ -12543,9 +12571,9 @@ create table recovery_sources (
 create table decision_offsets (
   allocation_id uuid not null,
   adjustment_ref text not null,
-  decision_id uuid not null,
+  allocation_decision_id uuid not null,
   primary key (allocation_id, adjustment_ref),
-  foreign key (decision_id) references allocation_decisions (decision_id) on delete restrict,
+  foreign key (allocation_decision_id) references allocation_decisions (allocation_decision_id) on delete restrict,
   foreign key (allocation_id, adjustment_ref) references settlement_adjustments (allocation_id, adjustment_ref) on delete restrict,
   check (btrim(adjustment_ref) <> '')
 );
@@ -12562,14 +12590,13 @@ create table collection_authorities (
 
 -- 27 追收與抵銷 · recovery_releases　追收沖銷
 create table recovery_releases (
-  decision_id uuid not null,
+  allocation_decision_id uuid not null,
   recovery_id uuid not null,
   payment_ref text not null check (btrim(payment_ref) <> ''),
   allocation_id uuid not null,
   amount numeric(22,4) not null,
-  primary key (decision_id,recovery_id,payment_ref,allocation_id),
-  foreign key (decision_id) references allocation_decisions (decision_id) on delete restrict,
-  foreign key (recovery_id) references claim_recoveries (recovery_id) on delete restrict,
+  primary key (allocation_decision_id,recovery_id,payment_ref,allocation_id),
+  foreign key (allocation_decision_id) references allocation_decisions (allocation_decision_id) on delete restrict,
   foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
   check (amount>0 and amount<'NaN'::numeric),
   foreign key (recovery_id,payment_ref,allocation_id) references recovery_sources (recovery_id,payment_ref,allocation_id) on delete restrict
@@ -12742,8 +12769,8 @@ create index ix_instruction_lines_allocation_id on instruction_lines (allocation
 create index ix_claim_recoveries_review_unit_id on claim_recoveries (review_unit_id);
 create index ix_claim_recoveries_counterparty_id on claim_recoveries (counterparty_id);
 create index ix_recovery_receipts_recovery_id on recovery_receipts (recovery_id);
-create index ix_decision_recoveries_decision_id on decision_recoveries (decision_id);
-create index ix_decision_offsets_decision_id on decision_offsets (decision_id);
+create index ix_decision_recoveries_decision_id on decision_recoveries (allocation_decision_id);
+create index ix_decision_offsets_decision_id on decision_offsets (allocation_decision_id);
 create index ix_review_unit_losses_loss_id on review_unit_losses (loss_id);
 create index ix_review_cases_review_unit_id on review_cases (review_unit_id);
 create index ix_review_outcomes_replacement_id on review_outcomes (replacement_id);
@@ -12802,12 +12829,12 @@ create index ix_identifier_lookup on party_identifiers (identifier_scheme, ident
 -- 標的及其子型可在同一交易內依序建立，提交時驗證最終狀態。
 create view v_allocation_versions as
 select a.*,d.run_id,d.cash_entitlement,d.decision_code
-from allocation_decisions a join claim_decisions d on d.decision_id=a.award_id;
+from allocation_decisions a join claim_decisions d on d.decision_id=a.claim_decision_id;
 create view v_allocation_delta as
-select d.decision_id, r.review_unit_id,
+select d.allocation_decision_id, r.review_unit_id,
     coalesce(d.cash_entitlement,0) - coalesce(p.cash_entitlement,0) as delta_amount
 from v_allocation_versions d join claim_calculations r using(run_id)
-left join v_allocation_versions p on p.decision_id=d.prior_decision_id;
+left join v_allocation_versions p on p.allocation_decision_id=d.prior_allocation_decision_id;
 create function check_subject_subtype() returns trigger
 language plpgsql as $$
 declare
@@ -13048,438 +13075,6 @@ begin
 end;
 $$;
 
-create trigger write before insert or update or delete on parties
-for each row execute function enforce_row_write_mode('VERSIONED');
-
-create trigger write before insert or update or delete on persons
-for each row execute function enforce_row_write_mode('VERSIONED');
-
-create trigger write before update on party_identifiers
-for each row execute function enforce_row_write_mode('LINK');
-
-create trigger write before insert or update or delete on evidence_sources
-for each row execute function enforce_row_write_mode('VERSIONED');
-
-create trigger write before insert or update or delete on evidence_types
-for each row execute function enforce_row_write_mode('VERSIONED');
-
-create trigger write before update or delete on evidence_records
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on identity_evidence
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on identity_reviews
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before insert or update or delete on claim_submissions
-for each row execute function enforce_row_write_mode('VERSIONED');
-
-create trigger write before insert or update or delete on submission_items
-for each row execute function enforce_row_write_mode('VERSIONED');
-
-create trigger write before update on item_parties
-for each row execute function enforce_row_write_mode('LINK');
-
-create trigger write before insert or update or delete on incidents
-for each row execute function enforce_row_write_mode('VERSIONED');
-
-create trigger write before insert or update or delete on incident_parties
-for each row execute function enforce_row_write_mode('VERSIONED');
-
-create trigger write before update on incident_roles
-for each row execute function enforce_row_write_mode('LINK');
-
-create trigger write before update on incident_categories
-for each row execute function enforce_row_write_mode('LINK');
-
-create trigger write before update on incident_causes
-for each row execute function enforce_row_write_mode('LINK');
-
-create trigger write before update on item_incidents
-for each row execute function enforce_row_write_mode('LINK');
-
-create trigger write before update or delete on death_findings
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update on incident_links
-for each row execute function enforce_row_write_mode('LINK');
-
-create trigger write before update or delete on functional_findings
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on survival_checks
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before insert or update or delete on medical_encounters
-for each row execute function enforce_row_write_mode('VERSIONED');
-
-create trigger write before insert or update or delete on ward_segments
-for each row execute function enforce_row_write_mode('VERSIONED');
-
-create trigger write before update on item_stays
-for each row execute function enforce_row_write_mode('LINK');
-
-create trigger write before update or delete on diagnoses
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before insert or update or delete on procedures
-for each row execute function enforce_row_write_mode('VERSIONED');
-
-create trigger write before insert or update or delete on assessments
-for each row execute function enforce_row_write_mode('VERSIONED');
-
-create trigger write before update or delete on assessment_metrics
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before insert or update or delete on assessment_results
-for each row execute function enforce_row_write_mode('VERSIONED');
-
-create trigger write before insert or update or delete on medical_receipts
-for each row execute function enforce_row_write_mode('VERSIONED');
-
-create trigger write before insert or update or delete on receipt_lines
-for each row execute function enforce_row_write_mode('VERSIONED');
-
-create trigger write before update on receipt_line_encounters
-for each row execute function enforce_row_write_mode('LINK');
-
-create trigger write before update on item_receipt_lines
-for each row execute function enforce_row_write_mode('LINK');
-
-create trigger write before insert or update or delete on policies
-for each row execute function enforce_row_write_mode('VERSIONED');
-
-create trigger write before insert or update or delete on risk_objects
-for each row execute function enforce_row_write_mode('VERSIONED');
-
-create trigger write before update or delete on insured_subjects
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on subject_parties
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on subject_properties
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on subject_liabilities
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on subject_interests
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on subject_groups
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on policy_coverages
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on coverage_subjects
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on coverage_relations
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on coverage_effectivity
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on benefit_types
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on coverage_benefits
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on benefit_term_applications
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on benefit_subjects
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on policy_roles
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before insert or update or delete on policy_claims
-for each row execute function enforce_row_write_mode('VERSIONED');
-
-create trigger write before insert or update or delete on claim_review_units
-for each row execute function enforce_row_write_mode('VERSIONED');
-
-create trigger write before update on item_review_units
-for each row execute function enforce_row_write_mode('LINK');
-
-create trigger write before insert or update or delete on benefit_due_events
-for each row execute function enforce_row_write_mode('VERSIONED');
-
-create trigger write before insert or update or delete on member_eligibility
-for each row execute function enforce_row_write_mode('VERSIONED');
-
-create trigger write before update on review_unit_claimants
-for each row execute function enforce_row_write_mode('LINK');
-
-create trigger write before update on review_unit_incidents
-for each row execute function enforce_row_write_mode('LINK');
-
-create trigger write before update or delete on incident_revisions
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on calculation_rule_versions
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on claim_calculations
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on run_incidents
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on run_evidence
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on calculation_inputs
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on calculation_items
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on calculation_adjustments
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on claim_decisions
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on reserve_categories
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on claim_reserve_lines
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on reserve_movements
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on decision_deaths
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on decision_causes
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on decision_findings
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on decision_survival
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on awarded_benefits
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on premium_waivers
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on fund_redemptions
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on beneficiary_findings
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on benefit_installments
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on installment_survival
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on installment_findings
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on benefit_allocations
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on settlement_adjustments
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on payment_instructions
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on instruction_lines
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on claim_events
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on review_unit_events
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on payment_events
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on payouts
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on payout_lines
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before insert or update or delete on losses
-for each row execute function enforce_row_write_mode('VERSIONED');
-
-create trigger write before update on item_losses
-for each row execute function enforce_row_write_mode('LINK');
-
-create trigger write before update or delete on decision_losses
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on liability_shares
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on identity_review_evidence
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update on item_evidence
-for each row execute function enforce_row_write_mode('LINK');
-
-create trigger write before update or delete on death_finding_evidence
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on functional_finding_evidence
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on survival_check_evidence
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on diagnosis_evidence
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on member_eligibility_evidence
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on beneficiary_finding_evidence
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on loss_assessment_evidence
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on decision_evidence
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on payout_reversals
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on reserve_reversals
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on claim_recoveries
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on recovery_receipts
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update on review_unit_losses
-for each row execute function enforce_row_write_mode('LINK');
-
-create trigger write before update or delete on review_cases
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on review_outcomes
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on journal_entries
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on journal_lines
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on organizations
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on organization_units
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on unit_names
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on organization_unit_relations
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on party_roles
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on party_assignments
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on group_coverage_units
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on group_enrollments
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on enrollment_evidence
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on run_group_basis
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on claim_unit_assignments
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on limit_accounts
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on coverage_limits
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on limit_movements
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on benefit_eligibility_periods
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on decision_recoveries
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on decision_offsets
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on benefit_rules
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on claim_targets
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on coverage_assessments
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on claim_identities
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on revision_causes
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on revision_evidence
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on group_exclusions
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on review_decisions
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on run_reviews
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on decision_seals
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on expense_splits
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on run_expenses
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on run_limits
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on recovery_sources
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on collection_authorities
-for each row execute function enforce_row_write_mode('APPEND');
-
 -- 已領用的理算版本不可重新解釋。
 create function validate_claim_chain() returns trigger
 language plpgsql as $$
@@ -13519,7 +13114,7 @@ begin
       raise exception 'Decision predates its run';
     end if;
   elsif tg_table_name = 'awarded_benefits' then
-    if not exists (select 1 from v_allocation_versions d where d.decision_id = new.decision_id
+    if not exists (select 1 from v_allocation_versions d where d.allocation_decision_id = new.allocation_decision_id
              and d.decision_code in ('APPROVED','PARTIAL')) then
       raise exception 'No benefit allowed for this decision';
     end if;
@@ -13530,7 +13125,7 @@ begin
     end if;
   elsif tg_table_name = 'benefit_allocations' then
     if not exists (select 1 from benefit_installments i join awarded_benefits b using (benefit_id)
-       join beneficiary_findings f on f.decision_id = b.decision_id
+       join beneficiary_findings f on f.allocation_decision_id = b.allocation_decision_id
        where i.installment_id = new.installment_id and f.beneficiary_id = new.beneficiary_id
         and f.result_code = 'ELIGIBLE') then
       raise exception 'Beneficiary not eligible for this decision';
@@ -13750,9 +13345,9 @@ declare
   award numeric;
 begin
   if tg_table_name='decision_recoveries' then
-    if not exists(select 1 from claim_recoveries x join v_allocation_versions d on d.decision_id=new.decision_id
+    if not exists(select 1 from claim_recoveries x join v_allocation_versions d on d.allocation_decision_id=new.allocation_decision_id
       where x.recovery_id=new.recovery_id and x.review_unit_id=(select review_unit_id from claim_calculations where run_id=d.run_id) and x.recovery_kind='OVERPAYMENT'
-      and d.prior_decision_id is not null) then raise exception 'Wrong recovery basis'; end if;
+      and d.prior_allocation_decision_id is not null) then raise exception 'Wrong recovery basis'; end if;
     return null;
   end if;
   select r.review_unit_id,r.run_id,c.currency_code,coalesce(d.cash_entitlement,0)
@@ -13820,7 +13415,7 @@ create function check_due_period() returns trigger language plpgsql as $$
 declare
   rid uuid;
 begin
-  select d.run_id into strict rid from awarded_benefits b join v_allocation_versions d using(decision_id)
+  select d.run_id into strict rid from awarded_benefits b join v_allocation_versions d using(allocation_decision_id)
   where b.benefit_id = new.benefit_id;
   if exists(select 1 from benefit_eligibility_periods where run_id=rid)
     and (new.entitlement_on is null or not exists(select 1 from benefit_eligibility_periods where run_id=rid
@@ -13849,26 +13444,26 @@ declare
   debt numeric;
 begin
   if tg_table_name = 'benefit_installments' then
-    select decision_id into strict did from awarded_benefits where benefit_id=new.benefit_id;
+    select allocation_decision_id into strict did from awarded_benefits where benefit_id=new.benefit_id;
   else
-    did := new.decision_id;
+    did := new.allocation_decision_id;
   end if;
-  select review_unit_id,delta_amount into strict target,delta from v_allocation_delta where decision_id=did;
+  select review_unit_id,delta_amount into strict target,delta from v_allocation_delta where allocation_decision_id=did;
   select coalesce(sum(i.approved_amount),0) into raised
-  from awarded_benefits b join benefit_installments i using(benefit_id) where b.decision_id=did;
+  from awarded_benefits b join benefit_installments i using(benefit_id) where b.allocation_decision_id=did;
   select coalesce(sum(r.expected_amount),0) into debt
-  from decision_recoveries x join claim_recoveries r using(recovery_id) where x.decision_id=did;
+  from decision_recoveries x join claim_recoveries r using(recovery_id) where x.allocation_decision_id=did;
   select coalesce(-sum(a.amount),0) into cut
-  from decision_offsets x join settlement_adjustments a using(allocation_id,adjustment_ref) where x.decision_id=did;
+  from decision_offsets x join settlement_adjustments a using(allocation_id,adjustment_ref) where x.allocation_decision_id=did;
   if exists (select 1 from decision_offsets x join settlement_adjustments a using(allocation_id,adjustment_ref)
     join benefit_allocations l using(allocation_id) join benefit_installments i using(installment_id)
-    join awarded_benefits b using(benefit_id) join v_allocation_versions old_d on old_d.decision_id=b.decision_id
-    join claim_calculations r on r.run_id=old_d.run_id join v_allocation_versions d on d.decision_id=x.decision_id
-    where x.decision_id=did and (r.review_unit_id<>target or old_d.decided_at>=d.decided_at
+    join awarded_benefits b using(benefit_id) join v_allocation_versions old_d on old_d.allocation_decision_id=b.allocation_decision_id
+    join claim_calculations r on r.run_id=old_d.run_id join v_allocation_versions d on d.allocation_decision_id=x.allocation_decision_id
+    where x.allocation_decision_id=did and (r.review_unit_id<>target or old_d.decided_at>=d.decided_at
      or a.amount>=0 or a.adjustment_code<>'REVISION')) then
     raise exception 'Invalid revision offset';
   end if;
-  if raised + coalesce((select sum(amount) from recovery_releases where decision_id=did),0) - cut - debt <> delta then
+  if raised + coalesce((select sum(amount) from recovery_releases where allocation_decision_id=did),0) - cut - debt <> delta then
     raise exception 'Revision delta must equal installments or offsets plus claim_recoveries';
   end if;
   return null;
@@ -13928,7 +13523,7 @@ begin
     end if;
     if exists (select 1 from payment_instructions q join instruction_lines l using(instruction_id)
       join benefit_allocations a using(allocation_id) join benefit_installments i using(installment_id)
-      join awarded_benefits b using(benefit_id) join v_allocation_versions d using(decision_id)
+      join awarded_benefits b using(benefit_id) join v_allocation_versions d using(allocation_decision_id)
       join claim_calculations r using(run_id) join claim_review_units e using(review_unit_id)
       join policy_claims c using(claim_id) where q.instruction_id=inst
       group by q.requested_amount,q.currency_code
@@ -14022,50 +13617,26 @@ begin
 end;
 $$;
 
-create trigger iso before insert on claim_decisions
-for each row execute function require_serializable();
-
 create trigger guard_run before insert on claim_decisions
 for each row execute function guard_run();
-
-create trigger iso before insert on run_incidents
-for each row execute function require_serializable();
 
 create trigger guard_run before insert on run_incidents
 for each row execute function guard_run();
 
-create trigger iso before insert on run_evidence
-for each row execute function require_serializable();
-
 create trigger guard_run before insert on run_evidence
 for each row execute function guard_run();
-
-create trigger iso before insert on run_group_basis
-for each row execute function require_serializable();
 
 create trigger guard_run before insert on run_group_basis
 for each row execute function guard_run();
 
-create trigger iso before insert on calculation_inputs
-for each row execute function require_serializable();
-
 create trigger guard_run before insert on calculation_inputs
 for each row execute function guard_run();
-
-create trigger iso before insert on calculation_items
-for each row execute function require_serializable();
 
 create trigger guard_run before insert on calculation_items
 for each row execute function guard_run();
 
-create trigger iso before insert on calculation_adjustments
-for each row execute function require_serializable();
-
 create trigger guard_run before insert on calculation_adjustments
 for each row execute function guard_run();
-
-create trigger iso before insert on benefit_eligibility_periods
-for each row execute function require_serializable();
 
 create trigger guard_run before insert on benefit_eligibility_periods
 for each row execute function guard_run();
@@ -14091,14 +13662,8 @@ for each row execute function guard_run();
 create constraint trigger check_limits after insert on claim_decisions deferrable initially deferred
 for each row execute function check_limits();
 
-create trigger iso before insert on limit_movements
-for each row execute function require_serializable();
-
 create constraint trigger check_limits after insert on limit_movements deferrable initially deferred
 for each row execute function check_limits();
-
-create trigger iso before insert on decision_recoveries
-for each row execute function require_serializable();
 
 create constraint trigger check_limits after insert on decision_recoveries deferrable initially deferred
 for each row execute function check_limits();
@@ -14106,23 +13671,14 @@ for each row execute function check_limits();
 create constraint trigger reconcile_allocation after insert on allocation_decisions deferrable initially deferred
 for each row execute function reconcile_decision();
 
-create trigger iso before insert on benefit_installments
-for each row execute function require_serializable();
-
 create constraint trigger reconcile_decision after insert on benefit_installments deferrable initially deferred
 for each row execute function reconcile_decision();
 
 create constraint trigger reconcile_decision after insert on decision_recoveries deferrable initially deferred
 for each row execute function reconcile_decision();
 
-create trigger iso before insert on decision_offsets
-for each row execute function require_serializable();
-
 create constraint trigger reconcile_decision after insert on decision_offsets deferrable initially deferred
 for each row execute function reconcile_decision();
-
-create trigger iso before insert on benefit_allocations
-for each row execute function require_serializable();
 
 create constraint trigger check_principal after insert on benefit_allocations deferrable initially deferred
 for each row execute function check_principal();
@@ -14130,44 +13686,23 @@ for each row execute function check_principal();
 create constraint trigger check_principal after insert on benefit_installments deferrable initially deferred
 for each row execute function check_principal();
 
-create trigger iso before insert on payment_instructions
-for each row execute function require_serializable();
-
 create constraint trigger payment_guard after insert on payment_instructions deferrable initially deferred
 for each row execute function payment_guard();
-
-create trigger iso before insert on instruction_lines
-for each row execute function require_serializable();
 
 create constraint trigger payment_guard after insert on instruction_lines deferrable initially deferred
 for each row execute function payment_guard();
 
-create trigger iso before insert on payment_events
-for each row execute function require_serializable();
-
 create constraint trigger payment_guard after insert on payment_events deferrable initially deferred
 for each row execute function payment_guard();
-
-create trigger iso before insert on payouts
-for each row execute function require_serializable();
 
 create constraint trigger payment_guard after insert on payouts deferrable initially deferred
 for each row execute function payment_guard();
 
-create trigger iso before insert on payout_lines
-for each row execute function require_serializable();
-
 create constraint trigger payment_guard after insert on payout_lines deferrable initially deferred
 for each row execute function payment_guard();
 
-create trigger iso before insert on payout_reversals
-for each row execute function require_serializable();
-
 create constraint trigger payment_guard after insert on payout_reversals deferrable initially deferred
 for each row execute function payment_guard();
-
-create trigger iso before insert on settlement_adjustments
-for each row execute function require_serializable();
 
 create constraint trigger payment_guard after insert on settlement_adjustments deferrable initially deferred
 for each row execute function payment_guard();
@@ -14186,18 +13721,6 @@ for each row execute function check_encounter();
 
 create trigger check_encounter before insert or update on ward_segments
 for each row execute function check_encounter();
-
-create trigger iso before insert on claim_calculations
-for each row execute function require_serializable();
-
-create trigger iso before insert on coverage_limits
-for each row execute function require_serializable();
-
-create trigger iso before insert on group_enrollments
-for each row execute function require_serializable();
-
-create trigger iso before insert on party_assignments
-for each row execute function require_serializable();
 
 create function verify_contract_link() returns trigger language plpgsql as $$
 declare
@@ -14251,7 +13774,6 @@ returns text language sql stable as $$
  then coalesce((select status_code from applicable where level_no=1),'ACTIVE')
  else (select status_code from applicable where level_no=0) end
 $$;
-
 
 create view v_unreviewed_benefits as
 select t.claim_id,t.subject_id,b.coverage_id,b.benefit_ref,o.occurrence_ref
@@ -14382,17 +13904,17 @@ end;
 $$;
 create trigger sealed_procedure before update or delete on procedures for each row execute function protect_procedure7();
 create view v_period_postings as
-select x.decision_id,a.beneficiary_id,i.obligation_id,sum(x.qty) as booked,
+select x.allocation_decision_id,a.beneficiary_id,i.obligation_id,sum(x.qty) as booked,
     sum(greatest(x.qty,0)) as increases
 from (
- select b.decision_id,a.allocation_id,a.principal as qty
+ select b.allocation_decision_id,a.allocation_id,a.principal as qty
  from awarded_benefits b join benefit_installments i using(benefit_id) join benefit_allocations a using(installment_id)
- union all select x.decision_id,x.allocation_id,j.amount
+ union all select x.allocation_decision_id,x.allocation_id,j.amount
  from decision_offsets x join settlement_adjustments j using(allocation_id,adjustment_ref)
- union all select d.decision_id,s.allocation_id,-s.amount from decision_recoveries d join recovery_sources s using(recovery_id)
- union all select decision_id,allocation_id,amount from recovery_releases
+ union all select d.allocation_decision_id,s.allocation_id,-s.amount from decision_recoveries d join recovery_sources s using(recovery_id)
+ union all select allocation_decision_id,allocation_id,amount from recovery_releases
 ) x join benefit_allocations a using(allocation_id) join benefit_installments i using(installment_id)
-group by x.decision_id,a.beneficiary_id,i.obligation_id;
+group by x.allocation_decision_id,a.beneficiary_id,i.obligation_id;
 
 create view v_current_deadlines as
 select distinct on(c.review_unit_id,c.beneficiary_id,p.purpose) c.review_unit_id,c.beneficiary_id,c.complete_on,p.*
@@ -14423,7 +13945,7 @@ begin
  or not exists(
  select 1 from late_interest_calculations c join claim_deadlines p using(deadline_id)
  join benefit_allocations a using(allocation_id) join benefit_installments i using(installment_id)
- join awarded_benefits b using(benefit_id) join v_allocation_versions d using(decision_id) join allocation_seals s using(decision_id)
+ join awarded_benefits b using(benefit_id) join v_allocation_versions d using(allocation_decision_id) join allocation_seals s using(allocation_decision_id)
  join claim_calculations r using(run_id) join claim_review_units e using(review_unit_id)
  join benefit_deadline_rules z on z.coverage_id=e.coverage_id and z.benefit_ref=e.benefit_ref and z.rule_ref=p.rule_ref
  join evidence_records f on f.evidence_id=c.evidence_id
@@ -14486,7 +14008,7 @@ begin
  elsif tg_table_name in ('run_assessments','limit_bases') then
   if exists(select 1 from claim_decisions where run_id=new.run_id) then raise exception 'Run used'; end if;
  elsif tg_table_name in ('period_rights','recovery_releases') then
-  if exists(select 1 from allocation_seals where decision_id=new.decision_id) then raise exception 'Decision sealed'; end if;
+  if exists(select 1 from allocation_seals where allocation_decision_id=new.allocation_decision_id) then raise exception 'Decision sealed'; end if;
  elsif tg_table_name in ('review_candidates','candidate_results') then
   if (select state_code from claim_events where claim_id=new.claim_id order by event_no desc limit 1)='CLOSED' then raise exception 'Reopen claim'; end if;
  else
@@ -14504,7 +14026,6 @@ begin
 end;
 $$;
 create trigger criteria7 before insert on benefit_criteria for each row execute function lock_criteria7();
-create trigger caps7 before insert on expense_caps for each row execute function lock_criteria7();
 create view v_active_links as
 select l.* from item_review_units l join claim_review_units e using(review_unit_id)
 where coalesce((select a.result_code from coverage_assessments a where a.item_id=l.item_id and a.claim_id=e.claim_id
@@ -14565,7 +14086,7 @@ begin
  where x.run_id=r.run_id and (((p.party_id=insured_person(e.review_unit_id) or exists(select 1 from affected_parties h join subject_liabilities l on l.subject_id=e.subject_id where h.review_unit_id=e.review_unit_id and h.incident_party_id=p.incident_party_id))) is not true or not exists(
  select 1 from run_incidents z join incident_revisions f using(revision_id) where z.run_id=r.run_id and f.incident_id=p.incident_id)))
  then raise exception 'Medical fact outside covered occurrence'; end if;
- if exists(select 1 from expense_caps where coverage_id=e.coverage_id and benefit_ref=e.benefit_ref)
+ if exists(select 1 from benefit_rules where coverage_id=e.coverage_id and benefit_ref=e.benefit_ref and rule_version_id=r.rule_version_id and expense_limited)
  and coalesce(new.cash_entitlement,0)>coalesce((select sum(recognized) from run_expenses where run_id=r.run_id),0)
  then raise exception 'Indemnity exceeds accepted expenses'; end if;
  if exists(select 1 from v_contract_units a join v_contract_units b using(policy_id,coverage_no,benefit_ref,subject_id,occurrence_ref)
@@ -14593,9 +14114,9 @@ from recovery_sources s;
 create function check_release7() returns trigger language plpgsql as $$
 begin
  if exists(select 1 from v_recovery_open where recovery_id=new.recovery_id and uncollected<0)
- or not exists(select 1 from decision_recoveries x join v_allocation_delta a using(decision_id)
- join v_allocation_delta b on b.decision_id=new.decision_id join v_allocation_versions p on p.decision_id=x.decision_id
- join v_allocation_versions q on q.decision_id=new.decision_id
+ or not exists(select 1 from decision_recoveries x join v_allocation_delta a using(allocation_decision_id)
+ join v_allocation_delta b on b.allocation_decision_id=new.allocation_decision_id join v_allocation_versions p on p.allocation_decision_id=x.allocation_decision_id
+ join v_allocation_versions q on q.allocation_decision_id=new.allocation_decision_id
  where x.recovery_id=new.recovery_id and a.review_unit_id=b.review_unit_id and p.decided_at<q.decided_at)
  or (select sum(amount) from recovery_releases where recovery_id=new.recovery_id and payment_ref=new.payment_ref
  and allocation_id=new.allocation_id)>(select amount from recovery_sources where recovery_id=new.recovery_id
@@ -14608,50 +14129,6 @@ begin
 end;
 $$;
 create constraint trigger release7 after insert on recovery_releases deferrable initially deferred for each row execute function check_release7();
-create trigger write7 before update or delete on benefit_criteria for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso7 before insert on benefit_criteria for each row execute function require_serializable();
-create trigger write7 before update or delete on criterion_outcomes for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso7 before insert on criterion_outcomes for each row execute function require_serializable();
-create trigger write7 before update or delete on benefit_eligibility_assessments for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso7 before insert on benefit_eligibility_assessments for each row execute function require_serializable();
-create trigger write7 before update or delete on assessment_evidence for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso7 before insert on assessment_evidence for each row execute function require_serializable();
-create trigger write7 before update or delete on assessment_diagnoses for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso7 before insert on assessment_diagnoses for each row execute function require_serializable();
-create trigger write7 before update or delete on assessment_procedures for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso7 before insert on assessment_procedures for each row execute function require_serializable();
-create trigger write7 before update or delete on assessment_observations for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso7 before insert on assessment_observations for each row execute function require_serializable();
-create trigger write7 before update or delete on run_assessments for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso7 before insert on run_assessments for each row execute function require_serializable();
-create trigger write7 before update or delete on benefit_deadline_rules for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso7 before insert on benefit_deadline_rules for each row execute function require_serializable();
-create trigger write7 before update or delete on claim_deadlines for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso7 before insert on claim_deadlines for each row execute function require_serializable();
-create trigger write7 before update or delete on deadline_evidence for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso7 before insert on deadline_evidence for each row execute function require_serializable();
-create trigger write7 before update or delete on late_interest_calculations for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso7 before insert on late_interest_calculations for each row execute function require_serializable();
-create trigger write7 before update or delete on interest_suspensions for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso7 before insert on interest_suspensions for each row execute function require_serializable();
-create trigger write7 before update or delete on interest_segments for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso7 before insert on interest_segments for each row execute function require_serializable();
-create trigger write7 before update or delete on late_interest_decisions for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso7 before insert on late_interest_decisions for each row execute function require_serializable();
-create trigger write7 before update or delete on period_rights for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso7 before insert on period_rights for each row execute function require_serializable();
-create trigger write7 before update or delete on recovery_releases for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso7 before insert on recovery_releases for each row execute function require_serializable();
-create trigger write7 before update or delete on limit_bases for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso7 before insert on limit_bases for each row execute function require_serializable();
-create trigger write7 before update or delete on expense_caps for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso7 before insert on expense_caps for each row execute function require_serializable();
-create trigger write7 before update or delete on review_candidates for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso7 before insert on review_candidates for each row execute function require_serializable();
-create trigger write7 before update or delete on candidate_results for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso7 before insert on candidate_results for each row execute function require_serializable();
-create trigger write7 before update or delete on affected_parties for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso7 before insert on affected_parties for each row execute function require_serializable();
 create trigger freeze7 before insert on interest_segments for each row execute function freeze7();
 create trigger freeze7 before insert on interest_suspensions for each row execute function freeze7();
 create trigger freeze7 before insert on deadline_evidence for each row execute function freeze7();
@@ -14668,27 +14145,27 @@ create trigger freeze7 before insert on candidate_results for each row execute f
 
 create view v_right_changes as
 with rights as (
-  select d.decision_id,f.beneficiary_id,coalesce(f.right_amount,0) as delta
-  from v_allocation_versions d join beneficiary_findings f using(decision_id)
+  select d.allocation_decision_id,f.beneficiary_id,coalesce(f.right_amount,0) as delta
+  from v_allocation_versions d join beneficiary_findings f using(allocation_decision_id)
   union all
-  select d.decision_id,f.beneficiary_id,-coalesce(f.right_amount,0)
-  from v_allocation_versions d join beneficiary_findings f on f.decision_id=d.prior_decision_id
+  select d.allocation_decision_id,f.beneficiary_id,-coalesce(f.right_amount,0)
+  from v_allocation_versions d join beneficiary_findings f on f.allocation_decision_id=d.prior_allocation_decision_id
 ), moved as (
-  select x.decision_id,a.beneficiary_id,x.amount as amount from recovery_releases x join benefit_allocations a using(allocation_id)
+  select x.allocation_decision_id,a.beneficiary_id,x.amount as amount from recovery_releases x join benefit_allocations a using(allocation_id)
   union all
-  select b.decision_id,a.beneficiary_id,a.principal as amount
+  select b.allocation_decision_id,a.beneficiary_id,a.principal as amount
   from benefit_allocations a join benefit_installments i using(installment_id) join awarded_benefits b using(benefit_id)
   union all
-  select x.decision_id,a.beneficiary_id,j.amount
+  select x.allocation_decision_id,a.beneficiary_id,j.amount
   from decision_offsets x join settlement_adjustments j using(allocation_id,adjustment_ref) join benefit_allocations a using(allocation_id)
   union all
-  select x.decision_id,a.beneficiary_id,-s.amount
+  select x.allocation_decision_id,a.beneficiary_id,-s.amount
   from decision_recoveries x join recovery_sources s using(recovery_id) join benefit_allocations a using(allocation_id)
 )
-select decision_id,beneficiary_id,sum(delta) as right_delta,sum(amount) as booked_delta
-from (select decision_id,beneficiary_id,delta,0::numeric as amount from rights
-   union all select decision_id,beneficiary_id,0::numeric,amount from moved) u
-group by decision_id,beneficiary_id;
+select allocation_decision_id,beneficiary_id,sum(delta) as right_delta,sum(amount) as booked_delta
+from (select allocation_decision_id,beneficiary_id,delta,0::numeric as amount from rights
+   union all select allocation_decision_id,beneficiary_id,0::numeric,amount from moved) u
+group by allocation_decision_id,beneficiary_id;
 
 create function check_money_source() returns trigger language plpgsql as $$
 declare
@@ -14718,11 +14195,11 @@ begin
       end if;
     end if;
     if exists(select 1 from recovery_sources s
-      join decision_recoveries x using(recovery_id) join v_allocation_versions d on d.decision_id=x.decision_id
+      join decision_recoveries x using(recovery_id) join v_allocation_versions d on d.allocation_decision_id=x.allocation_decision_id
       join claim_calculations r on r.run_id=d.run_id
       join benefit_allocations a on a.allocation_id=s.allocation_id
       join benefit_installments i using(installment_id) join awarded_benefits b using(benefit_id)
-      join v_allocation_versions original on original.decision_id=b.decision_id
+      join v_allocation_versions original on original.allocation_decision_id=b.allocation_decision_id
       join claim_calculations old_run on old_run.run_id=original.run_id
       join v_payment_parts p on p.allocation_id=s.allocation_id and p.payment_ref=s.payment_ref
       where s.recovery_id=rid and (old_run.review_unit_id<>r.review_unit_id or original.decided_at>=d.decided_at
@@ -14797,20 +14274,6 @@ begin
       and y.line_no=x.line_no and y.encounter_id=x.encounter_id and y.pool_ref=x.pool_ref)>s.amount) then
     raise exception 'Duplicate reimbursement';
   end if;
-  if exists(select 1 from decision_recoveries x join claim_recoveries y using(recovery_id)
-    where x.decision_id=d.decision_id and y.expected_amount is distinct from
-      (select sum(s.amount) from recovery_sources s where s.recovery_id=y.recovery_id)) then
-    raise exception 'Attach paid sources before sealing';
-  end if;
-  if exists(select 1 from awarded_benefits b where b.decision_id=d.decision_id and b.benefit_kind='WAIVER'
-     and not exists(select 1 from premium_waivers w where w.benefit_id=b.benefit_id)) then
-    raise exception 'Missing waiver';
-  end if;
-  if d.decision_code<>'DENIED' and coalesce(d.cash_entitlement,0)=0 and not exists
-    (select 1 from awarded_benefits b where b.decision_id=d.decision_id and b.benefit_kind='WAIVER')
-    and d.prior_decision_id is null then
-    raise exception 'Empty initial award';
-  end if;
   if exists(select 1 from decision_losses l where l.decision_id=d.decision_id
     and not exists(select 1 from review_unit_losses x where x.review_unit_id=target and x.loss_id=l.loss_id))
     or exists(select 1 from decision_losses l left join liability_shares h using(decision_id,loss_id)
@@ -14828,15 +14291,15 @@ declare
   did uuid;
 begin
   if tg_table_name in ('benefit_installments','premium_waivers') then
-    select decision_id into strict did from awarded_benefits where benefit_id=new.benefit_id;
+    select allocation_decision_id into strict did from awarded_benefits where benefit_id=new.benefit_id;
   elsif tg_table_name in ('benefit_allocations','installment_survival','installment_findings','installment_checks') then
-    select b.decision_id into strict did from awarded_benefits b join benefit_installments i using(benefit_id)
+    select b.allocation_decision_id into strict did from awarded_benefits b join benefit_installments i using(benefit_id)
     where i.installment_id=new.installment_id;
   else
-    did := new.decision_id;
+    did := coalesce((to_jsonb(new)->>'allocation_decision_id')::uuid,(to_jsonb(new)->>'decision_id')::uuid);
   end if;
   if tg_table_name in ('beneficiary_findings','awarded_benefits','period_rights','decision_offsets','decision_recoveries','recovery_releases','priority_settlements','beneficiary_finding_evidence','premium_waivers','benefit_installments','installment_checks','installment_findings','installment_survival','benefit_allocations') then
-    if exists(select 1 from allocation_seals where decision_id=did) then raise exception 'Allocation sealed'; end if;
+    if exists(select 1 from allocation_seals where allocation_decision_id=did) then raise exception 'Allocation sealed'; end if;
   elsif exists(select 1 from decision_seals where decision_id=did) then
     raise exception 'Decision package sealed';
   end if;
@@ -14940,9 +14403,9 @@ begin
       join decision_seals s using(decision_id) where r.review_unit_id=eid and s.sealed_at<=new.occurred_at
        and not exists(select 1 from claim_decisions f where f.prior_decision_id=d.decision_id)
        and ((d.decision_code='DENIED' and d.prior_decision_id is null) or exists(
-        select 1 from allocation_decisions a join allocation_seals z using(decision_id)
-        where a.award_id=d.decision_id and z.sealed_at<=new.occurred_at
-        and not exists(select 1 from allocation_decisions y where y.prior_decision_id=a.decision_id)))
+        select 1 from allocation_decisions a join allocation_seals z using(allocation_decision_id)
+        where a.claim_decision_id=d.decision_id and z.sealed_at<=new.occurred_at
+        and not exists(select 1 from allocation_decisions y where y.prior_allocation_decision_id=a.allocation_decision_id)))
        and not exists(select 1 from review_unit_events h where h.review_unit_id=eid and h.state_code='REOPENED'
        and h.event_no<new.event_no and h.occurred_at>d.decided_at and h.reopen_kind='REASSESS'))
       or (new.state_code='NOT_APPLICABLE' and exists(select 1 from v_active_links where review_unit_id=eid)) then
@@ -14950,7 +14413,7 @@ begin
     end if;
   end if;
   if exists(select 1 from claim_review_units e join claim_calculations r using(review_unit_id)
-    join v_allocation_versions d using(run_id) join awarded_benefits b using(decision_id) join benefit_installments i using(benefit_id)
+    join v_allocation_versions d using(run_id) join awarded_benefits b using(allocation_decision_id) join benefit_installments i using(benefit_id)
     join benefit_allocations a using(installment_id)
     where e.claim_id=cid and (eid is null or eid=e.review_unit_id)
     and not exists(select 1 from v_current_deadlines p join late_interest_calculations c using(deadline_id)
@@ -14972,7 +14435,7 @@ begin
      where e.claim_id=cid and (eid is null or e.review_unit_id=eid)
      and not exists(select 1 from review_outcomes y where y.review_id=x.review_id))
     or exists(select 1 from claim_review_units e join claim_calculations r using(review_unit_id)
-     join v_allocation_versions d using(run_id) join awarded_benefits b using(decision_id)
+     join v_allocation_versions d using(run_id) join awarded_benefits b using(allocation_decision_id)
      join benefit_installments i using(benefit_id) join benefit_allocations a using(installment_id)
      join v_allocation_balance v using(allocation_id)
      where e.claim_id=cid and (eid is null or e.review_unit_id=eid)
@@ -14996,7 +14459,7 @@ begin
   elsif tg_table_name='payout_reversals' then
     if exists(select 1 from payout_lines p join benefit_allocations a using(allocation_id)
       join benefit_installments i using(installment_id) join awarded_benefits b using(benefit_id)
-      join v_allocation_versions d using(decision_id) join claim_calculations r using(run_id)
+      join v_allocation_versions d using(allocation_decision_id) join claim_calculations r using(run_id)
       where p.payment_ref=new.payment_ref and
        (select state_code from review_unit_events where review_unit_id=r.review_unit_id order by event_no desc limit 1)
        in ('CLOSED','NOT_APPLICABLE')) then raise exception 'Reopen before reversal'; end if;
@@ -15008,7 +14471,7 @@ begin
     select review_unit_id into strict eid from claim_reserve_lines where reserve_line_id=new.reserve_line_id;
   else
     select r.review_unit_id into strict eid from benefit_allocations a join benefit_installments i using(installment_id)
-    join awarded_benefits b using(benefit_id) join v_allocation_versions d using(decision_id) join claim_calculations r using(run_id)
+    join awarded_benefits b using(benefit_id) join v_allocation_versions d using(allocation_decision_id) join claim_calculations r using(run_id)
     where a.allocation_id=new.allocation_id;
   end if;
   if (select state_code from review_unit_events where review_unit_id=eid order by event_no desc limit 1)
@@ -15018,14 +14481,8 @@ begin
 end;
 $$;
 
-create trigger iso before insert on coverage_relations
-for each row execute function require_serializable();
-
 create trigger v5_verify_contract_link before insert on coverage_relations
 for each row execute function verify_contract_link();
-
-create trigger iso before insert on benefit_term_applications
-for each row execute function require_serializable();
 
 create trigger v5_verify_contract_link before insert on benefit_term_applications
 for each row execute function verify_contract_link();
@@ -15033,80 +14490,41 @@ for each row execute function verify_contract_link();
 create trigger v5_verify_run_basis before insert on claim_decisions
 for each row execute function verify_run_basis();
 
-create trigger iso before insert on incident_revisions
-for each row execute function require_serializable();
-
 create constraint trigger v5_check_revision_source after insert on incident_revisions deferrable initially deferred
 for each row execute function check_revision_source();
-
-create trigger iso before insert on revision_evidence
-for each row execute function require_serializable();
 
 create trigger v5_check_revision_source before insert on revision_evidence
 for each row execute function check_revision_source();
 
-create trigger iso before insert on revision_causes
-for each row execute function require_serializable();
-
 create trigger v5_check_revision_source before insert on revision_causes
 for each row execute function check_revision_source();
-
-create trigger iso before insert on review_cases
-for each row execute function require_serializable();
 
 create constraint trigger v5_verify_review after insert on review_cases deferrable initially deferred
 for each row execute function verify_review();
 
-create trigger iso before insert on review_decisions
-for each row execute function require_serializable();
-
 create constraint trigger v5_verify_review after insert on review_decisions deferrable initially deferred
 for each row execute function verify_review();
-
-create trigger iso before insert on review_outcomes
-for each row execute function require_serializable();
 
 create constraint trigger v5_verify_review after insert on review_outcomes deferrable initially deferred
 for each row execute function verify_review();
 
-create trigger iso before insert on run_reviews
-for each row execute function require_serializable();
-
 create trigger v5_guard_run before insert on run_reviews
 for each row execute function guard_run();
-
-create trigger iso before insert on run_limits
-for each row execute function require_serializable();
 
 create trigger v5_guard_run before insert on run_limits
 for each row execute function guard_run();
 
-create trigger iso before insert on run_expenses
-for each row execute function require_serializable();
-
 create trigger v5_guard_run before insert on run_expenses
 for each row execute function guard_run();
-
-create trigger iso before insert on group_exclusions
-for each row execute function require_serializable();
 
 create trigger v5_guard_run before insert on group_exclusions
 for each row execute function guard_run();
 
-create trigger iso before insert on recovery_sources
-for each row execute function require_serializable();
-
 create constraint trigger v5_check_money_source after insert on recovery_sources deferrable initially deferred
 for each row execute function check_money_source();
 
-create trigger iso before insert on claim_recoveries
-for each row execute function require_serializable();
-
 create constraint trigger v5_check_money_source after insert on claim_recoveries deferrable initially deferred
 for each row execute function check_money_source();
-
-create trigger iso before insert on recovery_receipts
-for each row execute function require_serializable();
 
 create constraint trigger v5_check_money_source after insert on recovery_receipts deferrable initially deferred
 for each row execute function check_money_source();
@@ -15117,14 +14535,8 @@ for each row execute function check_money_source();
 create constraint trigger v5_check_money_source after insert on payout_reversals deferrable initially deferred
 for each row execute function check_money_source();
 
-create trigger iso before insert on reserve_reversals
-for each row execute function require_serializable();
-
 create constraint trigger v5_check_money_source after insert on reserve_reversals deferrable initially deferred
 for each row execute function check_money_source();
-
-create trigger iso before insert on expense_splits
-for each row execute function require_serializable();
 
 create trigger v5_check_expenses after insert on expense_splits
 for each row execute function check_expenses();
@@ -15141,56 +14553,29 @@ for each row execute function check_expenses();
 create constraint trigger v5_require_seal after insert on claim_decisions deferrable initially deferred
 for each row execute function require_seal();
 
-create trigger iso before insert on decision_seals
-for each row execute function require_serializable();
-
 create trigger v5_inspect_seal before insert on decision_seals
 for each row execute function inspect_seal();
-
-create trigger iso before insert on decision_deaths
-for each row execute function require_serializable();
 
 create trigger v5_freeze_decision_set before insert on decision_deaths
 for each row execute function freeze_decision_set();
 
-create trigger iso before insert on decision_causes
-for each row execute function require_serializable();
-
 create trigger v5_freeze_decision_set before insert on decision_causes
 for each row execute function freeze_decision_set();
-
-create trigger iso before insert on decision_findings
-for each row execute function require_serializable();
 
 create trigger v5_freeze_decision_set before insert on decision_findings
 for each row execute function freeze_decision_set();
 
-create trigger iso before insert on decision_survival
-for each row execute function require_serializable();
-
 create trigger v5_freeze_decision_set before insert on decision_survival
 for each row execute function freeze_decision_set();
-
-create trigger iso before insert on awarded_benefits
-for each row execute function require_serializable();
 
 create trigger v5_freeze_decision_set before insert on awarded_benefits
 for each row execute function freeze_decision_set();
 
-create trigger iso before insert on premium_waivers
-for each row execute function require_serializable();
-
 create trigger v5_freeze_decision_set before insert on premium_waivers
 for each row execute function freeze_decision_set();
 
-create trigger iso before insert on fund_redemptions
-for each row execute function require_serializable();
-
 create trigger v5_freeze_decision_set before insert on fund_redemptions
 for each row execute function freeze_decision_set();
-
-create trigger iso before insert on beneficiary_findings
-for each row execute function require_serializable();
 
 create trigger v5_freeze_decision_set before insert on beneficiary_findings
 for each row execute function freeze_decision_set();
@@ -15198,14 +14583,8 @@ for each row execute function freeze_decision_set();
 create trigger v5_freeze_decision_set before insert on benefit_installments
 for each row execute function freeze_decision_set();
 
-create trigger iso before insert on installment_survival
-for each row execute function require_serializable();
-
 create trigger v5_freeze_decision_set before insert on installment_survival
 for each row execute function freeze_decision_set();
-
-create trigger iso before insert on installment_findings
-for each row execute function require_serializable();
 
 create trigger v5_freeze_decision_set before insert on installment_findings
 for each row execute function freeze_decision_set();
@@ -15213,32 +14592,17 @@ for each row execute function freeze_decision_set();
 create trigger v5_freeze_decision_set before insert on benefit_allocations
 for each row execute function freeze_decision_set();
 
-create trigger iso before insert on decision_losses
-for each row execute function require_serializable();
-
 create trigger v5_freeze_decision_set before insert on decision_losses
 for each row execute function freeze_decision_set();
-
-create trigger iso before insert on liability_shares
-for each row execute function require_serializable();
 
 create trigger v5_freeze_decision_set before insert on liability_shares
 for each row execute function freeze_decision_set();
 
-create trigger iso before insert on beneficiary_finding_evidence
-for each row execute function require_serializable();
-
 create trigger v5_freeze_decision_set before insert on beneficiary_finding_evidence
 for each row execute function freeze_decision_set();
 
-create trigger iso before insert on loss_assessment_evidence
-for each row execute function require_serializable();
-
 create trigger v5_freeze_decision_set before insert on loss_assessment_evidence
 for each row execute function freeze_decision_set();
-
-create trigger iso before insert on decision_evidence
-for each row execute function require_serializable();
 
 create trigger v5_freeze_decision_set before insert on decision_evidence
 for each row execute function freeze_decision_set();
@@ -15252,14 +14616,8 @@ for each row execute function freeze_decision_set();
 create trigger v5_freeze_decision_set before insert on decision_offsets
 for each row execute function freeze_decision_set();
 
-create trigger iso before insert on claim_events
-for each row execute function require_serializable();
-
 create trigger v5_check_claim_gate before insert on claim_events
 for each row execute function check_claim_gate();
-
-create trigger iso before insert on review_unit_events
-for each row execute function require_serializable();
 
 create trigger v5_check_claim_gate before insert on review_unit_events
 for each row execute function check_claim_gate();
@@ -15273,20 +14631,11 @@ for each row execute function check_claim_gate();
 create trigger v5_check_claim_gate before insert on claim_calculations
 for each row execute function check_claim_gate();
 
-create trigger iso before insert on coverage_assessments
-for each row execute function require_serializable();
-
 create trigger v5_check_claim_gate before insert on coverage_assessments
 for each row execute function check_claim_gate();
 
-create trigger iso before insert on claim_targets
-for each row execute function require_serializable();
-
 create trigger v5_check_claim_gate before insert on claim_targets
 for each row execute function check_claim_gate();
-
-create trigger iso before insert on claim_identities
-for each row execute function require_serializable();
 
 create trigger v5_check_claim_gate before insert on claim_identities
 for each row execute function check_claim_gate();
@@ -15299,9 +14648,6 @@ for each row execute function check_completion();
 
 create constraint trigger v5_check_completion after insert on review_unit_events deferrable initially deferred
 for each row execute function check_completion();
-
-create trigger iso before insert on reserve_movements
-for each row execute function require_serializable();
 
 create trigger v5_gate_followup before insert on reserve_movements
 for each row execute function gate_followup();
@@ -15327,16 +14673,13 @@ for each row execute function require_serializable();
 create trigger v5_gate_followup before insert or delete on review_unit_losses
 for each row execute function gate_followup();
 
-create trigger iso before insert on coverage_effectivity
-for each row execute function require_serializable();
-
 create trigger v5_gate_followup before insert on coverage_effectivity
 for each row execute function gate_followup();
 
 create function fixed_allocation_context() returns trigger language plpgsql as $$
 begin
   if tg_table_name='recovery_sources' then
-    if exists(select 1 from decision_recoveries x join allocation_seals s using(decision_id)
+    if exists(select 1 from decision_recoveries x join allocation_seals s using(allocation_decision_id)
          where x.recovery_id=new.recovery_id) then raise exception 'Recovery sealed'; end if;
   elsif tg_table_name='collection_authorities' then
     if exists(select 1 from payment_events where instruction_id=new.instruction_id)
@@ -15356,8 +14699,6 @@ $$;
 
 create trigger freeze_sources before insert on recovery_sources
 for each row execute function fixed_allocation_context();
-create trigger iso before insert on collection_authorities
-for each row execute function require_serializable();
 create trigger authorize_before_sending before insert on collection_authorities
 for each row execute function fixed_allocation_context();
 create trigger validate_claim_target before insert on claim_targets
@@ -15482,7 +14823,7 @@ create function installment_payable(iid uuid) returns boolean language sql stabl
            and p.state_code<>'SUSPENDED' and daterange(p.valid_from,p.valid_until,'[)') @> i.entitlement_on))
     and latest.decision_code<>'DENIED'
   from benefit_installments i join awarded_benefits b using(benefit_id)
-  join v_allocation_versions d using(decision_id) join claim_calculations r using(run_id)
+  join v_allocation_versions d using(allocation_decision_id) join claim_calculations r using(run_id)
   cross join lateral (select x.run_id,x.decision_code from claim_calculations j join claim_decisions x using(run_id)
      where j.review_unit_id=r.review_unit_id order by x.decided_at desc limit 1) latest
   where i.installment_id=iid
@@ -15518,7 +14859,7 @@ begin
   else
     if exists(select 1 from payment_instructions q join instruction_lines l using(instruction_id)
      join benefit_allocations a using(allocation_id) join benefit_installments i using(installment_id)
-     join awarded_benefits b using(benefit_id) join v_allocation_versions d using(decision_id) join claim_calculations r using(run_id)
+     join awarded_benefits b using(benefit_id) join v_allocation_versions d using(allocation_decision_id) join claim_calculations r using(run_id)
      join claim_review_units e using(review_unit_id) join policy_claims c using(claim_id)
      left join fx_confirmations f on f.instruction_id=q.instruction_id
      where q.instruction_id=new.instruction_id
@@ -15537,33 +14878,33 @@ create function check_direction() returns trigger language plpgsql as $$
 declare
   target uuid;
 begin
-  select review_unit_id into strict target from v_allocation_delta where decision_id=new.decision_id;
+  select review_unit_id into strict target from v_allocation_delta where allocation_decision_id=new.allocation_decision_id;
   if exists(select 1 from benefit_allocations a join v_allocation_balance x using(allocation_id)
     join benefit_installments i using(installment_id) join awarded_benefits b using(benefit_id)
-    join v_allocation_versions d using(decision_id) join claim_calculations r using(run_id)
+    join v_allocation_versions d using(allocation_decision_id) join claim_calculations r using(run_id)
     where r.review_unit_id=target and x.principal_pending>0 and installment_payable(i.installment_id) is not true) then
     raise exception 'Resolve pending transfers before suspending an obligation';
   end if;
   if exists(select 1 from period_rights p join benefit_obligations o using(obligation_id)
-    where p.decision_id=new.decision_id and o.review_unit_id<>target)
+    where p.allocation_decision_id=new.allocation_decision_id and o.review_unit_id<>target)
   or exists(select 1 from awarded_benefits b join benefit_installments i using(benefit_id) join benefit_obligations o using(obligation_id)
-    where b.decision_id=new.decision_id and o.review_unit_id<>target)
-  or exists(select 1 from beneficiary_findings f where f.decision_id=new.decision_id
-    and coalesce(f.right_amount,0)<>coalesce((select sum(p.amount) from period_rights p where p.decision_id=f.decision_id and p.beneficiary_id=f.beneficiary_id),0))
+    where b.allocation_decision_id=new.allocation_decision_id and o.review_unit_id<>target)
+  or exists(select 1 from beneficiary_findings f where f.allocation_decision_id=new.allocation_decision_id
+    and coalesce(f.right_amount,0)<>coalesce((select sum(p.amount) from period_rights p where p.allocation_decision_id=f.allocation_decision_id and p.beneficiary_id=f.beneficiary_id),0))
   or exists(with expected as (
-    select p.beneficiary_id,p.obligation_id,sum(case when p.decision_id=new.decision_id then p.amount else -p.amount end) as qty
-    from period_rights p join v_allocation_versions d on d.decision_id=new.decision_id
-    where p.decision_id in (d.decision_id,d.prior_decision_id) group by p.beneficiary_id,p.obligation_id)
-    select 1 from expected f full join (select * from v_period_postings where decision_id=new.decision_id) x using(beneficiary_id,obligation_id)
+    select p.beneficiary_id,p.obligation_id,sum(case when p.allocation_decision_id=new.allocation_decision_id then p.amount else -p.amount end) as qty
+    from period_rights p join v_allocation_versions d on d.allocation_decision_id=new.allocation_decision_id
+    where p.allocation_decision_id in (d.allocation_decision_id,d.prior_allocation_decision_id) group by p.beneficiary_id,p.obligation_id)
+    select 1 from expected f full join (select * from v_period_postings where allocation_decision_id=new.allocation_decision_id) x using(beneficiary_id,obligation_id)
     where coalesce(f.qty,0)<>coalesce(x.booked,0) or coalesce(x.increases,0)<>greatest(coalesce(f.qty,0),0))
   or exists(select 1 from awarded_benefits nb join benefit_installments ni using(benefit_id) join benefit_allocations na using(installment_id)
     join benefit_allocations oa on oa.beneficiary_id=na.beneficiary_id join benefit_installments oi on oi.installment_id=oa.installment_id
     join v_recovery_open rs on rs.allocation_id=oa.allocation_id join claim_recoveries rr on rr.recovery_id=rs.recovery_id
-    where nb.decision_id=new.decision_id and oi.obligation_id=ni.obligation_id and rr.review_unit_id=target
+    where nb.allocation_decision_id=new.allocation_decision_id and oi.obligation_id=ni.obligation_id and rr.review_unit_id=target
     and rs.uncollected>0)
   or exists(select 1 from decision_recoveries d join recovery_sources z using(recovery_id)
     join benefit_allocations a using(allocation_id) join v_allocation_balance v using(allocation_id)
-    where d.decision_id=new.decision_id and (v.principal_pending>0 or v.principal_open>0))
+    where d.allocation_decision_id=new.allocation_decision_id and (v.principal_pending>0 or v.principal_open>0))
   then raise exception 'Reconcile by beneficiary and entitlement date before collection';
   end if;
   return new;
@@ -15626,7 +14967,7 @@ begin
        not exists(select 1 from decision_notices n join evidence_records z using(evidence_id)
              where n.decision_id=d.decision_id and z.received_at between d.decided_at and new.occurred_at)
        or exists(select 1 from awarded_benefits b join premium_waivers w using(benefit_id)
-        where b.decision_id in (select decision_id from allocation_decisions where award_id=d.decision_id) and not exists(select 1 from waiver_events v
+        where b.allocation_decision_id in (select allocation_decision_id from allocation_decisions where claim_decision_id=d.decision_id) and not exists(select 1 from waiver_events v
         where v.benefit_id=w.benefit_id and v.premium_ref=w.premium_ref and v.starts_on=w.starts_on)))) then
       raise exception 'Missing notification or waiver implementation';
     end if;
@@ -15635,26 +14976,14 @@ begin
 end;
 $$;
 
-create trigger iso before insert on run_basis_dates
-for each row execute function require_serializable();
-
 create trigger v6_guard_run before insert on run_basis_dates
 for each row execute function guard_run();
-
-create trigger iso before insert on run_terms
-for each row execute function require_serializable();
 
 create trigger v6_guard_run before insert on run_terms
 for each row execute function guard_run();
 
-create trigger iso before insert on run_identities
-for each row execute function require_serializable();
-
 create trigger v6_guard_run before insert on run_identities
 for each row execute function guard_run();
-
-create trigger iso before insert on input_evidence
-for each row execute function require_serializable();
 
 create trigger v6_guard_run before insert on input_evidence
 for each row execute function guard_run();
@@ -15674,14 +15003,8 @@ for each row execute function require_serializable();
 create trigger v6_freeze_basis before insert or update on member_eligibility
 for each row execute function freeze_basis();
 
-create trigger iso before insert on benefit_occurrences
-for each row execute function require_serializable();
-
 create trigger v6_check_claim_gate before insert on benefit_occurrences
 for each row execute function check_claim_gate();
-
-create trigger iso before insert on claim_item_assignments
-for each row execute function require_serializable();
 
 create trigger v6_check_claim_gate before insert on claim_item_assignments
 for each row execute function check_claim_gate();
@@ -15704,9 +15027,6 @@ for each row execute function verify_resolution();
 create constraint trigger v6_verify_resolution after insert on review_unit_events deferrable initially deferred
 for each row execute function verify_resolution();
 
-create trigger iso before insert on review_evidence
-for each row execute function require_serializable();
-
 create trigger v6_verify_resolution before insert on review_evidence
 for each row execute function verify_resolution();
 
@@ -15716,20 +15036,11 @@ for each row execute function verify_resolution();
 create trigger v6_check_run_context before insert on claim_decisions
 for each row execute function check_run_context();
 
-create trigger iso before insert on limit_accounts
-for each row execute function require_serializable();
-
 create trigger v6_validate_scope before insert on limit_accounts
 for each row execute function validate_scope();
 
-create trigger iso before insert on review_unit_scopes
-for each row execute function require_serializable();
-
 create trigger v6_validate_scope before insert on review_unit_scopes
 for each row execute function validate_scope();
-
-create trigger iso before insert on installment_events
-for each row execute function require_serializable();
 
 create trigger v6_protect_payment before insert on installment_events
 for each row execute function protect_payment();
@@ -15746,9 +15057,6 @@ for each row execute function protect_payment();
 create constraint trigger v6_protect_payment after insert on payment_instructions deferrable initially deferred
 for each row execute function protect_payment();
 
-create trigger iso before insert on fx_confirmations
-for each row execute function require_serializable();
-
 create constraint trigger v6_protect_payment after insert on fx_confirmations deferrable initially deferred
 for each row execute function protect_payment();
 
@@ -15757,72 +15065,6 @@ for each row execute function protect_payment();
 
 create trigger direction14 before insert on allocation_seals
 for each row execute function check_direction();
-
-create trigger iso before insert on decision_notices
-for each row execute function require_serializable();
-
-create trigger iso before insert on waiver_events
-for each row execute function require_serializable();
-
-create trigger iso before insert on settlement_authorizations
-for each row execute function require_serializable();
-
-create trigger write before update or delete on benefit_occurrences
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on limit_programs
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on limit_scopes
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on review_unit_scopes
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on claim_item_assignments
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on claim_links
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on run_basis_dates
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on run_terms
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on rule_modifiers
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on input_evidence
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on run_identities
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on required_reviews
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on plan_benefits
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on review_evidence
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on decision_notices
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on installment_events
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on waiver_events
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on settlement_authorizations
-for each row execute function enforce_row_write_mode('APPEND');
-
-create trigger write before update or delete on fx_confirmations
-for each row execute function enforce_row_write_mode('APPEND');
 
 create function preserve_ledger_basis() returns trigger language plpgsql as $$
 begin
@@ -15849,7 +15091,7 @@ begin
   elsif tg_table_name='benefit_eligibility_periods' then
     if new.state_code='SUSPENDED' and exists(select 1 from claim_calculations r join claim_calculations earlier
       on earlier.review_unit_id=r.review_unit_id join v_allocation_versions d on d.run_id=earlier.run_id
-      join awarded_benefits b using(decision_id) join benefit_installments i using(benefit_id)
+      join awarded_benefits b using(allocation_decision_id) join benefit_installments i using(benefit_id)
       join benefit_allocations a using(installment_id) join v_allocation_balance v using(allocation_id)
       where r.run_id=new.run_id and v.principal_pending>0
        and daterange(new.valid_from,new.valid_until,'[)') @> i.entitlement_on) then
@@ -15860,8 +15102,6 @@ begin
 end;
 $$;
 
-create trigger iso before insert on claim_links
-for each row execute function require_serializable();
 create trigger enforce_case_link before insert on claim_links
 for each row execute function preserve_ledger_basis();
 create trigger protect_scope_incident before delete on review_unit_incidents
@@ -15899,12 +15139,12 @@ begin
  then raise exception 'Backdated document request'; end if;
  elsif tg_table_name='requirement_assessments' then
  if not exists(select 1 from document_requirements d where d.requirement_id=new.requirement_id and d.requested_at<=new.assessed_at
-  and not exists(select 1 from completeness_assessments c where c.review_unit_id=d.review_unit_id and c.assessed_at>=new.assessed_at))
+  and not exists(select 1 from completeness_assessments c where c.review_unit_id=d.review_unit_id and (d.beneficiary_id is null or c.beneficiary_id=d.beneficiary_id) and c.assessed_at>=new.assessed_at))
  then raise exception 'Document determination outside open window'; end if;
  elsif tg_table_name='requirement_evidence' then
  if not exists(select 1 from requirement_assessments f join document_requirements d using(requirement_id)
   join evidence_records s on s.evidence_id=new.evidence_id where f.finding_id=new.finding_id and s.received_at<=f.assessed_at
-  and not exists(select 1 from completeness_assessments c where c.review_unit_id=d.review_unit_id and c.assessed_at>=f.assessed_at))
+  and not exists(select 1 from completeness_assessments c where c.review_unit_id=d.review_unit_id and (d.beneficiary_id is null or c.beneficiary_id=d.beneficiary_id) and c.assessed_at>=f.assessed_at))
  then raise exception 'Invalid document evidence time'; end if;
  elsif tg_table_name='completeness_assessments' then
  if exists(select 1 from completeness_assessments where review_unit_id=new.review_unit_id and beneficiary_id is not distinct from new.beneficiary_id and assessed_at>=new.assessed_at)
@@ -15921,6 +15161,10 @@ begin
    and (new.purpose='REVIEW' or c.complete_on is not null))
  then raise exception 'Invalid deadline basis'; end if;
  elsif tg_table_name='candidate_results' then
+  if new.review_unit_id is not null and not exists(select 1 from claim_review_units u
+    where u.review_unit_id=new.review_unit_id and u.claim_id=new.claim_id
+    and u.coverage_id=new.coverage_id and u.benefit_ref=new.benefit_ref)
+  then raise exception 'Candidate belongs to another coverage or claim'; end if;
  if not exists(select 1 from review_candidates c join evidence_records z using(evidence_id)
    where c.claim_id=new.claim_id and c.coverage_id=new.coverage_id and c.benefit_ref=new.benefit_ref
    and c.procedure_id=new.procedure_id and z.received_at<=new.reviewed_at)
@@ -15954,30 +15198,6 @@ begin
  return null;
 end;
 $$;
-create trigger append8 before update or delete on benefit_obligations for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso8 before insert on benefit_obligations for each row execute function require_serializable();
-create trigger append8 before update or delete on diagnosis_versions for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso8 before insert on diagnosis_versions for each row execute function require_serializable();
-create trigger append8 before update or delete on diagnosis_sources for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso8 before insert on diagnosis_sources for each row execute function require_serializable();
-create trigger append8 before update or delete on assessment_relations for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso8 before insert on assessment_relations for each row execute function require_serializable();
-create trigger append8 before update or delete on rule_conclusions for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso8 before insert on rule_conclusions for each row execute function require_serializable();
-create trigger append8 before update or delete on decision_exceptions for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso8 before insert on decision_exceptions for each row execute function require_serializable();
-create trigger append8 before update or delete on document_requirements for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso8 before insert on document_requirements for each row execute function require_serializable();
-create trigger append8 before update or delete on requirement_assessments for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso8 before insert on requirement_assessments for each row execute function require_serializable();
-create trigger append8 before update or delete on requirement_evidence for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso8 before insert on requirement_evidence for each row execute function require_serializable();
-create trigger append8 before update or delete on completeness_assessments for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso8 before insert on completeness_assessments for each row execute function require_serializable();
-create trigger append8 before update or delete on interest_returns for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso8 before insert on interest_returns for each row execute function require_serializable();
-create trigger append8 before update or delete on recovery_applications for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso8 before insert on recovery_applications for each row execute function require_serializable();
 create trigger validate8 before insert on candidate_results for each row execute function validate_history8();
 create trigger validate8 before insert on claim_deadlines for each row execute function validate_history8();
 create trigger validate8 before insert on assessment_relations for each row execute function validate_history8();
@@ -16073,17 +15293,9 @@ begin
 end;
 $$;
 create trigger coordinate11 before insert on claim_decisions for each row execute function coordinate11();
-create trigger write11 before update or delete on assessment_cases for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso11 before insert on assessment_cases for each row execute function require_serializable();
 create trigger guard11 before insert on assessment_cases for each row execute function guard11();
-create trigger write11 before update or delete on benefit_coordination_rules for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso11 before insert on benefit_coordination_rules for each row execute function require_serializable();
 create trigger guard11 before insert on benefit_coordination_rules for each row execute function guard11();
-create trigger write11 before update or delete on benefit_dependencies for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso11 before insert on benefit_dependencies for each row execute function require_serializable();
 create trigger guard11 before insert on benefit_dependencies for each row execute function guard11();
-create trigger write11 before update or delete on calculation_prior_awards for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso11 before insert on calculation_prior_awards for each row execute function require_serializable();
 create trigger guard11 before insert on calculation_prior_awards for each row execute function guard11();
 create trigger guard11 before insert on benefit_eligibility_assessments for each row execute function guard11();
 
@@ -16189,27 +15401,11 @@ begin
 end;
 $$;
 create trigger contract12 before insert on claim_decisions for each row execute function verify_contract12();
-create trigger write12 before update or delete on clauses for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso12 before insert on clauses for each row execute function require_serializable();
-create trigger write12 before update or delete on clause_versions for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso12 before insert on clause_versions for each row execute function require_serializable();
-create trigger write12 before update or delete on clause_benefits for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso12 before insert on clause_benefits for each row execute function require_serializable();
 create trigger guard12 before insert on clause_benefits for each row execute function contract_guard12();
-create trigger write12 before update or delete on coverage_clauses for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso12 before insert on coverage_clauses for each row execute function require_serializable();
 create trigger guard12 before insert on coverage_clauses for each row execute function contract_guard12();
-create trigger write12 before update or delete on coverage_terms for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso12 before insert on coverage_terms for each row execute function require_serializable();
 create trigger guard12 before insert on coverage_terms for each row execute function contract_guard12();
-create trigger write12 before update or delete on coverage_amounts for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso12 before insert on coverage_amounts for each row execute function require_serializable();
 create trigger guard12 before insert on coverage_amounts for each row execute function contract_guard12();
-create trigger write12 before update or delete on run_coverage_terms for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso12 before insert on run_coverage_terms for each row execute function require_serializable();
 create trigger guard12 before insert on run_coverage_terms for each row execute function contract_guard12();
-create trigger write12 before update or delete on run_clauses for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso12 before insert on run_clauses for each row execute function require_serializable();
 create trigger guard12 before insert on run_clauses for each row execute function contract_guard12();
 
 create trigger rule12 before insert on benefit_rules for each row execute function contract_guard12();
@@ -16365,116 +15561,30 @@ create trigger verify13 before insert on claim_decisions for each row execute fu
 create unique index ix_step_output on calculation_steps(run_id,line_no) where line_no is not null;
 create index ix_option_unit on benefit_election_items(review_unit_id);
 create index ix_hold_account on limit_holds(account_ref);
-create trigger append13 before update or delete on policy_periods for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on policy_periods for each row execute function require_serializable();
-create trigger append13 before update or delete on coverage_periods for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on coverage_periods for each row execute function require_serializable();
 create trigger freeze13 before insert on coverage_periods for each row execute function freeze13();
-create trigger append13 before update or delete on premium_payment_terms for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on premium_payment_terms for each row execute function require_serializable();
-create trigger append13 before update or delete on contract_value_records for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on contract_value_records for each row execute function require_serializable();
-create trigger append13 before update or delete on coverage_subject_effectivity for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on coverage_subject_effectivity for each row execute function require_serializable();
-create trigger append13 before update or delete on benefit_plans for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on benefit_plans for each row execute function require_serializable();
-create trigger append13 before update or delete on benefit_plan_versions for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on benefit_plan_versions for each row execute function require_serializable();
-create trigger append13 before update or delete on plan_benefit_terms for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on plan_benefit_terms for each row execute function require_serializable();
 create trigger freeze13 before insert on plan_benefit_terms for each row execute function freeze13();
-create trigger append13 before update or delete on coverage_plan_selections for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on coverage_plan_selections for each row execute function require_serializable();
 create trigger freeze13 before insert on coverage_plan_selections for each row execute function freeze13();
-create trigger append13 before update or delete on incident_windows for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on incident_windows for each row execute function require_serializable();
-create trigger append13 before update or delete on procedure_sessions for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on procedure_sessions for each row execute function require_serializable();
-create trigger append13 before update or delete on procedure_encounters for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on procedure_encounters for each row execute function require_serializable();
-create trigger append13 before update or delete on procedure_sites for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on procedure_sites for each row execute function require_serializable();
-create trigger append13 before update or delete on benefit_event_groups for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on benefit_event_groups for each row execute function require_serializable();
-create trigger append13 before update or delete on benefit_event_encounters for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on benefit_event_encounters for each row execute function require_serializable();
 create trigger freeze13 before insert on benefit_event_encounters for each row execute function freeze13();
-create trigger append13 before update or delete on benefit_event_incidents for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on benefit_event_incidents for each row execute function require_serializable();
 create trigger freeze13 before insert on benefit_event_incidents for each row execute function freeze13();
-create trigger append13 before update or delete on benefit_event_procedures for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on benefit_event_procedures for each row execute function require_serializable();
 create trigger freeze13 before insert on benefit_event_procedures for each row execute function freeze13();
-create trigger append13 before update or delete on qualification_intervals for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on qualification_intervals for each row execute function require_serializable();
-create trigger append13 before update or delete on election_scopes for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on election_scopes for each row execute function require_serializable();
-create trigger append13 before update or delete on benefit_election_items for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on benefit_election_items for each row execute function require_serializable();
 create trigger freeze13 before insert on benefit_election_items for each row execute function freeze13();
-create trigger append13 before update or delete on benefit_elections for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on benefit_elections for each row execute function require_serializable();
 create trigger freeze13 before insert on benefit_elections for each row execute function freeze13();
-create trigger append13 before update or delete on other_insurance_coverages for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on other_insurance_coverages for each row execute function require_serializable();
-create trigger append13 before update or delete on other_insurance_payments for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on other_insurance_payments for each row execute function require_serializable();
-create trigger append13 before update or delete on other_payment_evidence for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on other_payment_evidence for each row execute function require_serializable();
 create trigger freeze13 before insert on other_payment_evidence for each row execute function freeze13();
-create trigger append13 before update or delete on other_payment_expenses for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on other_payment_expenses for each row execute function require_serializable();
 create trigger freeze13 before insert on other_payment_expenses for each row execute function freeze13();
-create trigger append13 before update or delete on run_coverage_clocks for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on run_coverage_clocks for each row execute function require_serializable();
 create trigger run13 before insert on run_coverage_clocks for each row execute function guard_run();
-create trigger append13 before update or delete on run_periods for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on run_periods for each row execute function require_serializable();
 create trigger run13 before insert on run_periods for each row execute function guard_run();
-create trigger append13 before update or delete on run_contract_values for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on run_contract_values for each row execute function require_serializable();
 create trigger run13 before insert on run_contract_values for each row execute function guard_run();
-create trigger append13 before update or delete on run_event_groups for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on run_event_groups for each row execute function require_serializable();
 create trigger run13 before insert on run_event_groups for each row execute function guard_run();
-create trigger append13 before update or delete on run_qualifications for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on run_qualifications for each row execute function require_serializable();
 create trigger run13 before insert on run_qualifications for each row execute function guard_run();
-create trigger append13 before update or delete on run_elections for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on run_elections for each row execute function require_serializable();
 create trigger run13 before insert on run_elections for each row execute function guard_run();
-create trigger append13 before update or delete on run_other_payments for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on run_other_payments for each row execute function require_serializable();
 create trigger run13 before insert on run_other_payments for each row execute function guard_run();
-create trigger append13 before update or delete on coordination_shares for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on coordination_shares for each row execute function require_serializable();
 create trigger run13 before insert on coordination_shares for each row execute function guard_run();
-create trigger append13 before update or delete on calculation_steps for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on calculation_steps for each row execute function require_serializable();
 create trigger run13 before insert on calculation_steps for each row execute function guard_run();
-create trigger append13 before update or delete on step_dependencies for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on step_dependencies for each row execute function require_serializable();
 create trigger run13 before insert on step_dependencies for each row execute function guard_run();
 create trigger freeze13 before insert on step_dependencies for each row execute function freeze13();
-create trigger append13 before update or delete on step_inputs for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on step_inputs for each row execute function require_serializable();
 create trigger run13 before insert on step_inputs for each row execute function guard_run();
 create trigger freeze13 before insert on step_inputs for each row execute function freeze13();
-create trigger append13 before update or delete on limit_holds for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on limit_holds for each row execute function require_serializable();
-create trigger append13 before update or delete on limit_hold_events for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on limit_hold_events for each row execute function require_serializable();
 create trigger freeze13 before insert on limit_hold_events for each row execute function freeze13();
-create trigger append13 before update or delete on coverage_amount_movements for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on coverage_amount_movements for each row execute function require_serializable();
-create trigger append13 before update or delete on decision_effects for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on decision_effects for each row execute function require_serializable();
-create trigger append13 before update or delete on payout_effects for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on payout_effects for each row execute function require_serializable();
-create trigger append13 before update or delete on security_interests for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on security_interests for each row execute function require_serializable();
-create trigger append13 before update or delete on priority_settlements for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso13 before insert on priority_settlements for each row execute function require_serializable();
 
 create function check_event_members13() returns trigger language plpgsql as $$
 begin
@@ -16519,12 +15629,12 @@ create constraint trigger movement13 after insert on coverage_amount_movements d
 create function check_priority13() returns trigger language plpgsql as $$
 begin
  if exists(select 1 from priority_settlements p join security_interests i using(interest_id)
-  join v_allocation_versions d using(decision_id) join claim_calculations r using(run_id)
+  join v_allocation_versions d using(allocation_decision_id) join claim_calculations r using(run_id)
   join claim_review_units u using(review_unit_id)
-  where p.decision_id=new.decision_id and i.subject_id<>u.subject_id)
+  where p.allocation_decision_id=new.allocation_decision_id and i.subject_id<>u.subject_id)
  or exists(select 1 from priority_settlements p join security_interests i using(interest_id)
-  left join beneficiary_findings b on b.decision_id=p.decision_id and b.beneficiary_id=i.creditor_id
-  where p.decision_id=new.decision_id group by i.creditor_id,b.right_amount
+  left join beneficiary_findings b on b.allocation_decision_id=p.allocation_decision_id and b.beneficiary_id=i.creditor_id
+  where p.allocation_decision_id=new.allocation_decision_id group by i.creditor_id,b.right_amount
   having sum(p.allocated)>coalesce(b.right_amount,0))
  then raise exception 'Security interest or creditor amount outside award'; end if;
  return null;
@@ -16542,7 +15652,7 @@ $$;
 create trigger seal13 before insert on decision_effects for each row execute function freeze_decision_effects();
 create function freeze_priority_settlements() returns trigger language plpgsql as $$
 begin
- if exists(select 1 from allocation_seals where decision_id=new.decision_id)
+ if exists(select 1 from allocation_seals where allocation_decision_id=new.allocation_decision_id)
  then raise exception 'Decision sealed'; end if;
  return new;
 end;
@@ -16553,7 +15663,7 @@ create function verify_effect13() returns trigger language plpgsql as $$
 declare k uuid;
 begin
  if tg_table_name='payout_effects' then
- select (select award_id from allocation_decisions where decision_id=b.decision_id) into strict k from payout_lines l join payouts p using(payment_ref)
+ select (select claim_decision_id from allocation_decisions where allocation_decision_id=b.allocation_decision_id) into strict k from payout_lines l join payouts p using(payment_ref)
  join benefit_allocations a using(allocation_id) join benefit_installments i using(installment_id)
  join awarded_benefits b using(benefit_id)
  where l.payment_ref=new.payment_ref and l.allocation_id=new.allocation_id
@@ -16571,52 +15681,70 @@ $$;
 create trigger effect13 before insert on payout_effects for each row execute function verify_effect13();
 create trigger effect13 before insert on decision_effects for each row execute function verify_effect13();
 
-create unique index uq_distribution_next on allocation_decisions(prior_decision_id) where prior_decision_id is not null;
-create index ix_distribution_award on allocation_decisions(award_id);
+create unique index uq_distribution_next on allocation_decisions(prior_allocation_decision_id) where prior_allocation_decision_id is not null;
+create index ix_distribution_award on allocation_decisions(claim_decision_id);
 create index ix_debt_use on offset_applications(debt_id);
 create index ix_settlement_source on settlement_items(allocation_id);
 create function distribution14() returns trigger language plpgsql as $$
 declare d v_allocation_versions%rowtype; prev uuid;
 begin
  if tg_table_name='allocation_decisions' then
-  if not exists(select 1 from allocation_seals where decision_id=new.decision_id) then raise exception 'Missing distribution seal'; end if;
+  if not exists(select 1 from allocation_seals where allocation_decision_id=new.allocation_decision_id) then raise exception 'Missing distribution seal'; end if;
   return null;
  elsif tg_table_name='allocation_evidence' then
-  if exists(select 1 from allocation_seals where decision_id=new.decision_id) then raise exception 'Frozen allocation'; end if;
+  if exists(select 1 from allocation_seals where allocation_decision_id=new.allocation_decision_id) then raise exception 'Frozen allocation'; end if;
   return new;
  end if;
- select * into strict d from v_allocation_versions where decision_id=new.decision_id;
- select a.decision_id into prev from v_allocation_versions a join allocation_seals s using(decision_id)
+ select * into strict d from v_allocation_versions where allocation_decision_id=new.allocation_decision_id;
+ select a.allocation_decision_id into prev from v_allocation_versions a join allocation_seals s using(allocation_decision_id)
  join claim_calculations x on x.run_id=a.run_id join claim_calculations y using(review_unit_id)
  where y.run_id=d.run_id order by a.decided_at desc limit 1;
  if (select h.state_code from review_unit_events h join claim_calculations c using(review_unit_id)
  where c.run_id=d.run_id order by h.event_no desc limit 1) in ('CLOSED','NOT_APPLICABLE')
- or new.sealed_at<d.decided_at or prev is distinct from d.prior_decision_id
- or exists(select 1 from v_allocation_versions a join allocation_seals s using(decision_id)
-  where a.decision_id=prev and (s.sealed_at>d.decided_at or a.decided_at>=d.decided_at))
- or not exists(select 1 from decision_seals where decision_id=d.award_id and sealed_at<=d.decided_at)
- or exists(select 1 from claim_decisions where prior_decision_id=d.award_id)
- or not exists(select 1 from allocation_evidence where decision_id=d.decision_id)
+ or new.sealed_at<d.decided_at or prev is distinct from d.prior_allocation_decision_id
+ or exists(select 1 from v_allocation_versions a join allocation_seals s using(allocation_decision_id)
+  where a.allocation_decision_id=prev and (s.sealed_at>d.decided_at or a.decided_at>=d.decided_at))
+ or not exists(select 1 from decision_seals where decision_id=d.claim_decision_id and sealed_at<=d.decided_at)
+ or exists(select 1 from claim_decisions where prior_decision_id=d.claim_decision_id)
+ or not exists(select 1 from allocation_evidence where allocation_decision_id=d.allocation_decision_id)
  or exists(select 1 from allocation_evidence e join evidence_records f using(evidence_id)
-  where e.decision_id=d.decision_id and f.received_at>d.decided_at)
+  where e.allocation_decision_id=d.allocation_decision_id and f.received_at>d.decided_at)
  then raise exception 'Invalid distribution sequence or basis'; end if;
-  if coalesce((select sum(right_amount) from beneficiary_findings where decision_id=d.decision_id),0)
+  if coalesce((select sum(right_amount) from beneficiary_findings where allocation_decision_id=d.allocation_decision_id),0)
     <> coalesce(d.cash_entitlement,0) or exists(select 1 from v_right_changes
-     where decision_id=d.decision_id and right_delta<>booked_delta) then
+     where allocation_decision_id=d.allocation_decision_id and right_delta<>booked_delta) then
     raise exception 'Beneficiary rights and postings disagree';
   end if;
 
+ if exists(select 1 from decision_recoveries x join claim_recoveries y using(recovery_id)
+    where x.allocation_decision_id=d.allocation_decision_id and y.expected_amount is distinct from
+      (select sum(s.amount) from recovery_sources s where s.recovery_id=y.recovery_id)) then
+    raise exception 'Attach paid sources before sealing';
+  end if;
+  if exists(select 1 from awarded_benefits b where b.allocation_decision_id=d.allocation_decision_id and b.benefit_kind='WAIVER'
+     and not exists(select 1 from premium_waivers w where w.benefit_id=b.benefit_id)) then
+    raise exception 'Missing waiver';
+  end if;
+  if d.decision_code<>'DENIED' and coalesce(d.cash_entitlement,0)=0 and not exists
+    (select 1 from awarded_benefits b where b.allocation_decision_id=d.allocation_decision_id and b.benefit_kind='WAIVER')
+    and d.prior_allocation_decision_id is null then
+    raise exception 'Empty initial award';
+  end if;
+  if (prev is null) <> (d.reason_code='INITIAL')
+ or (prev is not null and (d.reason_code='REASSESSMENT') <>
+    (d.claim_decision_id<>(select claim_decision_id from allocation_decisions where allocation_decision_id=prev)))
+ then raise exception 'Distribution reason does not match award chain'; end if;
  if d.reason_code in ('TRANSFER','DISQUALIFICATION') and (
-  d.award_id is distinct from (select award_id from allocation_decisions where decision_id=prev)
-  or not exists(select 1 from decision_offsets where decision_id=d.decision_id)
+  d.claim_decision_id is distinct from (select claim_decision_id from allocation_decisions where allocation_decision_id=prev)
+  or not exists(select 1 from decision_offsets where allocation_decision_id=d.allocation_decision_id)
   or exists(select 1 from decision_offsets o join settlement_adjustments j using(allocation_id,adjustment_ref)
-   where o.decision_id=d.decision_id and -j.amount<>coalesce((select sum(t.amount) from entitlement_transfers t
+   where o.allocation_decision_id=d.allocation_decision_id and -j.amount<>coalesce((select sum(t.amount) from entitlement_transfers t
     where t.allocation_id=o.allocation_id and t.adjustment_ref=o.adjustment_ref),0))
   or exists(select 1 from awarded_benefits b join benefit_installments i using(benefit_id)
-   join benefit_allocations a using(installment_id) where b.decision_id=d.decision_id
+   join benefit_allocations a using(installment_id) where b.allocation_decision_id=d.allocation_decision_id
    and a.principal<>coalesce((select sum(t.amount) from entitlement_transfers t where t.destination_id=a.allocation_id),0))
-  or exists(select 1 from decision_recoveries where decision_id=d.decision_id)
-  or exists(select 1 from recovery_releases where decision_id=d.decision_id))
+  or exists(select 1 from decision_recoveries where allocation_decision_id=d.allocation_decision_id)
+  or exists(select 1 from recovery_releases where allocation_decision_id=d.allocation_decision_id))
  then raise exception 'Transfer must pair all unpaid amounts'; end if;
  return new;
 end;
@@ -16627,20 +15755,38 @@ create trigger proof14 before insert on allocation_evidence for each row execute
 
 create function transfer14() returns trigger language plpgsql as $$
 begin
- if not exists(select 1 from decision_offsets o join allocation_decisions d using(decision_id)
+ if not exists(select 1 from decision_offsets o join allocation_decisions d using(allocation_decision_id)
   join benefit_allocations a using(allocation_id) join benefit_installments i using(installment_id)
   join benefit_allocations z on z.allocation_id=new.destination_id
   join benefit_installments j on j.installment_id=z.installment_id join awarded_benefits b on b.benefit_id=j.benefit_id
   where o.allocation_id=new.allocation_id and o.adjustment_ref=new.adjustment_ref
-  and d.reason_code in ('TRANSFER','DISQUALIFICATION') and b.decision_id=d.decision_id
+  and d.reason_code in ('TRANSFER','DISQUALIFICATION') and b.allocation_decision_id=d.allocation_decision_id
   and i.obligation_id=j.obligation_id and a.beneficiary_id<>z.beneficiary_id
-  and not exists(select 1 from allocation_seals where decision_id=d.decision_id))
+  and not exists(select 1 from allocation_seals where allocation_decision_id=d.allocation_decision_id))
  then raise exception 'Invalid transfer'; end if;
  return new;
 end;
 $$;
 create trigger transfer14 before insert on entitlement_transfers for each row execute function transfer14();
 
+create function valid_settlement15(batch uuid, aid uuid, stamp timestamptz, approving boolean)
+returns boolean language sql stable as $$
+ select exists(
+   select 1 from settlement_items h join v_allocation_balance v using(allocation_id)
+   join benefit_allocations a using(allocation_id) join benefit_installments i using(installment_id)
+   join awarded_benefits b using(benefit_id) join v_allocation_versions d using(allocation_decision_id)
+   join claim_calculations r using(run_id)
+   join claim_calculations c on c.review_unit_id=r.review_unit_id
+   join v_allocation_versions latest on latest.run_id=c.run_id
+   join allocation_seals f on f.allocation_decision_id=latest.allocation_decision_id
+   where h.settlement_id=batch and h.allocation_id=aid and f.sealed_at<=stamp
+     and h.principal_open=v.principal_open and h.interest_open=v.interest_open
+     and (not approving or v.in_transit=0)
+     and not exists(select 1 from allocation_decisions k where k.prior_allocation_decision_id=latest.allocation_decision_id)
+     and not exists(select 1 from claim_decisions k where k.prior_decision_id=latest.claim_decision_id)
+     and not exists(select 1 from settlement_items x join settlements y using(settlement_id)
+       where x.allocation_id=aid and y.approved_at>=stamp and x.settlement_id<>batch))
+$$;
 create function check_settlement14() returns trigger language plpgsql as $$
 begin
  if tg_table_name='settlement_adjustments' then
@@ -16651,7 +15797,7 @@ begin
  elsif tg_table_name='offset_applications' then
   if not exists(select 1 from settlement_adjustments j join benefit_allocations a using(allocation_id)
    join benefit_installments i using(installment_id) join awarded_benefits b using(benefit_id)
-   join v_allocation_versions d using(decision_id) join claim_calculations r using(run_id)
+   join v_allocation_versions d using(allocation_decision_id) join claim_calculations r using(run_id)
    join claim_review_units u using(review_unit_id) join policy_claims p using(claim_id)
    join offset_debts t on t.debt_id=new.debt_id
    where j.allocation_id=new.allocation_id and j.adjustment_ref=new.adjustment_ref
@@ -16660,38 +15806,26 @@ begin
     where w.debt_id=new.debt_id))
   then raise exception 'Invalid offset or debt exhausted'; end if;
   return null;
+ elsif tg_table_name='settlement_items' then
+   if exists(select 1 from settlements where settlement_id=new.settlement_id)
+   then raise exception 'Approved batch is immutable'; end if;
+   return new;
  elsif tg_table_name='settlements' then
-  if not exists(select 1 from settlement_items where settlement_id=new.settlement_id)
-  then raise exception 'No settlement details'; end if;
-  return null;
+   if not exists(select 1 from settlement_items where settlement_id=new.settlement_id)
+   or exists(select 1 from settlement_items i where i.settlement_id=new.settlement_id
+      and not valid_settlement15(i.settlement_id,i.allocation_id,new.approved_at,true))
+   then raise exception 'Missing or stale settlement detail'; end if;
+   return new;
  end if;
- if not exists(select 1 from settlements s join v_allocation_balance v on v.allocation_id=new.allocation_id
-  join benefit_allocations a using(allocation_id) join benefit_installments i using(installment_id)
-  join awarded_benefits b using(benefit_id) join v_allocation_versions d using(decision_id)
-  join claim_calculations r using(run_id)
-  join v_allocation_versions latest on exists(select 1 from claim_calculations c where c.run_id=latest.run_id and c.review_unit_id=r.review_unit_id)
-  join allocation_seals f on f.decision_id=latest.decision_id
-  where s.settlement_id=new.settlement_id and f.sealed_at<=s.approved_at
-   and not exists(select 1 from allocation_decisions k where k.prior_decision_id=latest.decision_id)
-   and not exists(select 1 from claim_decisions k where k.prior_decision_id=latest.award_id)
-   and not exists(select 1 from settlement_items h join settlements y using(settlement_id)
-    where h.allocation_id=a.allocation_id and y.approved_at>=s.approved_at and h.settlement_id<>s.settlement_id))
- then raise exception 'Latest sealed distribution and settlement required'; end if;
- if tg_table_name='settlement_items' then
-  if not exists(select 1 from v_allocation_balance x where x.allocation_id=new.allocation_id and x.in_transit=0
-   and x.principal_open=new.principal_open and x.interest_open=new.interest_open)
-   or exists(select 1 from instruction_lines where settlement_id=new.settlement_id)
-  then raise exception 'Balance changed or batch in use'; end if;
- elsif not exists(select 1 from settlement_items i join v_allocation_balance v using(allocation_id)
-  where i.settlement_id=new.settlement_id and i.allocation_id=new.allocation_id
-  and i.principal_open=v.principal_open and i.interest_open=v.interest_open)
- then raise exception 'Settle changed balances again'; end if;
+ if not exists(select 1 from settlements s where s.settlement_id=new.settlement_id
+   and valid_settlement15(s.settlement_id,new.allocation_id,s.approved_at,false))
+ then raise exception 'Use latest approved settlement and current balance'; end if;
  return new;
 end;
 $$;
 create constraint trigger debt14 after insert on settlement_adjustments deferrable initially deferred for each row execute function check_settlement14();
 create constraint trigger offset14 after insert on offset_applications deferrable initially deferred for each row execute function check_settlement14();
-create constraint trigger batch14 after insert on settlements deferrable initially deferred for each row execute function check_settlement14();
+create trigger batch15 before insert on settlements for each row execute function check_settlement14();
 create trigger balance14 before insert on settlement_items for each row execute function check_settlement14();
 create trigger payment14 before insert on instruction_lines for each row execute function check_settlement14();
 
@@ -16719,28 +15853,284 @@ end;
 $$;
 create trigger segment14 before insert on calculation_segments for each row execute function segment14();
 create trigger correction14 before insert on run_corrections for each row execute function segment14();
-create trigger append14 before update or delete on allocation_decisions for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso14 before insert on allocation_decisions for each row execute function require_serializable();
-create trigger append14 before update or delete on allocation_evidence for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso14 before insert on allocation_evidence for each row execute function require_serializable();
-create trigger append14 before update or delete on allocation_seals for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso14 before insert on allocation_seals for each row execute function require_serializable();
-create trigger append14 before update or delete on offset_debts for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso14 before insert on offset_debts for each row execute function require_serializable();
-create trigger append14 before update or delete on offset_applications for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso14 before insert on offset_applications for each row execute function require_serializable();
-create trigger append14 before update or delete on settlements for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso14 before insert on settlements for each row execute function require_serializable();
-create trigger append14 before update or delete on settlement_items for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso14 before insert on settlement_items for each row execute function require_serializable();
-create trigger append14 before update or delete on calculation_segments for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso14 before insert on calculation_segments for each row execute function require_serializable();
 create trigger run14 before insert on calculation_segments for each row execute function guard_run();
-create trigger append14 before update or delete on run_corrections for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso14 before insert on run_corrections for each row execute function require_serializable();
 create trigger run14 before insert on run_corrections for each row execute function guard_run();
-create trigger append14 before update or delete on external_payment_events for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso14 before insert on external_payment_events for each row execute function require_serializable();
-create trigger append14 before update or delete on entitlement_transfers for each row execute function enforce_row_write_mode('APPEND');
-create trigger iso14 before insert on entitlement_transfers for each row execute function require_serializable();
+
+-- K 核心、E 外部權威的本地投影、O 依險種啟用。兩版均完整建置。
+-- 每列指定表名、責任、寫入模式、保護觸發器名稱、序列化觸發器名稱。
+do $guards$
+declare g record;
+begin
+ for g in select * from (values
+ ('parties','E','VERSIONED','write',null),
+ ('persons','E','VERSIONED','write',null),
+ ('party_identifiers','E','LINK','write',null),
+ ('evidence_sources','K','VERSIONED','write',null),
+ ('evidence_types','K','VERSIONED','write',null),
+ ('evidence_records','K','APPEND','write',null),
+ ('identity_evidence','K','APPEND','write',null),
+ ('identity_reviews','K','APPEND','write',null),
+ ('claim_submissions','K','VERSIONED','write',null),
+ ('submission_items','K','VERSIONED','write',null),
+ ('item_parties','K','LINK','write',null),
+ ('incidents','K','VERSIONED','write',null),
+ ('incident_parties','K','VERSIONED','write',null),
+ ('incident_roles','K','LINK','write',null),
+ ('incident_categories','K','LINK','write',null),
+ ('incident_causes','K','LINK','write',null),
+ ('item_incidents','K','LINK','write',null),
+ ('death_findings','K','APPEND','write',null),
+ ('incident_links','K','LINK','write',null),
+ ('functional_findings','K','APPEND','write',null),
+ ('survival_checks','K','APPEND','write',null),
+ ('medical_encounters','O','VERSIONED','write',null),
+ ('ward_segments','O','VERSIONED','write',null),
+ ('item_stays','O','LINK','write',null),
+ ('diagnoses','O','APPEND','write',null),
+ ('procedures','O','VERSIONED','write',null),
+ ('assessments','O','VERSIONED','write',null),
+ ('assessment_metrics','O','APPEND','write',null),
+ ('assessment_results','O','VERSIONED','write',null),
+ ('medical_receipts','O','VERSIONED','write',null),
+ ('receipt_lines','O','VERSIONED','write',null),
+ ('receipt_line_encounters','O','LINK','write',null),
+ ('item_receipt_lines','O','LINK','write',null),
+ ('policies','E','VERSIONED','write',null),
+ ('risk_objects','E','VERSIONED','write',null),
+ ('insured_subjects','E','APPEND','write',null),
+ ('subject_parties','E','APPEND','write',null),
+ ('subject_properties','E','APPEND','write',null),
+ ('subject_liabilities','E','APPEND','write',null),
+ ('subject_interests','E','APPEND','write',null),
+ ('subject_groups','E','APPEND','write',null),
+ ('policy_coverages','E','APPEND','write',null),
+ ('coverage_subjects','E','APPEND','write',null),
+ ('coverage_relations','E','APPEND','write','iso'),
+ ('coverage_effectivity','E','APPEND','write','iso'),
+ ('benefit_types','E','APPEND','write',null),
+ ('coverage_benefits','E','APPEND','write',null),
+ ('benefit_term_applications','E','APPEND','write','iso'),
+ ('benefit_subjects','E','APPEND','write',null),
+ ('policy_roles','E','APPEND','write',null),
+ ('policy_claims','K','VERSIONED','write',null),
+ ('claim_review_units','K','VERSIONED','write',null),
+ ('item_review_units','K','LINK','write',null),
+ ('benefit_due_events','K','VERSIONED','write',null),
+ ('member_eligibility','O','VERSIONED','write',null),
+ ('review_unit_claimants','K','LINK','write',null),
+ ('review_unit_incidents','K','LINK','write',null),
+ ('incident_revisions','K','APPEND','write','iso'),
+ ('calculation_rule_versions','E','APPEND','write',null),
+ ('claim_calculations','K','APPEND','write','iso'),
+ ('run_incidents','K','APPEND','write','iso'),
+ ('run_evidence','K','APPEND','write','iso'),
+ ('calculation_inputs','K','APPEND','write','iso'),
+ ('calculation_items','K','APPEND','write','iso'),
+ ('calculation_adjustments','K','APPEND','write','iso'),
+ ('claim_decisions','K','APPEND','write','iso'),
+ ('reserve_categories','O','APPEND','write',null),
+ ('claim_reserve_lines','O','APPEND','write',null),
+ ('reserve_movements','O','APPEND','write','iso'),
+ ('decision_deaths','K','APPEND','write','iso'),
+ ('decision_causes','K','APPEND','write','iso'),
+ ('decision_findings','K','APPEND','write','iso'),
+ ('decision_survival','K','APPEND','write','iso'),
+ ('awarded_benefits','K','APPEND','write','iso'),
+ ('premium_waivers','O','APPEND','write','iso'),
+ ('fund_redemptions','O','APPEND','write','iso'),
+ ('beneficiary_findings','K','APPEND','write','iso'),
+ ('benefit_installments','K','APPEND','write','iso'),
+ ('installment_survival','K','APPEND','write','iso'),
+ ('installment_findings','K','APPEND','write','iso'),
+ ('benefit_allocations','K','APPEND','write','iso'),
+ ('settlement_adjustments','K','APPEND','write','iso'),
+ ('payment_instructions','K','APPEND','write','iso'),
+ ('instruction_lines','K','APPEND','write','iso'),
+ ('claim_events','K','APPEND','write','iso'),
+ ('review_unit_events','K','APPEND','write','iso'),
+ ('payment_events','K','APPEND','write','iso'),
+ ('payouts','K','APPEND','write','iso'),
+ ('payout_lines','K','APPEND','write','iso'),
+ ('losses','O','VERSIONED','write',null),
+ ('item_losses','O','LINK','write',null),
+ ('decision_losses','O','APPEND','write','iso'),
+ ('liability_shares','O','APPEND','write','iso'),
+ ('identity_review_evidence','K','APPEND','write',null),
+ ('item_evidence','K','LINK','write',null),
+ ('death_finding_evidence','K','APPEND','write',null),
+ ('functional_finding_evidence','K','APPEND','write',null),
+ ('survival_check_evidence','K','APPEND','write',null),
+ ('diagnosis_evidence','O','APPEND','write',null),
+ ('member_eligibility_evidence','O','APPEND','write',null),
+ ('beneficiary_finding_evidence','K','APPEND','write','iso'),
+ ('loss_assessment_evidence','O','APPEND','write','iso'),
+ ('decision_evidence','K','APPEND','write','iso'),
+ ('payout_reversals','K','APPEND','write','iso'),
+ ('reserve_reversals','O','APPEND','write','iso'),
+ ('claim_recoveries','K','APPEND','write','iso'),
+ ('recovery_receipts','K','APPEND','write','iso'),
+ ('review_unit_losses','O','LINK','write',null),
+ ('review_cases','K','APPEND','write','iso'),
+ ('review_outcomes','K','APPEND','write','iso'),
+ ('journal_entries','E','APPEND','write',null),
+ ('journal_lines','E','APPEND','write',null),
+ ('organizations','E','APPEND','write',null),
+ ('organization_units','E','APPEND','write',null),
+ ('unit_names','E','APPEND','write',null),
+ ('organization_unit_relations','E','APPEND','write',null),
+ ('party_roles','E','APPEND','write',null),
+ ('party_assignments','E','APPEND','write','iso'),
+ ('group_coverage_units','E','APPEND','write',null),
+ ('group_enrollments','E','APPEND','write','iso'),
+ ('enrollment_evidence','E','APPEND','write',null),
+ ('run_group_basis','K','APPEND','write','iso'),
+ ('claim_unit_assignments','K','APPEND','write',null),
+ ('limit_accounts','K','APPEND','write','iso'),
+ ('coverage_limits','E','APPEND','write','iso'),
+ ('limit_movements','K','APPEND','write','iso'),
+ ('benefit_eligibility_periods','K','APPEND','write','iso'),
+ ('decision_recoveries','K','APPEND','write','iso'),
+ ('decision_offsets','K','APPEND','write','iso'),
+ ('benefit_rules','E','APPEND','write',null),
+ ('claim_targets','K','APPEND','write','iso'),
+ ('coverage_assessments','K','APPEND','write','iso'),
+ ('claim_identities','K','APPEND','write','iso'),
+ ('revision_causes','K','APPEND','write','iso'),
+ ('revision_evidence','K','APPEND','write','iso'),
+ ('group_exclusions','K','APPEND','write','iso'),
+ ('review_decisions','K','APPEND','write','iso'),
+ ('run_reviews','K','APPEND','write','iso'),
+ ('decision_seals','K','APPEND','write','iso'),
+ ('expense_splits','O','APPEND','write','iso'),
+ ('run_expenses','O','APPEND','write','iso'),
+ ('run_limits','K','APPEND','write','iso'),
+ ('recovery_sources','K','APPEND','write','iso'),
+ ('collection_authorities','O','APPEND','write','iso'),
+ ('benefit_criteria','E','APPEND','write7','iso7'),
+ ('criterion_outcomes','E','APPEND','write7','iso7'),
+ ('benefit_eligibility_assessments','K','APPEND','write7','iso7'),
+ ('assessment_evidence','K','APPEND','write7','iso7'),
+ ('assessment_diagnoses','O','APPEND','write7','iso7'),
+ ('assessment_procedures','O','APPEND','write7','iso7'),
+ ('assessment_observations','O','APPEND','write7','iso7'),
+ ('run_assessments','K','APPEND','write7','iso7'),
+ ('benefit_deadline_rules','E','APPEND','write7','iso7'),
+ ('claim_deadlines','K','APPEND','write7','iso7'),
+ ('deadline_evidence','K','APPEND','write7','iso7'),
+ ('late_interest_calculations','K','APPEND','write7','iso7'),
+ ('interest_suspensions','K','APPEND','write7','iso7'),
+ ('interest_segments','K','APPEND','write7','iso7'),
+ ('late_interest_decisions','K','APPEND','write7','iso7'),
+ ('period_rights','K','APPEND','write7','iso7'),
+ ('recovery_releases','K','APPEND','write7','iso7'),
+ ('limit_bases','K','APPEND','write7','iso7'),
+ ('review_candidates','O','APPEND','write7','iso7'),
+ ('candidate_results','O','APPEND','write7','iso7'),
+ ('affected_parties','O','APPEND','write7','iso7'),
+ ('benefit_occurrences','K','APPEND','write','iso'),
+ ('limit_programs','E','APPEND','write',null),
+ ('limit_scopes','K','APPEND','write',null),
+ ('review_unit_scopes','K','APPEND','write','iso'),
+ ('claim_item_assignments','K','APPEND','write','iso'),
+ ('claim_links','K','APPEND','write','iso'),
+ ('run_basis_dates','K','APPEND','write','iso'),
+ ('run_terms','K','APPEND','write','iso'),
+ ('rule_modifiers','E','APPEND','write',null),
+ ('input_evidence','K','APPEND','write','iso'),
+ ('run_identities','K','APPEND','write','iso'),
+ ('required_reviews','E','APPEND','write',null),
+ ('plan_benefits','E','APPEND','write',null),
+ ('review_evidence','K','APPEND','write','iso'),
+ ('decision_notices','K','APPEND','write','iso'),
+ ('installment_events','K','APPEND','write','iso'),
+ ('waiver_events','O','APPEND','write','iso'),
+ ('settlement_authorizations','K','APPEND','write','iso'),
+ ('fx_confirmations','O','APPEND','write','iso'),
+ ('benefit_obligations','K','APPEND','append8','iso8'),
+ ('diagnosis_versions','O','APPEND','append8','iso8'),
+ ('diagnosis_sources','O','APPEND','append8','iso8'),
+ ('assessment_relations','K','APPEND','append8','iso8'),
+ ('rule_conclusions','K','APPEND','append8','iso8'),
+ ('decision_exceptions','K','APPEND','append8','iso8'),
+ ('document_requirements','K','APPEND','append8','iso8'),
+ ('requirement_assessments','K','APPEND','append8','iso8'),
+ ('requirement_evidence','K','APPEND','append8','iso8'),
+ ('completeness_assessments','K','APPEND','append8','iso8'),
+ ('interest_returns','K','APPEND','append8','iso8'),
+ ('recovery_applications','K','APPEND','append8','iso8'),
+ ('assessment_cases','K','APPEND','write11','iso11'),
+ ('benefit_coordination_rules','E','APPEND','write11','iso11'),
+ ('benefit_dependencies','E','APPEND','write11','iso11'),
+ ('calculation_prior_awards','K','APPEND','write11','iso11'),
+ ('clauses','E','APPEND','write12','iso12'),
+ ('clause_versions','E','APPEND','write12','iso12'),
+ ('clause_benefits','E','APPEND','write12','iso12'),
+ ('coverage_clauses','E','APPEND','write12','iso12'),
+ ('coverage_terms','E','APPEND','write12','iso12'),
+ ('coverage_amounts','E','APPEND','write12','iso12'),
+ ('run_coverage_terms','K','APPEND','write12','iso12'),
+ ('run_clauses','K','APPEND','write12','iso12'),
+ ('policy_periods','E','APPEND','append13','iso13'),
+ ('coverage_periods','E','APPEND','append13','iso13'),
+ ('premium_payment_terms','E','APPEND','append13','iso13'),
+ ('contract_value_records','E','APPEND','append13','iso13'),
+ ('coverage_subject_effectivity','E','APPEND','append13','iso13'),
+ ('benefit_plans','E','APPEND','append13','iso13'),
+ ('benefit_plan_versions','E','APPEND','append13','iso13'),
+ ('plan_benefit_terms','E','APPEND','append13','iso13'),
+ ('coverage_plan_selections','E','APPEND','append13','iso13'),
+ ('incident_windows','O','APPEND','append13','iso13'),
+ ('procedure_sessions','O','APPEND','append13','iso13'),
+ ('procedure_encounters','O','APPEND','append13','iso13'),
+ ('procedure_sites','O','APPEND','append13','iso13'),
+ ('benefit_event_groups','K','APPEND','append13','iso13'),
+ ('benefit_event_encounters','O','APPEND','append13','iso13'),
+ ('benefit_event_incidents','K','APPEND','append13','iso13'),
+ ('benefit_event_procedures','O','APPEND','append13','iso13'),
+ ('qualification_intervals','K','APPEND','append13','iso13'),
+ ('election_scopes','O','APPEND','append13','iso13'),
+ ('benefit_election_items','O','APPEND','append13','iso13'),
+ ('benefit_elections','O','APPEND','append13','iso13'),
+ ('other_insurance_coverages','O','APPEND','append13','iso13'),
+ ('other_insurance_payments','O','APPEND','append13','iso13'),
+ ('other_payment_evidence','O','APPEND','append13','iso13'),
+ ('other_payment_expenses','O','APPEND','append13','iso13'),
+ ('run_coverage_clocks','O','APPEND','append13','iso13'),
+ ('run_periods','K','APPEND','append13','iso13'),
+ ('run_contract_values','K','APPEND','append13','iso13'),
+ ('run_event_groups','K','APPEND','append13','iso13'),
+ ('run_qualifications','K','APPEND','append13','iso13'),
+ ('run_elections','O','APPEND','append13','iso13'),
+ ('run_other_payments','O','APPEND','append13','iso13'),
+ ('coordination_shares','O','APPEND','append13','iso13'),
+ ('calculation_steps','K','APPEND','append13','iso13'),
+ ('step_dependencies','K','APPEND','append13','iso13'),
+ ('step_inputs','K','APPEND','append13','iso13'),
+ ('limit_holds','O','APPEND','append13','iso13'),
+ ('limit_hold_events','O','APPEND','append13','iso13'),
+ ('coverage_amount_movements','K','APPEND','append13','iso13'),
+ ('decision_effects','O','APPEND','append13','iso13'),
+ ('payout_effects','O','APPEND','append13','iso13'),
+ ('security_interests','O','APPEND','append13','iso13'),
+ ('priority_settlements','O','APPEND','append13','iso13'),
+ ('allocation_decisions','K','APPEND','append14','iso14'),
+ ('allocation_evidence','K','APPEND','append14','iso14'),
+ ('allocation_seals','K','APPEND','append14','iso14'),
+ ('offset_debts','O','APPEND','append14','iso14'),
+ ('offset_applications','O','APPEND','append14','iso14'),
+ ('settlements','K','APPEND','append14','iso14'),
+ ('settlement_items','K','APPEND','append14','iso14'),
+ ('calculation_segments','K','APPEND','append14','iso14'),
+ ('run_corrections','K','APPEND','append14','iso14'),
+ ('external_payment_events','O','APPEND','append14','iso14'),
+ ('entitlement_transfers','K','APPEND','append14','iso14')
+ ) as manifest(tbl,boundary,mode_code,write_name,iso_name)
+ loop
+   execute format('create trigger %I before %s on %I for each row execute function enforce_row_write_mode(%L)',g.write_name,case g.mode_code when 'VERSIONED' then 'insert or update or delete' when 'LINK' then 'update' else 'update or delete' end,g.tbl,g.mode_code);
+   if g.iso_name is not null then
+     execute format('create trigger %I before insert on %I for each row execute function require_serializable()',g.iso_name,g.tbl);
+   end if;
+ end loop;
+end;
+$guards$;
 ```
