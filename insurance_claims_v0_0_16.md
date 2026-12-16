@@ -1,8 +1,8 @@
-# 通用人身保險、財產保險與責任保險理賠模型 v0.0.15
+# 通用人身保險、財產保險與責任保險理賠模型 v0.0.16
 
-PostgreSQL 16 · 262 張表 · 1059 個實體欄位 · 140 個明建索引 · 30 個檢視表
+PostgreSQL 16 · 260 張表 · 1055 個實體欄位 · 140 個明建索引 · 30 個檢視表
 
-[收斂與反證](#audit15) · [理算、分配與付款](#money14) · [實際條款反推](#corpus13) · [保單、條款與保額](#contract12) · [多次認定與差額給付](#history11) · [保險專業詞彙](#terms) · [通用更新鎖](#locking) · [憑據串接](#evidence) · [保險標的](#subjects) · [給付範圍](#rules) · [組織與團險](#org) · [中英表名對照](#table-index) · [關係圖](#erd) · [逐欄字典](#fields) · [正規化](#fd) · [驗收案例](#checks) · [完整 DDL](#ddl)
+[最小化推導](#minimal16) · [收斂與反證](#audit15) · [理算、分配與付款](#money14) · [實際條款反推](#corpus13) · [保單、條款與保額](#contract12) · [多次認定與差額給付](#history11) · [保險專業詞彙](#terms) · [通用更新鎖](#locking) · [憑據串接](#evidence) · [保險標的](#subjects) · [給付範圍](#rules) · [組織與團險](#org) · [中英表名對照](#table-index) · [關係圖](#erd) · [逐欄字典](#fields) · [正規化](#fd) · [驗收案例](#checks) · [完整 DDL](#ddl)
 
 <a id="terms"></a>
 
@@ -10,7 +10,7 @@ PostgreSQL 16 · 262 張表 · 1059 個實體欄位 · 140 個明建索引 · 30
 
 **圖表導覽**　[流程總覽](#overview) · [契約與給付項目](#contract-map) · [分圖索引](#erd) · [欄位字典](#fields)
 
-**詞彙基準 0.0.9，設計版 0.0.15**　兩版共用下表。讀取時先確定保險契約約定、法域與險種，再選對應概念。「模型」表示本系統為區分業務階段所採的名稱。詞典提供概念，資料表名稱及鍵由本模型定義。中文以台灣保險實務為主要讀者，個別法域規則不寫死在通用 DDL。
+**詞彙基準 0.0.9，設計版 0.0.16**　兩版共用下表。讀取時先確定保險契約約定、法域與險種，再選對應概念。「模型」表示本系統為區分業務階段所採的名稱。詞典提供概念，資料表名稱及鍵由本模型定義。中文以台灣保險實務為主要讀者，個別法域規則不寫死在通用 DDL。
 
 ### 查證來源
 
@@ -149,6 +149,71 @@ PostgreSQL 16 · 262 張表 · 1059 個實體欄位 · 140 個明建索引 · 30
 
 B2 申訴改判時，新增 B2 認定與理算，沿用 B1，透過 prior_decision_id 串接原理賠決定。診斷 D1、A 和 C 全部維持原樣。待補件時保留未核定審理單元，不用拒賠代替。已確認的事實若更正，另存新來源版本並保留當時快照。
 
+<a id="minimal16"></a>
+
+### BR-35　從業務事實反推必要實體
+
+**先看一筆給付，再看哪些事實不能丟。** [逐表索引](#table-index) 的責任欄採 K 理賠核心、E 外部權威的本地投影、O 依商品啟用。反證欄數字對應[條款案例](#accept13)，表示該情境要能追查資料，條文並未指定表名。文字標籤代表業務控制或延伸情境，未取得直接條款依據時不得視為保單要求。
+
+|層次|推導假設|表數|
+|---|---|---|
+|起點|主體、保單、承保、給付項次、事故、申請、審理、認定、理算、核賠、分配、結算行與實付行|13|
+|前置|從起點反覆沿所有欄位皆必填的外鍵反查父表，直到沒有新表。以下只計新增部分|19|
+|關聯|保留其餘有子表或在函式、檢視表出現的實體|196|
+|端點|其餘沒有外部子表且未被上述 SQL 內文直接點名的表，優先盤點實際讀取端|32|
+
+起點為 `parties`、`policies`、`policy_coverages`、`coverage_benefits`、`claim_submissions`、`incidents`、`claim_review_units`、`benefit_eligibility_assessments`、`claim_calculations`、`claim_decisions`、`allocation_decisions`、`settlement_items`、`payout_lines`。
+
+前置為 `evidence_sources`、`evidence_types`、`evidence_records`、`insured_subjects`、`coverage_subjects`、`benefit_types`、`clauses`、`benefit_subjects`、`calculation_rule_versions`、`policy_claims`、`benefit_occurrences`、`assessment_cases`、`benefit_obligations`、`awarded_benefits`、`benefit_installments`、`benefit_allocations`、`settlements`、`payment_instructions`、`payouts`。
+
+只看外鍵會漏掉由子表連接兩端的事實。例如一張申請與事故各自存在，並不能證明該項申請引用哪個事故。再指定 `claim_item_assignments`、`item_review_units`、`review_unit_incidents`、`run_incidents`、`run_assessments`、`decision_seals`、`allocation_seals`、`beneficiary_findings`、`period_rights`、`benefit_allocations`、`instruction_lines`、`payouts`，沿同一路徑擴展後涉及 44 張。這仍是結構推導。個別條款、觸發器、狀態前提、核身及原件都可能要求更多資料，不能直接拿這些表單獨建置。
+
+#### 合併判斷與反例
+
+|候選|若不獨立存放，會發生什麼|處置|
+|---|---|---|
+|團險資格排除與採認|同一理算只容許一個結果，兩邊同時出現本來就不能核賠|合併為 [團險理算依據](#tbl-run_group_basis)。先選 GROUP 基準日。未決不建列，團險核定必須有一列，個險核定必須無列。排除仍須提供憑據並拒賠。|
+|原始輸入與前步引用|同一運算位置不能有兩個來源。兩表交叉查重會把單一唯一性分散到交易檢查|合併為 [理算運算元](#tbl-step_operands)。位置由複合主鍵唯一約束，允許同一值用在不同位置。封存沿用 guard_run。|
+|事由與審理單元|待處理事由尚無單元，合併會失去漏審清單|保留清冊及認領，服務可重新產生待辦。|
+|核賠與分配封存|受益人尚待確認仍要先核定金額，失權重分也不應重核|分開。封存時間及建立後禁止追加屬持久控制。|
+|收據就醫與費用分攤|同張收據可同時含住院與門診，確認歸屬早於分攤金額|分開。照護類型彙總沿用 v_receipt_care。|
+|核定生效與實付生效|第 10 案在實際給付後才終止，付款失敗時核定仍存在|分開。不得推定兩個來源永遠互斥。|
+|組織、單位與團員|移除組織子型會讓單位失去型別約束。員工轉調後不能以今日單位回推事故日|外部維護，理賠保留當時版本鍵。|
+|期限、餘額與在途|同一額度可有已付、應付及尚未申請三種金額|期限認定、保留及實際過帳存檔，現況由檢視表計算，不加狀態副本。|
+
+**淘汰候選，暫不刪除。** `diagnosis_evidence` 若只重複 `diagnosis_sources`，須先驗證每一件診斷憑據都能從版本回推，且無先收原件後歸版的時間差。`fund_redemptions` 若由交易系統完整留存交易鍵、單位、估值日、款項及當時核定，可移出本地。`incident_links` 若只用於分組，須先證明跨事故關係類型與方向可還原。以上三項均未取得足以刪除的業務證據。端點只反映文字與外鍵結構，不能證明使用頻率。
+
+**鍵與還原。** `run_id` 決定任職、加保與排除理由。`(run_id, step_no, operand_no)` 決定引用的前步或原始輸入。按這兩組相依，決定項都是候選鍵，符合 3NF 及 BCNF。空值只代表另一分支不適用。共用鍵不重疊且原外鍵有效時，可按理由或前步是否為空篩選，再投影回原欄位，兩個方向均不增加或遺失資料。禁止用內連接合併互斥分支。舊資料如有雙重結果或位置重複，須停下核對原件。其餘表沿用逐表列出的業務假設，未證實全域相依完備。
+
+**靜態驗收。** 下列 Python 3 例子枚舉兩個三欄組合、測試還原、重複鍵與前步邊界。另見 [BR-34 條款試算](#audit15)。不執行資料庫。
+
+```python
+from itertools import product
+# 採認雙鍵或排除理由。前步或原始輸入。空白及外鍵另驗。
+def group(a,e,r):
+    return (a and e and not r) or (not a and not e and r)
+def operand(p,c,i):
+    return (p and not c and not i) or (not p and c and i)
+states=set(product((False,True),repeat=3))
+assert {v for v in states if group(*v)}=={(1,1,0),(0,0,1)}
+assert {v for v in states if operand(*v)}=={(1,0,0),(0,1,1)}
+def merge(left,right):
+    if left.keys() & right.keys(): raise ValueError('重複鍵')
+    return {**{k:(v,None) for k,v in left.items()},**{k:(None,v) for k,v in right.items()}}
+def restore(rows):
+    return ({k:a for k,(a,b) in rows.items() if a is not None},
+            {k:b for k,(a,b) in rows.items() if b is not None})
+pairs=[({'r1':('job1','member1')},{'r2':'expired'}),
+       ({('r',2,1):1},{('r',2,2):('deductible',1)})]
+for left,right in pairs:
+    assert restore(merge(left,right))==(left,right)
+    try: merge(left,{next(iter(left)):'conflict'})
+    except ValueError: pass
+    else: raise AssertionError('未擋下位置衝突')
+def earlier(step,prior): return prior<step
+assert earlier(2,1) and not earlier(2,2) and not earlier(2,3)
+```
+
 <a id="audit15"></a>
 
 ### BR-34　審計修正與條款反證
@@ -163,7 +228,7 @@ B2 申訴改判時，新增 B2 認定與理算，沿用 B1，透過 prior_decisi
 |結算|先配置批次 UUID，在同一交易寫入所有明細，明細對主檔的外鍵延至提交檢查。再用獨立的 INSERT 寫入核准主檔，此時逐行重讀餘額，確認無在途款、分配最新且已封存。空批次、缺主檔或核准後補行均拒絕。之後另發指令，付款再驗最新批次與餘額。|
 |外鍵|移除 8 條已由非空複合鍵保障的直接引用，涉及審理單元、量表觀察、候選手術結果、逐期權利、付款指令行及追收釋放。候選手術一旦指派，須當下符合相同案件與給付項次。|
 
-**部署責任**　DDL 末尾的 manifest 逐表列出 K 核心 138、E 外部權威的本地投影 58、O 依商品啟用 66。保單、主體、規則及總帳的歷史鍵留在本地，團險保留組織與單位。建置完整 schema，關閉選配功能時停止對應業務入口，不能任意刪表。寫入鎖與單純新增時的隔離檢查共用清單產生，特殊事件另列。新建請在空白 schema 依序完整執行，既有資料庫另需遷移。
+**部署責任**　DDL 末尾的 manifest 逐表列出 K 核心 136、E 外部權威的本地投影 58、O 依商品啟用 66。保單、主體、規則及總帳的歷史鍵留在本地，團險保留組織與單位。建置完整 schema，關閉選配功能時停止對應業務入口，不能任意刪表。寫入鎖與單純新增時的隔離檢查共用清單產生，特殊事件另列。新建請在空白 schema 依序完整執行，既有資料庫另需遷移。
 
 **反證範圍**　下方 Python 3 範例對應[原條款案例](#accept13)，共 15 組及四個移轉、抵銷與更正情境。固定樣例核對公式與邊界，詳見各案例的原文、假設及人工判斷。條款服務仍須驗證適用對象、等待期、憑據、除外與時序。靜態驗算未連線資料庫，不能證明併發、觸發器執行或服務整合通過。
 
@@ -355,7 +420,7 @@ flowchart TD
 4. 核定前將兩個適用檢視表對應的鍵分別寫入兩張採用表。資料庫比對完整集合，包含拒賠。核給另須有主給付條文、適用承保條件及每項採用批單的有效條文。未生效或已終止時可按事證拒賠。服務依條款選定各範圍的適用數值，將結果與憑據列入理算輸入。同一金額類別同時有共用值和特約值時禁止直接加總，優先序不明時停止核給。金額完整性、增額等待期、分層給付及匯率由規則服務核對。
 5. 團險按成員及給付項次維護個別約定，搭配加保資格與單位方案。採用批單的金額以該批單的共用、條款或標的層級保存。專屬某給付的改額登錄於被修改的承保項目。相同保單的跨項扣抵沿用穩定事由及承保對象，仍須驗證來源決定、幣別與條款。不同保單的責任與已付金額走 BR-32 的他保查證。
 
-**資料轉換**　0.0.15 是新建腳本。移轉舊資料時先按發號範圍核對保單號碼，再建立保單 UUID 與原各版的對照。依原始投保及批改明細確認承保項次與條款沿革，再補登效期、保額、憑據及歷史理算引用。舊資料只有約定參照時不能推算保額，缺失部分須回查原件。舊理算結果以當時採用的內容為準。
+**資料轉換**　0.0.16 是新建腳本。移轉舊資料時先按發號範圍核對保單號碼，再建立保單 UUID 與原各版的對照。依原始投保及批改明細確認承保項次與條款沿革，再補登效期、保額、憑據及歷史理算引用。舊資料只有約定參照時不能推算保額，缺失部分須回查原件。舊理算結果以當時採用的內容為準。
 
 **設計參考**　[Oracle OIPA 保單](https://docs.oracle.com/cd/F57435_01/service_layer/rest_api_doc/service_layer/op-policies-get.html) 與 [保單下的承保明細](https://docs.oracle.com/cd/F57435_01/service_layer/rest_api_doc/service_layer/op-policies-policyid-segments-get.html) 展示識別與明細間的關係。[Guidewire PolicyCenter](https://docs.guidewire.com/cloud/pc/202411/cloudapibf/cloudAPI/topics/121-PCaccts/03-managing-bound-policies/c_querying_for_policies.html) 區分保單及期間資料。[台灣保險法第 43、55 條](https://law.fsc.gov.tw/LawContent.aspx?id=FL006746) 涉及契約文件、保險期間與金額。資料表拆分及唯一鍵由本模型決定。
 
@@ -410,7 +475,7 @@ flowchart TD
 - DIFFERENCE 按來源核定本金合計扣抵，上限為本次扣前額。HIGHEST 支援一筆前項與本次擇高，超過一筆前項時停止核定。每個來源只引用一次，有扣抵才連到一筆負額 PRIOR_AWARD 行。前項較高時本次增額為零。EXCLUSIVE 與 TERMINATED 遇符合來源的正額給付須拒賠，均不產生扣抵行。
 - 條款服務負責確認扣前額、終止範圍、先後次序及禁止循環設定。此處限以核定本金為基準。跨保單與實付扣抵依 BR-32 取得憑據及分攤，服務另驗算多人共用上限與多項擇高。前項改判或晚到時由服務反查依賴項目並重新理算，封存紀錄仍按原時點查閱。
 
-**版本銜接**　0.0.15 提供空白資料庫建置 DDL。舊版轉換須逐筆核實標的、適用日、採用角色及取代原因。原時間戳無法推斷病況何時加重。圖、欄位字典與相依表依業務順序編排，壽險版略過財損專章並保留圖號。DDL 優先滿足外鍵相依。
+**版本銜接**　0.0.16 提供空白資料庫建置 DDL。舊版轉換須逐筆核實標的、適用日、採用角色及取代原因。原時間戳無法推斷病況何時加重。圖、欄位字典與相依表依業務順序編排，壽險版略過財損專章並保留圖號。DDL 優先滿足外鍵相依。
 
 ### BR-28　事實共用，認定逐項保存
 
@@ -604,7 +669,7 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 
 #### 核定、付款與結案的交易順序
 
-1. 先匯入完整契約、效力、規則、對象與額度配置，再受理和建立審理單元。團險核給須有有效 run_group_basis。已確認無資格可用 group_exclusions 加 run_evidence 正式拒賠。兩種依據互斥，待查時皆不核定。若根本不在承保對象清單，改記申請比對結果。
+1. 先匯入完整契約、效力、規則、對象與額度配置，再受理和建立審理單元。團險核給須有有效 run_group_basis。已確認無資格可用 run_group_basis.exclusion_reason 加 run_evidence 正式拒賠。兩種依據互斥，待查時皆不核定。若根本不在承保對象清單，改記申請比對結果。
 2. 每次事件認定先登記 incident_revisions，同交易補齊 revision_evidence 及 revision_causes，再交由 run_incidents 引用。採用後不得補掛。理算固定當時的規則、資料截止時間、身分查證及醫療證據。artifact_ref 為 sha256 加冒號及 64 位小寫十六進位摘要，服務須保存並驗算包含引擎、條款與進位方式的規則包。名稱、身分證號、生日或性別都不能取代主體鍵。
 3. 依序登錄理算明細、人工調整、資格期間、run_limits 和 run_reviews。最後一關必須為核定人本人的 AUTHORIZED，授權政策、額度及職務分離由服務查核。第一筆授權後即停止補寫理算依據，重算另開理算。現金核定保存本版權利總額，必須等於理算合計，差異先以具理由及經辦人的調整說明。純豁免或無現金拒賠可不填金額。填零時應有合計為零的計算。
 4. 核賠交易寫入 claim_decisions、核賠依據及額度過帳，最後以 decision_seals 封存。另以 SERIALIZABLE 交易完成分配及其封存，依 BR-33 獨立結算和支付。後續證據及申覆另開 review_cases，APPEAL 連回原判。後續改判指向同一審理單元最後一版，不能回寫舊判。
@@ -634,7 +699,7 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 
 **BR-16　團險及派案。** 每張保單的保障與單位配對限定一個方案。部門若繼承上級方案，承保時展開實際適用的單位清單，單位調整時依條款建立新版本。正向資格每次理算只採一個加保版本及一個任職版本。本人加保時 member_id 與 insured_id 相同，眷屬加保時前者是提供資格的員工，後者是實際被保人。證明文件透過 enrollment_evidence 逐份關聯。
 
-- 理算在 run_group_basis 留存兩個版本鍵。其觸發器按 GROUP 日期（未另指定時用 claim_calculations.basis_on）與 knowledge_at 檢查保障、被保險人、資格成員、適用單位、有效期間與較新更正。按事故日判定的保障使用採認的事故日。服務須核對團體要保關係、任職性質、眷屬資格與憑據時效。符合單位方案的團險核給前必須有對應依據，無資格或缺件時可保留待查或拒賠結果。一般個人保單不必建立任何單位或加保關係。
+- 團險採認時在 run_group_basis 留存兩個版本鍵，排除時只記明理由。其觸發器按 GROUP 日期（未另指定時用 claim_calculations.basis_on）與 knowledge_at 檢查保障、被保險人、資格成員、適用單位、有效期間與較新更正。按事故日判定的保障使用採認的事故日。服務須核對團體要保關係、任職性質、眷屬資格與憑據時效。符合單位方案的團險核給前必須有對應依據，無資格或缺件時可保留待查或拒賠結果。一般個人保單不必建立任何單位或加保關係。
 - 保險公司的收件、審查、核決用不同的 duty_code。對每案每項職責，以派案生效時刻及當時已知的登錄時間取最新列，空單位表示撤派。服務應驗證單位屬於獲授權的承辦機構，並依實際核決時點檢查承辦人任職和授權。未完成派案前的單純收件仍由送件紀錄保留。
 
 **靜態案例。** 員工甲 3 月 1 日由 A 部轉調 B 部。其眷屬乙 2 月 20 日出險，4 月 10 日申請。理算使用乙的加保紀錄與甲在 A 部的有效任職，採 A 部方案。若退保日正好是 2 月 20 日，當日已不在該段保障內。案件 4 月 12 日由北區改派南區，原理賠決定的團險方案不受影響。若 5 月追溯更正 2 月任職，保留原 run_group_basis 並重新理算，不覆寫原紀錄。
@@ -742,13 +807,13 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 |clause_versions.version_code|條款版次|條文修訂建新版，保額變動另記承保條件|
 |assessment_metrics.version_code|量表計分標準版次|量表規則改版時登錄新版指標|
 
-**按寫入方式配置。** 以下列出可更新表。完整 262 張表各自的寫入規則見第 3 節。
+**按寫入方式配置。** 以下列出可更新表。完整 260 張表各自的寫入規則見第 3 節。
 
 |方式|適用對象|資料庫與寫入端的責任|
 |---|---|---|
 |可更新，22 表|policies、parties、persons、evidence_sources、evidence_types、claim_submissions、submission_items、incidents、incident_parties、medical_encounters、ward_segments、procedures、assessments、assessment_results、medical_receipts、receipt_lines、risk_objects、policy_claims、claim_review_units、benefit_due_events、member_eligibility、losses|逐列加 lock_version。資料庫檢查初值及遞增值並禁止直接刪除。寫入端比對原版次、禁止修改識別鍵，結案後不得改寫已採信事實|
 |配對增刪，16 表|以第 3 節列明的父列為準|配對禁止 UPDATE。新增或移除時，服務先以原版次更新父列，再同交易增刪配對。改掛涉及兩個父列時，依鍵排序並檢查兩者。incident_links 以 prior_id 對應的事故為管理端|
-|僅新增，224 表|來源版本、查證及核定歷程、契約依據、準備金異動、已核定款項及支付等|拒絕 UPDATE 和 DELETE。改判或改版須建立新紀錄，已定案的引用集合也不得任意補掛。舊交易的更正依業務沖正或外部帳務更正程序處理|
+|僅新增，222 表|來源版本、查證及核定歷程、契約依據、準備金異動、已核定款項及支付等|拒絕 UPDATE 和 DELETE。改判或改版須建立新紀錄，已定案的引用集合也不得任意補掛。舊交易的更正依業務沖正或外部帳務更正程序處理|
 
 **更新範例。** $1 為住院鍵，$2 為讀取時取得的原版次，$3 為出院日。參數需由呼叫端繫結，以下為單獨的操作範例。
 
@@ -1405,10 +1470,6 @@ erDiagram
     uuid enrollment_id PK, FK "加保版本鍵"
     uuid evidence_id PK, FK "來源憑據鍵"
   }
-  group_exclusions["group_exclusions　團險資格排除"] {
-    uuid run_id PK, FK "理算版本鍵"
-    text reason "排除依據"
-  }
   plan_benefits["plan_benefits　團險方案給付"] {
     text plan_ref PK "方案版本"
     uuid coverage_id PK, FK "承保項目鍵"
@@ -1421,11 +1482,10 @@ erDiagram
   persons ||..o{ group_enrollments : "資格成員"
   group_enrollments ||--o{ enrollment_evidence : "加保版本鍵"
   evidence_records ||--o{ enrollment_evidence : "來源憑據鍵"
-  claim_calculations ||--o| group_exclusions : "理算版本鍵"
   coverage_benefits ||--o{ plan_benefits : "保險給付項目複合鍵"
 ```
 
-表名對照　[團險承保單位 `group_coverage_units`](#tbl-group_coverage_units)、[團險加退保 `group_enrollments`](#tbl-group_enrollments)、[加退保憑據 `enrollment_evidence`](#tbl-enrollment_evidence)、[團險資格排除 `group_exclusions`](#tbl-group_exclusions)、[團險方案給付 `plan_benefits`](#tbl-plan_benefits)、[理賠理算 `claim_calculations`](#tbl-claim_calculations)、[保險給付項目 `coverage_benefits`](#tbl-coverage_benefits)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[組織單位 `organization_units`](#tbl-organization_units)、[自然人 `persons`](#tbl-persons)、[承保項目 `policy_coverages`](#tbl-policy_coverages)
+表名對照　[團險承保單位 `group_coverage_units`](#tbl-group_coverage_units)、[團險加退保 `group_enrollments`](#tbl-group_enrollments)、[加退保憑據 `enrollment_evidence`](#tbl-enrollment_evidence)、[團險方案給付 `plan_benefits`](#tbl-plan_benefits)、[理賠理算 `claim_calculations`](#tbl-claim_calculations)、[保險給付項目 `coverage_benefits`](#tbl-coverage_benefits)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[組織單位 `organization_units`](#tbl-organization_units)、[自然人 `persons`](#tbl-persons)、[承保項目 `policy_coverages`](#tbl-policy_coverages)
 
 
 <a id="fig-6"></a>
@@ -2597,7 +2657,8 @@ erDiagram
   run_group_basis["run_group_basis　團險理算依據"] {
     uuid run_id PK, FK "理算版本鍵"
     uuid assignment_id FK "任職版本鍵"
-    uuid enrollment_id FK "加保版本鍵"
+    uuid enrollment_id FK "加保版本鍵，採認必填"
+    text exclusion_reason "排除時必填，與雙版本鍵互斥"
   }
   run_identities["run_identities　理算採用身分查證"] {
     uuid run_id PK, FK "理算版本鍵"
@@ -2629,8 +2690,8 @@ erDiagram
   claim_calculations ||--o{ run_terms : "理算版本鍵"
   policy_coverages ||--o{ run_terms : "條款鍵"
   claim_calculations ||--o| run_group_basis : "理算版本鍵"
-  party_assignments ||..o{ run_group_basis : "任職版本鍵"
-  group_enrollments ||..o{ run_group_basis : "加保版本鍵"
+  party_assignments |o..o{ run_group_basis : "任職版本鍵"
+  group_enrollments |o..o{ run_group_basis : "加保版本鍵"
   claim_calculations ||--o{ run_identities : "理算版本鍵"
   identity_reviews ||--o{ run_identities : "身分查證結果複合鍵"
   claim_calculations ||--o{ run_incidents : "理算版本鍵"
@@ -2838,18 +2899,13 @@ erDiagram
     numeric result_value "步驟結果，供下游引用"
     integer line_no FK "計入總額時對應的理算行"
   }
-  step_dependencies["step_dependencies　理算步驟相依"] {
-    uuid run_id PK, FK "理算版本鍵"
-    integer step_no PK, FK "引用結果的步驟"
-    integer operand_no PK "輸入位置，保留非交換運算順序"
-    integer prior_step FK "上游步驟，禁止循環"
-  }
-  step_inputs["step_inputs　理算步驟原始輸入"] {
-    uuid run_id PK, FK "理算版本鍵"
-    integer step_no PK, FK "使用輸入的步驟"
-    integer operand_no PK "本次運算的位置"
-    text input_code FK "輸入項目代碼"
-    integer item_no FK "輸入項次，回查憑據"
+  step_operands["step_operands　理算運算元"] {
+    uuid run_id PK, FK "本次理算"
+    integer step_no PK, FK "使用此值的步驟"
+    integer operand_no PK "運算位置"
+    integer prior_step FK "引用較早步驟"
+    text input_code FK "原始輸入代碼"
+    integer item_no FK "輸入項次"
   }
   evidence_records |o..o{ run_other_payments : "異幣換算憑據，同幣時留空"
   claim_calculations ||--o{ run_other_payments : "理算版本鍵"
@@ -2859,13 +2915,12 @@ erDiagram
   evidence_records ||..o{ coordination_shares : "來源憑據鍵"
   claim_calculations ||--o{ calculation_steps : "理算版本鍵"
   calculation_items |o..o{ calculation_steps : "理算明細複合鍵"
-  calculation_steps ||--o{ step_dependencies : "理算運算步驟複合鍵"
-  calculation_steps ||..o{ step_dependencies : "理算運算步驟複合鍵"
-  calculation_steps ||--o{ step_inputs : "理算運算步驟複合鍵"
-  calculation_inputs ||..o{ step_inputs : "理算輸入複合鍵"
+  calculation_steps ||--o{ step_operands : "理算運算步驟複合鍵"
+  calculation_steps |o..o{ step_operands : "引用較早步驟"
+  calculation_inputs |o..o{ step_operands : "引用原始輸入"
 ```
 
-表名對照　[理算採用他保給付 `run_other_payments`](#tbl-run_other_payments)、[跨契約責任分攤 `coordination_shares`](#tbl-coordination_shares)、[理算運算步驟 `calculation_steps`](#tbl-calculation_steps)、[理算步驟相依 `step_dependencies`](#tbl-step_dependencies)、[理算步驟原始輸入 `step_inputs`](#tbl-step_inputs)、[理算輸入 `calculation_inputs`](#tbl-calculation_inputs)、[理算明細 `calculation_items`](#tbl-calculation_items)、[理賠理算 `claim_calculations`](#tbl-claim_calculations)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[其他保險承保資料 `other_insurance_coverages`](#tbl-other_insurance_coverages)、[其他保險給付紀錄 `other_insurance_payments`](#tbl-other_insurance_payments)
+表名對照　[理算採用他保給付 `run_other_payments`](#tbl-run_other_payments)、[跨契約責任分攤 `coordination_shares`](#tbl-coordination_shares)、[理算運算步驟 `calculation_steps`](#tbl-calculation_steps)、[理算運算元 `step_operands`](#tbl-step_operands)、[理算輸入 `calculation_inputs`](#tbl-calculation_inputs)、[理算明細 `calculation_items`](#tbl-calculation_items)、[理賠理算 `claim_calculations`](#tbl-claim_calculations)、[來源憑據 `evidence_records`](#tbl-evidence_records)、[其他保險承保資料 `other_insurance_coverages`](#tbl-other_insurance_coverages)、[其他保險給付紀錄 `other_insurance_payments`](#tbl-other_insurance_payments)
 
 
 <a id="fig-20b"></a>
@@ -3768,270 +3823,268 @@ erDiagram
 
 依業務流程排列。點選英文表名可查閱欄位定義。
 
-|英文表名|繁體中文名稱|關係圖|正規化|
-|---|---|---|---|
-|[`parties`](#tbl-parties)|主體|[圖 1](#fig-1)|[3NF](#nf-1)|
-|[`persons`](#tbl-persons)|自然人|[圖 1](#fig-1)|[3NF](#nf-1)|
-|[`party_identifiers`](#tbl-party_identifiers)|主體識別資料|[圖 1](#fig-1)|[3NF](#nf-1)|
-|[`organizations`](#tbl-organizations)|組織|[圖 1](#fig-1)|[3NF](#nf-1)|
-|[`organization_units`](#tbl-organization_units)|組織單位|[圖 1](#fig-1)|[3NF](#nf-1)|
-|[`unit_names`](#tbl-unit_names)|單位名稱|[圖 1](#fig-1)|[3NF](#nf-1)|
-|[`organization_unit_relations`](#tbl-organization_unit_relations)|單位關聯|[圖 1](#fig-1)|[3NF](#nf-1)|
-|[`party_roles`](#tbl-party_roles)|組織角色|[圖 1](#fig-1)|[3NF](#nf-1)|
-|[`party_assignments`](#tbl-party_assignments)|任職及成員歸屬|[圖 1](#fig-1)|[3NF](#nf-1)|
-|[`evidence_sources`](#tbl-evidence_sources)|憑據來源|[圖 2](#fig-2)|[3NF](#nf-2)|
-|[`evidence_types`](#tbl-evidence_types)|憑據類別|[圖 2](#fig-2)|[3NF](#nf-2)|
-|[`evidence_records`](#tbl-evidence_records)|來源憑據|[圖 2](#fig-2)|[3NF](#nf-2)|
-|[`identity_evidence`](#tbl-identity_evidence)|待查證身分記載|[圖 2](#fig-2)|[3NF](#nf-2)|
-|[`identity_reviews`](#tbl-identity_reviews)|身分查證結果|[圖 2](#fig-2)|[3NF](#nf-2)|
-|[`identity_review_evidence`](#tbl-identity_review_evidence)|身分查證憑據|[圖 2](#fig-2)|[3NF](#nf-2)|
-|[`policies`](#tbl-policies)|保單|[圖 3](#fig-3)|[3NF](#nf-3)|
-|[`policy_roles`](#tbl-policy_roles)|保險契約關係人|[圖 3](#fig-3)|[3NF](#nf-3)|
-|[`risk_objects`](#tbl-risk_objects)|實體財物|[圖 3](#fig-3)|[3NF](#nf-3)|
-|[`insured_subjects`](#tbl-insured_subjects)|保險標的|[圖 3](#fig-3)|[3NF](#nf-3)|
-|[`subject_parties`](#tbl-subject_parties)|主體標的|[圖 3](#fig-3)|[3NF](#nf-3)|
-|[`subject_properties`](#tbl-subject_properties)|財物標的|[圖 3](#fig-3)|[3NF](#nf-3)|
-|[`subject_liabilities`](#tbl-subject_liabilities)|法律責任標的|[圖 3](#fig-3)|[3NF](#nf-3)|
-|[`subject_interests`](#tbl-subject_interests)|經濟利益標的|[圖 3](#fig-3)|[3NF](#nf-3)|
-|[`subject_groups`](#tbl-subject_groups)|群體標的|[圖 3](#fig-3)|[3NF](#nf-3)|
-|[`policy_coverages`](#tbl-policy_coverages)|承保項目|[圖 4](#fig-4)|[3NF](#nf-4)|
-|[`coverage_subjects`](#tbl-coverage_subjects)|承保對象|[圖 4](#fig-4)|[3NF](#nf-4)|
-|[`coverage_relations`](#tbl-coverage_relations)|承保項目關聯|[圖 4](#fig-4)|[3NF](#nf-4)|
-|[`coverage_effectivity`](#tbl-coverage_effectivity)|承保效力異動|[圖 4](#fig-4)|[3NF](#nf-4)|
-|[`benefit_types`](#tbl-benefit_types)|給付種類|[圖 4](#fig-4)|[3NF](#nf-4)|
-|[`coverage_benefits`](#tbl-coverage_benefits)|保險給付項目|[圖 4](#fig-4)|[3NF](#nf-4)|
-|[`benefit_term_applications`](#tbl-benefit_term_applications)|給付條款適用|[圖 4](#fig-4)|[3NF](#nf-4)|
-|[`benefit_subjects`](#tbl-benefit_subjects)|給付適用對象|[圖 4](#fig-4)|[3NF](#nf-4)|
-|[`clauses`](#tbl-clauses)|保險條款|[圖 4a](#fig-4a)|[3NF](#nf-4a)|
-|[`clause_versions`](#tbl-clause_versions)|保險條款版本|[圖 4a](#fig-4a)|[3NF](#nf-4a)|
-|[`clause_benefits`](#tbl-clause_benefits)|條款給付項目|[圖 4a](#fig-4a)|[3NF](#nf-4a)|
-|[`coverage_clauses`](#tbl-coverage_clauses)|承保項目適用條款|[圖 4a](#fig-4a)|[3NF](#nf-4a)|
-|[`coverage_terms`](#tbl-coverage_terms)|承保條件歷程|[圖 4a](#fig-4a)|[3NF](#nf-4a)|
-|[`coverage_amounts`](#tbl-coverage_amounts)|承保金額|[圖 4a](#fig-4a)|[3NF](#nf-4a)|
-|[`policy_periods`](#tbl-policy_periods)|保險契約期間|[圖 4b](#fig-4b)|[3NF](#nf-4b)|
-|[`coverage_periods`](#tbl-coverage_periods)|承保期間|[圖 4b](#fig-4b)|[3NF](#nf-4b)|
-|[`premium_payment_terms`](#tbl-premium_payment_terms)|保費繳付約定|[圖 4b](#fig-4b)|[3NF](#nf-4b)|
-|[`contract_value_records`](#tbl-contract_value_records)|契約價值紀錄|[圖 4b](#fig-4b)|[3NF](#nf-4b)|
-|[`coverage_subject_effectivity`](#tbl-coverage_subject_effectivity)|承保對象效力歷程|[圖 4b](#fig-4b)|[3NF](#nf-4b)|
-|[`benefit_plans`](#tbl-benefit_plans)|給付計畫|[圖 4c](#fig-4c)|[3NF](#nf-4c)|
-|[`benefit_plan_versions`](#tbl-benefit_plan_versions)|給付計畫版本|[圖 4c](#fig-4c)|[3NF](#nf-4c)|
-|[`plan_benefit_terms`](#tbl-plan_benefit_terms)|計畫給付條件|[圖 4c](#fig-4c)|[3NF](#nf-4c)|
-|[`coverage_plan_selections`](#tbl-coverage_plan_selections)|承保計畫選擇歷程|[圖 4c](#fig-4c)|[3NF](#nf-4c)|
-|[`group_coverage_units`](#tbl-group_coverage_units)|團險承保單位|[圖 5](#fig-5)|[3NF](#nf-5)|
-|[`group_enrollments`](#tbl-group_enrollments)|團險加退保|[圖 5](#fig-5)|[3NF](#nf-5)|
-|[`enrollment_evidence`](#tbl-enrollment_evidence)|加退保憑據|[圖 5](#fig-5)|[3NF](#nf-5)|
-|[`group_exclusions`](#tbl-group_exclusions)|團險資格排除|[圖 5](#fig-5)|[3NF](#nf-5)|
-|[`plan_benefits`](#tbl-plan_benefits)|團險方案給付|[圖 5](#fig-5)|[3NF](#nf-5)|
-|[`calculation_rule_versions`](#tbl-calculation_rule_versions)|理算規則版本|[圖 6](#fig-6)|[3NF](#nf-6)|
-|[`benefit_rules`](#tbl-benefit_rules)|保險給付規則|[圖 6](#fig-6)|[3NF](#nf-6)|
-|[`rule_modifiers`](#tbl-rule_modifiers)|規則包修改條款|[圖 6](#fig-6)|[3NF](#nf-6)|
-|[`benefit_criteria`](#tbl-benefit_criteria)|給付要件|[圖 6](#fig-6)|[3NF](#nf-6)|
-|[`criterion_outcomes`](#tbl-criterion_outcomes)|判準允許結果|[圖 6](#fig-6)|[3NF](#nf-6)|
-|[`benefit_coordination_rules`](#tbl-benefit_coordination_rules)|給付項目協調規則|[圖 6](#fig-6)|[3NF](#nf-6)|
-|[`benefit_dependencies`](#tbl-benefit_dependencies)|給付項目間的扣抵與互斥|[圖 6](#fig-6)|[3NF](#nf-6)|
-|[`benefit_deadline_rules`](#tbl-benefit_deadline_rules)|給付期限規則|[圖 6](#fig-6)|[3NF](#nf-6)|
-|[`required_reviews`](#tbl-required_reviews)|必要覆核|[圖 6](#fig-6)|[3NF](#nf-6)|
-|[`limit_programs`](#tbl-limit_programs)|限額制度|[圖 7](#fig-7)|[3NF](#nf-7)|
-|[`limit_scopes`](#tbl-limit_scopes)|限額歸屬範圍|[圖 7](#fig-7)|[3NF](#nf-7)|
-|[`limit_accounts`](#tbl-limit_accounts)|限額帳戶|[圖 7](#fig-7)|[3NF](#nf-7)|
-|[`coverage_limits`](#tbl-coverage_limits)|給付適用限額|[圖 7](#fig-7)|[3NF](#nf-7)|
-|[`claim_submissions`](#tbl-claim_submissions)|理賠申請|[圖 8](#fig-8)|[3NF](#nf-8)|
-|[`submission_items`](#tbl-submission_items)|理賠請求項目|[圖 8](#fig-8)|[3NF](#nf-8)|
-|[`item_parties`](#tbl-item_parties)|請求項目關係人|[圖 8](#fig-8)|[3NF](#nf-8)|
-|[`item_evidence`](#tbl-item_evidence)|請求項目憑據|[圖 8](#fig-8)|[3NF](#nf-8)|
-|[`policy_claims`](#tbl-policy_claims)|理賠案件|[圖 8](#fig-8)|[3NF](#nf-8)|
-|[`claim_item_assignments`](#tbl-claim_item_assignments)|請求項目分案|[圖 8](#fig-8)|[3NF](#nf-8)|
-|[`claim_links`](#tbl-claim_links)|案件關聯|[圖 8](#fig-8)|[3NF](#nf-8)|
-|[`claim_identities`](#tbl-claim_identities)|案件採用身分查證|[圖 8](#fig-8)|[3NF](#nf-8)|
-|[`claim_targets`](#tbl-claim_targets)|案件比對對象|[圖 8](#fig-8)|[3NF](#nf-8)|
-|[`claim_events`](#tbl-claim_events)|案件狀態異動|[圖 8](#fig-8)|[3NF](#nf-8)|
-|[`incidents`](#tbl-incidents)|申報事故|[圖 9](#fig-9)|[3NF](#nf-9)|
-|[`incident_parties`](#tbl-incident_parties)|事故關係人|[圖 9](#fig-9)|[3NF](#nf-9)|
-|[`incident_roles`](#tbl-incident_roles)|事故角色|[圖 9](#fig-9)|[3NF](#nf-9)|
-|[`incident_categories`](#tbl-incident_categories)|事故類別|[圖 9](#fig-9)|[3NF](#nf-9)|
-|[`incident_causes`](#tbl-incident_causes)|事故原因|[圖 9](#fig-9)|[3NF](#nf-9)|
-|[`item_incidents`](#tbl-item_incidents)|請求項目與事故|[圖 9](#fig-9)|[3NF](#nf-9)|
-|[`incident_links`](#tbl-incident_links)|事故關聯|[圖 9](#fig-9)|[3NF](#nf-9)|
-|[`incident_revisions`](#tbl-incident_revisions)|事故版本|[圖 9](#fig-9)|[3NF](#nf-9)|
-|[`revision_causes`](#tbl-revision_causes)|事故版本原因|[圖 9](#fig-9)|[3NF](#nf-9)|
-|[`revision_evidence`](#tbl-revision_evidence)|事故版本憑據|[圖 9](#fig-9)|[3NF](#nf-9)|
-|[`benefit_occurrences`](#tbl-benefit_occurrences)|給付審理事由|[圖 10](#fig-10)|[3NF](#nf-10)|
-|[`claim_review_units`](#tbl-claim_review_units)|理賠審理單元|[圖 10](#fig-10)|[3NF](#nf-10)|
-|[`item_review_units`](#tbl-item_review_units)|請求與審理單元|[圖 10](#fig-10)|[3NF](#nf-10)|
-|[`review_unit_claimants`](#tbl-review_unit_claimants)|理賠請求人|[圖 10](#fig-10)|[3NF](#nf-10)|
-|[`review_unit_incidents`](#tbl-review_unit_incidents)|審理單元與事故|[圖 10](#fig-10)|[3NF](#nf-10)|
-|[`affected_parties`](#tbl-affected_parties)|第三人傷者|[圖 10](#fig-10)|[3NF](#nf-10)|
-|[`benefit_due_events`](#tbl-benefit_due_events)|到期給付基準|[圖 10](#fig-10)|[3NF](#nf-10)|
-|[`claim_unit_assignments`](#tbl-claim_unit_assignments)|案件承辦單位|[圖 10](#fig-10)|[3NF](#nf-10)|
-|[`review_unit_events`](#tbl-review_unit_events)|審理單元狀態異動|[圖 10](#fig-10)|[3NF](#nf-10)|
-|[`review_unit_scopes`](#tbl-review_unit_scopes)|審理單元限額歸屬|[圖 10](#fig-10)|[3NF](#nf-10)|
-|[`coverage_assessments`](#tbl-coverage_assessments)|承保比對結果|[圖 11](#fig-11)|[3NF](#nf-11)|
-|[`member_eligibility`](#tbl-member_eligibility)|成員承保資格|[圖 11](#fig-11)|[3NF](#nf-11)|
-|[`member_eligibility_evidence`](#tbl-member_eligibility_evidence)|成員資格憑據|[圖 11](#fig-11)|[3NF](#nf-11)|
-|[`document_requirements`](#tbl-document_requirements)|理賠應備文件|[圖 12](#fig-12)|[3NF](#nf-12)|
-|[`requirement_assessments`](#tbl-requirement_assessments)|文件需求審查|[圖 12](#fig-12)|[3NF](#nf-12)|
-|[`requirement_evidence`](#tbl-requirement_evidence)|文件審查憑據|[圖 12](#fig-12)|[3NF](#nf-12)|
-|[`completeness_assessments`](#tbl-completeness_assessments)|文件齊備認定|[圖 12](#fig-12)|[3NF](#nf-12)|
-|[`claim_deadlines`](#tbl-claim_deadlines)|理賠期限|[圖 12](#fig-12)|[3NF](#nf-12)|
-|[`deadline_evidence`](#tbl-deadline_evidence)|期限認定憑據|[圖 12](#fig-12)|[3NF](#nf-12)|
-|[`reserve_categories`](#tbl-reserve_categories)|準備金類別|[圖 13](#fig-13)|[3NF](#nf-13)|
-|[`claim_reserve_lines`](#tbl-claim_reserve_lines)|個案賠款準備金明細|[圖 13](#fig-13)|[3NF](#nf-13)|
-|[`reserve_movements`](#tbl-reserve_movements)|準備金異動|[圖 13](#fig-13)|[3NF](#nf-13)|
-|[`reserve_reversals`](#tbl-reserve_reversals)|準備金沖正|[圖 13](#fig-13)|[3NF](#nf-13)|
-|[`death_findings`](#tbl-death_findings)|身故查證|[圖 14](#fig-14)|[3NF](#nf-14)|
-|[`death_finding_evidence`](#tbl-death_finding_evidence)|身故查證憑據|[圖 14](#fig-14)|[3NF](#nf-14)|
-|[`functional_findings`](#tbl-functional_findings)|失能及長照認定|[圖 14](#fig-14)|[3NF](#nf-14)|
-|[`functional_finding_evidence`](#tbl-functional_finding_evidence)|失能及長照認定憑據|[圖 14](#fig-14)|[3NF](#nf-14)|
-|[`survival_checks`](#tbl-survival_checks)|生存查證|[圖 14](#fig-14)|[3NF](#nf-14)|
-|[`survival_check_evidence`](#tbl-survival_check_evidence)|生存查證憑據|[圖 14](#fig-14)|[3NF](#nf-14)|
-|[`medical_encounters`](#tbl-medical_encounters)|就醫紀錄|[圖 15](#fig-15)|[3NF](#nf-15)|
-|[`ward_segments`](#tbl-ward_segments)|病房區段|[圖 15](#fig-15)|[3NF](#nf-15)|
-|[`item_stays`](#tbl-item_stays)|請求項目與住院|[圖 15](#fig-15)|[3NF](#nf-15)|
-|[`diagnoses`](#tbl-diagnoses)|診斷|[圖 15](#fig-15)|[3NF](#nf-15)|
-|[`diagnosis_evidence`](#tbl-diagnosis_evidence)|診斷憑據|[圖 15](#fig-15)|[3NF](#nf-15)|
-|[`diagnosis_versions`](#tbl-diagnosis_versions)|診斷版本|[圖 15](#fig-15)|[3NF](#nf-15)|
-|[`diagnosis_sources`](#tbl-diagnosis_sources)|診斷版本來源|[圖 15](#fig-15)|[3NF](#nf-15)|
-|[`procedures`](#tbl-procedures)|手術及處置|[圖 15](#fig-15)|[3NF](#nf-15)|
-|[`assessments`](#tbl-assessments)|臨床評估|[圖 15](#fig-15)|[3NF](#nf-15)|
-|[`assessment_metrics`](#tbl-assessment_metrics)|量表指標|[圖 15](#fig-15)|[3NF](#nf-15)|
-|[`assessment_results`](#tbl-assessment_results)|量測結果|[圖 15](#fig-15)|[3NF](#nf-15)|
-|[`incident_windows`](#tbl-incident_windows)|事故時間區間|[圖 15a](#fig-15a)|[3NF](#nf-15a)|
-|[`procedure_sessions`](#tbl-procedure_sessions)|診療場次|[圖 15a](#fig-15a)|[3NF](#nf-15a)|
-|[`procedure_encounters`](#tbl-procedure_encounters)|處置場次歸屬|[圖 15a](#fig-15a)|[3NF](#nf-15a)|
-|[`procedure_sites`](#tbl-procedure_sites)|處置部位|[圖 15a](#fig-15a)|[3NF](#nf-15a)|
-|[`medical_receipts`](#tbl-medical_receipts)|醫療收據|[圖 16](#fig-16)|[3NF](#nf-16)|
-|[`receipt_lines`](#tbl-receipt_lines)|收據明細|[圖 16](#fig-16)|[3NF](#nf-16)|
-|[`receipt_line_encounters`](#tbl-receipt_line_encounters)|收據明細與就醫|[圖 16](#fig-16)|[3NF](#nf-16)|
-|[`item_receipt_lines`](#tbl-item_receipt_lines)|請求項目與收據明細|[圖 16](#fig-16)|[3NF](#nf-16)|
-|[`expense_splits`](#tbl-expense_splits)|費用分攤|[圖 16](#fig-16)|[3NF](#nf-16)|
-|[`losses`](#tbl-losses)|損失|[圖 17](#fig-17)|[3NF](#nf-17)|
-|[`item_losses`](#tbl-item_losses)|請求項目與損失|[圖 17](#fig-17)|[3NF](#nf-17)|
-|[`review_unit_losses`](#tbl-review_unit_losses)|審理單元與損失|[圖 17](#fig-17)|[3NF](#nf-17)|
-|[`loss_assessment_evidence`](#tbl-loss_assessment_evidence)|定損憑據|[圖 17](#fig-17)|[3NF](#nf-17)|
-|[`liability_shares`](#tbl-liability_shares)|賠償責任分攤|[圖 17](#fig-17)|[3NF](#nf-17)|
-|[`assessment_cases`](#tbl-assessment_cases)|給付要件認定標的|[圖 18](#fig-18)|[3NF](#nf-18)|
-|[`benefit_eligibility_assessments`](#tbl-benefit_eligibility_assessments)|保險給付要件認定|[圖 18](#fig-18)|[3NF](#nf-18)|
-|[`assessment_relations`](#tbl-assessment_relations)|認定前後關係|[圖 18](#fig-18)|[3NF](#nf-18)|
-|[`assessment_evidence`](#tbl-assessment_evidence)|給付要件認定憑據|[圖 18](#fig-18)|[3NF](#nf-18)|
-|[`assessment_diagnoses`](#tbl-assessment_diagnoses)|採信診斷|[圖 18](#fig-18)|[3NF](#nf-18)|
-|[`assessment_procedures`](#tbl-assessment_procedures)|採信手術|[圖 18](#fig-18)|[3NF](#nf-18)|
-|[`assessment_observations`](#tbl-assessment_observations)|採信量測|[圖 18](#fig-18)|[3NF](#nf-18)|
-|[`benefit_event_groups`](#tbl-benefit_event_groups)|給付事件認定群組|[圖 18a](#fig-18a)|[3NF](#nf-18a)|
-|[`benefit_event_encounters`](#tbl-benefit_event_encounters)|群組就醫明細|[圖 18a](#fig-18a)|[3NF](#nf-18a)|
-|[`benefit_event_incidents`](#tbl-benefit_event_incidents)|群組事故明細|[圖 18a](#fig-18a)|[3NF](#nf-18a)|
-|[`benefit_event_procedures`](#tbl-benefit_event_procedures)|群組處置明細|[圖 18a](#fig-18a)|[3NF](#nf-18a)|
-|[`qualification_intervals`](#tbl-qualification_intervals)|持續資格認定期間|[圖 18a](#fig-18a)|[3NF](#nf-18a)|
-|[`election_scopes`](#tbl-election_scopes)|互斥給付範圍|[圖 18b](#fig-18b)|[3NF](#nf-18b)|
-|[`benefit_election_items`](#tbl-benefit_election_items)|給付選項明細|[圖 18b](#fig-18b)|[3NF](#nf-18b)|
-|[`benefit_elections`](#tbl-benefit_elections)|給付選擇歷程|[圖 18b](#fig-18b)|[3NF](#nf-18b)|
-|[`other_insurance_coverages`](#tbl-other_insurance_coverages)|其他保險承保資料|[圖 18c](#fig-18c)|[3NF](#nf-18c)|
-|[`other_insurance_payments`](#tbl-other_insurance_payments)|其他保險給付紀錄|[圖 18c](#fig-18c)|[3NF](#nf-18c)|
-|[`other_payment_evidence`](#tbl-other_payment_evidence)|其他給付憑據|[圖 18c](#fig-18c)|[3NF](#nf-18c)|
-|[`other_payment_expenses`](#tbl-other_payment_expenses)|他保給付費用分攤|[圖 18c](#fig-18c)|[3NF](#nf-18c)|
-|[`external_payment_events`](#tbl-external_payment_events)|他保付款事件|[圖 18d](#fig-18d)|[3NF](#nf-18d)|
-|[`claim_calculations`](#tbl-claim_calculations)|理賠理算|[圖 19](#fig-19)|[3NF](#nf-19)|
-|[`run_basis_dates`](#tbl-run_basis_dates)|理算基準日|[圖 19](#fig-19)|[3NF](#nf-19)|
-|[`run_coverage_terms`](#tbl-run_coverage_terms)|理算採用承保條件|[圖 19](#fig-19)|[3NF](#nf-19)|
-|[`run_clauses`](#tbl-run_clauses)|理算採用條款|[圖 19](#fig-19)|[3NF](#nf-19)|
-|[`run_terms`](#tbl-run_terms)|修改條款判斷|[圖 19](#fig-19)|[3NF](#nf-19)|
-|[`run_group_basis`](#tbl-run_group_basis)|團險理算依據|[圖 19](#fig-19)|[3NF](#nf-19)|
-|[`run_identities`](#tbl-run_identities)|理算採用身分查證|[圖 19](#fig-19)|[3NF](#nf-19)|
-|[`run_incidents`](#tbl-run_incidents)|理算採用事故|[圖 19](#fig-19)|[3NF](#nf-19)|
-|[`run_evidence`](#tbl-run_evidence)|理算憑據|[圖 19](#fig-19)|[3NF](#nf-19)|
-|[`run_assessments`](#tbl-run_assessments)|理算採信認定|[圖 19](#fig-19)|[3NF](#nf-19)|
-|[`run_coverage_clocks`](#tbl-run_coverage_clocks)|理算保障時點|[圖 19a](#fig-19a)|[3NF](#nf-19a)|
-|[`run_periods`](#tbl-run_periods)|理算契約期間|[圖 19a](#fig-19a)|[3NF](#nf-19a)|
-|[`run_contract_values`](#tbl-run_contract_values)|理算契約價值|[圖 19a](#fig-19a)|[3NF](#nf-19a)|
-|[`run_event_groups`](#tbl-run_event_groups)|理算事件分組|[圖 19a](#fig-19a)|[3NF](#nf-19a)|
-|[`run_qualifications`](#tbl-run_qualifications)|理算持續資格|[圖 19a](#fig-19a)|[3NF](#nf-19a)|
-|[`run_elections`](#tbl-run_elections)|理算給付選擇|[圖 19a](#fig-19a)|[3NF](#nf-19a)|
-|[`calculation_inputs`](#tbl-calculation_inputs)|理算輸入|[圖 20](#fig-20)|[3NF](#nf-20)|
-|[`input_evidence`](#tbl-input_evidence)|理算輸入憑據|[圖 20](#fig-20)|[3NF](#nf-20)|
-|[`calculation_items`](#tbl-calculation_items)|理算明細|[圖 20](#fig-20)|[3NF](#nf-20)|
-|[`calculation_prior_awards`](#tbl-calculation_prior_awards)|理算引用的其他項目核定|[圖 20](#fig-20)|[3NF](#nf-20)|
-|[`calculation_adjustments`](#tbl-calculation_adjustments)|理算調整|[圖 20](#fig-20)|[3NF](#nf-20)|
-|[`run_expenses`](#tbl-run_expenses)|理算認列費用|[圖 20](#fig-20)|[3NF](#nf-20)|
-|[`benefit_eligibility_periods`](#tbl-benefit_eligibility_periods)|持續給付資格期間|[圖 20](#fig-20)|[3NF](#nf-20)|
-|[`run_limits`](#tbl-run_limits)|理算限額用量|[圖 20](#fig-20)|[3NF](#nf-20)|
-|[`limit_bases`](#tbl-limit_bases)|限額分攤依據|[圖 20](#fig-20)|[3NF](#nf-20)|
-|[`run_other_payments`](#tbl-run_other_payments)|理算採用他保給付|[圖 20a](#fig-20a)|[3NF](#nf-20a)|
-|[`coordination_shares`](#tbl-coordination_shares)|跨契約責任分攤|[圖 20a](#fig-20a)|[3NF](#nf-20a)|
-|[`calculation_steps`](#tbl-calculation_steps)|理算運算步驟|[圖 20a](#fig-20a)|[3NF](#nf-20a)|
-|[`step_dependencies`](#tbl-step_dependencies)|理算步驟相依|[圖 20a](#fig-20a)|[3NF](#nf-20a)|
-|[`step_inputs`](#tbl-step_inputs)|理算步驟原始輸入|[圖 20a](#fig-20a)|[3NF](#nf-20a)|
-|[`calculation_segments`](#tbl-calculation_segments)|理算期間明細|[圖 20b](#fig-20b)|[3NF](#nf-20b)|
-|[`run_corrections`](#tbl-run_corrections)|理算採用更正|[圖 20b](#fig-20b)|[3NF](#nf-20b)|
-|[`review_candidates`](#tbl-review_candidates)|候選手術|[圖 21](#fig-21)|[3NF](#nf-21)|
-|[`candidate_results`](#tbl-candidate_results)|候選手術處理結果|[圖 21](#fig-21)|[3NF](#nf-21)|
-|[`run_reviews`](#tbl-run_reviews)|理算覆核|[圖 21](#fig-21)|[3NF](#nf-21)|
-|[`rule_conclusions`](#tbl-rule_conclusions)|規則建議結果|[圖 21](#fig-21)|[3NF](#nf-21)|
-|[`decision_exceptions`](#tbl-decision_exceptions)|例外核准|[圖 21](#fig-21)|[3NF](#nf-21)|
-|[`claim_decisions`](#tbl-claim_decisions)|理賠決定|[圖 22](#fig-22)|[3NF](#nf-22)|
-|[`decision_evidence`](#tbl-decision_evidence)|理賠決定憑據|[圖 22](#fig-22)|[3NF](#nf-22)|
-|[`decision_deaths`](#tbl-decision_deaths)|核賠採用身故查證|[圖 22](#fig-22)|[3NF](#nf-22)|
-|[`decision_causes`](#tbl-decision_causes)|核賠採用事故原因|[圖 22](#fig-22)|[3NF](#nf-22)|
-|[`decision_findings`](#tbl-decision_findings)|核賠採用失能與長照認定|[圖 22](#fig-22)|[3NF](#nf-22)|
-|[`decision_survival`](#tbl-decision_survival)|核賠採用生存查證|[圖 22](#fig-22)|[3NF](#nf-22)|
-|[`decision_losses`](#tbl-decision_losses)|核定損失|[圖 22](#fig-22)|[3NF](#nf-22)|
-|[`decision_seals`](#tbl-decision_seals)|理賠決定封存|[圖 22](#fig-22)|[3NF](#nf-22)|
-|[`decision_notices`](#tbl-decision_notices)|理賠決定通知|[圖 22](#fig-22)|[3NF](#nf-22)|
-|[`limit_movements`](#tbl-limit_movements)|限額異動|[圖 22](#fig-22)|[3NF](#nf-22)|
-|[`limit_holds`](#tbl-limit_holds)|額度預占與保留|[圖 22a](#fig-22a)|[3NF](#nf-22a)|
-|[`limit_hold_events`](#tbl-limit_hold_events)|額度保留異動|[圖 22a](#fig-22a)|[3NF](#nf-22a)|
-|[`coverage_amount_movements`](#tbl-coverage_amount_movements)|承保金額異動|[圖 22a](#fig-22a)|[3NF](#nf-22a)|
-|[`decision_effects`](#tbl-decision_effects)|給付引致承保效力異動|[圖 22a](#fig-22a)|[3NF](#nf-22a)|
-|[`allocation_decisions`](#tbl-allocation_decisions)|分配決定|[圖 22b](#fig-22b)|[3NF](#nf-22b)|
-|[`allocation_evidence`](#tbl-allocation_evidence)|分配決定憑據|[圖 22b](#fig-22b)|[3NF](#nf-22b)|
-|[`allocation_seals`](#tbl-allocation_seals)|分配封存|[圖 22b](#fig-22b)|[3NF](#nf-22b)|
-|[`beneficiary_findings`](#tbl-beneficiary_findings)|給付權利人認定|[圖 23](#fig-23)|[3NF](#nf-23)|
-|[`beneficiary_finding_evidence`](#tbl-beneficiary_finding_evidence)|給付權利認定憑據|[圖 23](#fig-23)|[3NF](#nf-23)|
-|[`benefit_obligations`](#tbl-benefit_obligations)|保險給付義務|[圖 23](#fig-23)|[3NF](#nf-23)|
-|[`period_rights`](#tbl-period_rights)|各版給付權利|[圖 23](#fig-23)|[3NF](#nf-23)|
-|[`awarded_benefits`](#tbl-awarded_benefits)|核定給付內容|[圖 23](#fig-23)|[3NF](#nf-23)|
-|[`premium_waivers`](#tbl-premium_waivers)|保費豁免|[圖 23](#fig-23)|[3NF](#nf-23)|
-|[`waiver_events`](#tbl-waiver_events)|豁免狀態異動|[圖 23](#fig-23)|[3NF](#nf-23)|
-|[`fund_redemptions`](#tbl-fund_redemptions)|基金贖回|[圖 23](#fig-23)|[3NF](#nf-23)|
-|[`security_interests`](#tbl-security_interests)|標的擔保權|[圖 23a](#fig-23a)|[3NF](#nf-23a)|
-|[`priority_settlements`](#tbl-priority_settlements)|優先清償明細|[圖 23a](#fig-23a)|[3NF](#nf-23a)|
-|[`benefit_installments`](#tbl-benefit_installments)|保險給付期次|[圖 24](#fig-24)|[3NF](#nf-24)|
-|[`installment_survival`](#tbl-installment_survival)|期次生存查證|[圖 24](#fig-24)|[3NF](#nf-24)|
-|[`installment_findings`](#tbl-installment_findings)|期次失能與長照認定|[圖 24](#fig-24)|[3NF](#nf-24)|
-|[`installment_events`](#tbl-installment_events)|期次付款管制|[圖 24](#fig-24)|[3NF](#nf-24)|
-|[`benefit_allocations`](#tbl-benefit_allocations)|給付權利人分配明細|[圖 24](#fig-24)|[3NF](#nf-24)|
-|[`settlement_adjustments`](#tbl-settlement_adjustments)|給付結算調整|[圖 24](#fig-24)|[3NF](#nf-24)|
-|[`late_interest_calculations`](#tbl-late_interest_calculations)|遲延利息理算|[圖 25](#fig-25)|[3NF](#nf-25)|
-|[`interest_suspensions`](#tbl-interest_suspensions)|停計期間|[圖 25](#fig-25)|[3NF](#nf-25)|
-|[`interest_segments`](#tbl-interest_segments)|計息區段|[圖 25](#fig-25)|[3NF](#nf-25)|
-|[`late_interest_decisions`](#tbl-late_interest_decisions)|遲延利息核定|[圖 25](#fig-25)|[3NF](#nf-25)|
-|[`offset_debts`](#tbl-offset_debts)|可抵銷債權|[圖 25a](#fig-25a)|[3NF](#nf-25a)|
-|[`offset_applications`](#tbl-offset_applications)|債權抵銷明細|[圖 25a](#fig-25a)|[3NF](#nf-25a)|
-|[`settlements`](#tbl-settlements)|結算核准|[圖 25a](#fig-25a)|[3NF](#nf-25a)|
-|[`settlement_items`](#tbl-settlement_items)|結算明細|[圖 25a](#fig-25a)|[3NF](#nf-25a)|
-|[`settlement_authorizations`](#tbl-settlement_authorizations)|結算調整授權|[圖 26](#fig-26)|[3NF](#nf-26)|
-|[`fx_confirmations`](#tbl-fx_confirmations)|匯率確認|[圖 26](#fig-26)|[3NF](#nf-26)|
-|[`payment_instructions`](#tbl-payment_instructions)|付款指示|[圖 26](#fig-26)|[3NF](#nf-26)|
-|[`instruction_lines`](#tbl-instruction_lines)|付款指示明細|[圖 26](#fig-26)|[3NF](#nf-26)|
-|[`payment_events`](#tbl-payment_events)|付款狀態異動|[圖 26](#fig-26)|[3NF](#nf-26)|
-|[`payouts`](#tbl-payouts)|實際付款|[圖 26](#fig-26)|[3NF](#nf-26)|
-|[`payout_lines`](#tbl-payout_lines)|實付明細|[圖 26](#fig-26)|[3NF](#nf-26)|
-|[`payout_reversals`](#tbl-payout_reversals)|付款沖正|[圖 26](#fig-26)|[3NF](#nf-26)|
-|[`interest_returns`](#tbl-interest_returns)|溢付利息收回|[圖 26](#fig-26)|[3NF](#nf-26)|
-|[`payout_effects`](#tbl-payout_effects)|實付引致承保效力異動|[圖 26a](#fig-26a)|[3NF](#nf-26a)|
-|[`claim_recoveries`](#tbl-claim_recoveries)|理賠回收|[圖 27](#fig-27)|[3NF](#nf-27)|
-|[`decision_recoveries`](#tbl-decision_recoveries)|改判追收|[圖 27](#fig-27)|[3NF](#nf-27)|
-|[`recovery_sources`](#tbl-recovery_sources)|追收來源|[圖 27](#fig-27)|[3NF](#nf-27)|
-|[`decision_offsets`](#tbl-decision_offsets)|改判沖減|[圖 27](#fig-27)|[3NF](#nf-27)|
-|[`collection_authorities`](#tbl-collection_authorities)|代領授權|[圖 27](#fig-27)|[3NF](#nf-27)|
-|[`recovery_releases`](#tbl-recovery_releases)|追收沖銷|[圖 27](#fig-27)|[3NF](#nf-27)|
-|[`recovery_receipts`](#tbl-recovery_receipts)|理賠回收款實收|[圖 27](#fig-27)|[3NF](#nf-27)|
-|[`recovery_applications`](#tbl-recovery_applications)|回收款分攤|[圖 27](#fig-27)|[3NF](#nf-27)|
-|[`entitlement_transfers`](#tbl-entitlement_transfers)|未付權利移轉明細|[圖 27a](#fig-27a)|[3NF](#nf-27a)|
-|[`journal_entries`](#tbl-journal_entries)|會計分錄|[圖 28](#fig-28)|[3NF](#nf-28)|
-|[`journal_lines`](#tbl-journal_lines)|分錄明細|[圖 28](#fig-28)|[3NF](#nf-28)|
-|[`review_cases`](#tbl-review_cases)|審查事項|[圖 28](#fig-28)|[3NF](#nf-28)|
-|[`review_evidence`](#tbl-review_evidence)|審查憑據|[圖 28](#fig-28)|[3NF](#nf-28)|
-|[`review_decisions`](#tbl-review_decisions)|審查所涉原決定|[圖 28](#fig-28)|[3NF](#nf-28)|
-|[`review_outcomes`](#tbl-review_outcomes)|審查結論|[圖 28](#fig-28)|[3NF](#nf-28)|
+|英文表名|繁體中文名稱|關係圖|正規化|責任|依賴|反證|移除風險或待查事項|
+|---|---|---|---|---|---|---|---|
+|[`parties`](#tbl-parties)|主體|[圖 1](#fig-1)|[3NF](#nf-1)|E|起點|核身|重號時區分主體與證件|
+|[`persons`](#tbl-persons)|自然人|[圖 1](#fig-1)|[3NF](#nf-1)|E|關聯|核身|重號時區分主體與證件|
+|[`party_identifiers`](#tbl-party_identifiers)|主體識別資料|[圖 1](#fig-1)|[3NF](#nf-1)|E|端點|核身|重號時區分主體與證件|
+|[`organizations`](#tbl-organizations)|組織|[圖 1](#fig-1)|[3NF](#nf-1)|E|關聯|團險|回查轉調當日的組織及任期|
+|[`organization_units`](#tbl-organization_units)|組織單位|[圖 1](#fig-1)|[3NF](#nf-1)|E|關聯|團險|回查轉調當日的組織及任期|
+|[`unit_names`](#tbl-unit_names)|單位名稱|[圖 1](#fig-1)|[3NF](#nf-1)|E|端點|團險|回查轉調當日的組織及任期|
+|[`organization_unit_relations`](#tbl-organization_unit_relations)|單位關聯|[圖 1](#fig-1)|[3NF](#nf-1)|E|端點|團險|回查轉調當日的組織及任期|
+|[`party_roles`](#tbl-party_roles)|組織角色|[圖 1](#fig-1)|[3NF](#nf-1)|E|端點|團險|回查轉調當日的組織及任期|
+|[`party_assignments`](#tbl-party_assignments)|任職及成員歸屬|[圖 1](#fig-1)|[3NF](#nf-1)|E|關聯|團險|回查轉調當日的組織及任期|
+|[`evidence_sources`](#tbl-evidence_sources)|憑據來源|[圖 2](#fig-2)|[3NF](#nf-2)|K|前置|原件|同一事實可由多份原件證明|
+|[`evidence_types`](#tbl-evidence_types)|憑據類別|[圖 2](#fig-2)|[3NF](#nf-2)|K|前置|原件|同一事實可由多份原件證明|
+|[`evidence_records`](#tbl-evidence_records)|來源憑據|[圖 2](#fig-2)|[3NF](#nf-2)|K|前置|原件|同一事實可由多份原件證明|
+|[`identity_evidence`](#tbl-identity_evidence)|待查證身分記載|[圖 2](#fig-2)|[3NF](#nf-2)|K|關聯|核身|重號時區分主體與證件|
+|[`identity_reviews`](#tbl-identity_reviews)|身分查證結果|[圖 2](#fig-2)|[3NF](#nf-2)|K|關聯|核身|重號時區分主體與證件|
+|[`identity_review_evidence`](#tbl-identity_review_evidence)|身分查證憑據|[圖 2](#fig-2)|[3NF](#nf-2)|K|端點|核身|重號時區分主體與證件|
+|[`policies`](#tbl-policies)|保單|[圖 3](#fig-3)|[3NF](#nf-3)|E|起點|02|區分契約與被保對象|
+|[`policy_roles`](#tbl-policy_roles)|保險契約關係人|[圖 3](#fig-3)|[3NF](#nf-3)|E|端點|02|區分契約與被保對象|
+|[`risk_objects`](#tbl-risk_objects)|實體財物|[圖 3](#fig-3)|[3NF](#nf-3)|E|關聯|標的|人、物、責任及利益分開識別|
+|[`insured_subjects`](#tbl-insured_subjects)|保險標的|[圖 3](#fig-3)|[3NF](#nf-3)|E|前置|標的|人、物、責任及利益分開識別|
+|[`subject_parties`](#tbl-subject_parties)|主體標的|[圖 3](#fig-3)|[3NF](#nf-3)|E|關聯|標的|人、物、責任及利益分開識別|
+|[`subject_properties`](#tbl-subject_properties)|財物標的|[圖 3](#fig-3)|[3NF](#nf-3)|E|關聯|標的|人、物、責任及利益分開識別|
+|[`subject_liabilities`](#tbl-subject_liabilities)|法律責任標的|[圖 3](#fig-3)|[3NF](#nf-3)|E|關聯|標的|人、物、責任及利益分開識別|
+|[`subject_interests`](#tbl-subject_interests)|經濟利益標的|[圖 3](#fig-3)|[3NF](#nf-3)|E|關聯|標的|人、物、責任及利益分開識別|
+|[`subject_groups`](#tbl-subject_groups)|群體標的|[圖 3](#fig-3)|[3NF](#nf-3)|E|關聯|標的|人、物、責任及利益分開識別|
+|[`policy_coverages`](#tbl-policy_coverages)|承保項目|[圖 4](#fig-4)|[3NF](#nf-4)|E|起點|02|區分契約與被保對象|
+|[`coverage_subjects`](#tbl-coverage_subjects)|承保對象|[圖 4](#fig-4)|[3NF](#nf-4)|E|前置|02|區分契約與被保對象|
+|[`coverage_relations`](#tbl-coverage_relations)|承保項目關聯|[圖 4](#fig-4)|[3NF](#nf-4)|E|關聯|02|區分契約與被保對象|
+|[`coverage_effectivity`](#tbl-coverage_effectivity)|承保效力異動|[圖 4](#fig-4)|[3NF](#nf-4)|E|關聯|03|區分整體與個別終止時刻|
+|[`benefit_types`](#tbl-benefit_types)|給付種類|[圖 4](#fig-4)|[3NF](#nf-4)|E|前置|01|固定主附約項次及適用條文|
+|[`coverage_benefits`](#tbl-coverage_benefits)|保險給付項目|[圖 4](#fig-4)|[3NF](#nf-4)|E|起點|01|固定主附約項次及適用條文|
+|[`benefit_term_applications`](#tbl-benefit_term_applications)|給付條款適用|[圖 4](#fig-4)|[3NF](#nf-4)|E|關聯|01|固定主附約項次及適用條文|
+|[`benefit_subjects`](#tbl-benefit_subjects)|給付適用對象|[圖 4](#fig-4)|[3NF](#nf-4)|E|前置|02|區分契約與被保對象|
+|[`clauses`](#tbl-clauses)|保險條款|[圖 4a](#fig-4a)|[3NF](#nf-4a)|E|前置|01|固定主附約項次及適用條文|
+|[`clause_versions`](#tbl-clause_versions)|保險條款版本|[圖 4a](#fig-4a)|[3NF](#nf-4a)|E|關聯|01|固定主附約項次及適用條文|
+|[`clause_benefits`](#tbl-clause_benefits)|條款給付項目|[圖 4a](#fig-4a)|[3NF](#nf-4a)|E|關聯|01|固定主附約項次及適用條文|
+|[`coverage_clauses`](#tbl-coverage_clauses)|承保項目適用條款|[圖 4a](#fig-4a)|[3NF](#nf-4a)|E|關聯|01|固定主附約項次及適用條文|
+|[`coverage_terms`](#tbl-coverage_terms)|承保條件歷程|[圖 4a](#fig-4a)|[3NF](#nf-4a)|E|關聯|04|按屆滿日取年度及保額|
+|[`coverage_amounts`](#tbl-coverage_amounts)|承保金額|[圖 4a](#fig-4a)|[3NF](#nf-4a)|E|關聯|04|按屆滿日取年度及保額|
+|[`policy_periods`](#tbl-policy_periods)|保險契約期間|[圖 4b](#fig-4b)|[3NF](#nf-4b)|E|關聯|04|按屆滿日取年度及保額|
+|[`coverage_periods`](#tbl-coverage_periods)|承保期間|[圖 4b](#fig-4b)|[3NF](#nf-4b)|E|關聯|04|按屆滿日取年度及保額|
+|[`premium_payment_terms`](#tbl-premium_payment_terms)|保費繳付約定|[圖 4b](#fig-4b)|[3NF](#nf-4b)|E|關聯|04|按屆滿日取年度及保額|
+|[`contract_value_records`](#tbl-contract_value_records)|契約價值紀錄|[圖 4b](#fig-4b)|[3NF](#nf-4b)|E|關聯|價值|追溯估值日與採用價值|
+|[`coverage_subject_effectivity`](#tbl-coverage_subject_effectivity)|承保對象效力歷程|[圖 4b](#fig-4b)|[3NF](#nf-4b)|E|關聯|03|區分整體與個別終止時刻|
+|[`benefit_plans`](#tbl-benefit_plans)|給付計畫|[圖 4c](#fig-4c)|[3NF](#nf-4c)|E|關聯|01|區別計畫標準、選擇及單位|
+|[`benefit_plan_versions`](#tbl-benefit_plan_versions)|給付計畫版本|[圖 4c](#fig-4c)|[3NF](#nf-4c)|E|關聯|01|區別計畫標準、選擇及單位|
+|[`plan_benefit_terms`](#tbl-plan_benefit_terms)|計畫給付條件|[圖 4c](#fig-4c)|[3NF](#nf-4c)|E|關聯|01|區別計畫標準、選擇及單位|
+|[`coverage_plan_selections`](#tbl-coverage_plan_selections)|承保計畫選擇歷程|[圖 4c](#fig-4c)|[3NF](#nf-4c)|E|關聯|01|區別計畫標準、選擇及單位|
+|[`group_coverage_units`](#tbl-group_coverage_units)|團險承保單位|[圖 5](#fig-5)|[3NF](#nf-5)|E|關聯|團險|兼任、眷屬加保或排除|
+|[`group_enrollments`](#tbl-group_enrollments)|團險加退保|[圖 5](#fig-5)|[3NF](#nf-5)|E|關聯|團險|兼任、眷屬加保或排除|
+|[`enrollment_evidence`](#tbl-enrollment_evidence)|加退保憑據|[圖 5](#fig-5)|[3NF](#nf-5)|E|端點|團險|兼任、眷屬加保或排除|
+|[`plan_benefits`](#tbl-plan_benefits)|團險方案給付|[圖 5](#fig-5)|[3NF](#nf-5)|E|關聯|01|區別計畫標準、選擇及單位|
+|[`calculation_rule_versions`](#tbl-calculation_rule_versions)|理算規則版本|[圖 6](#fig-6)|[3NF](#nf-6)|E|前置|08|條款改版不改舊實支結論|
+|[`benefit_rules`](#tbl-benefit_rules)|保險給付規則|[圖 6](#fig-6)|[3NF](#nf-6)|E|關聯|08|條款改版不改舊實支結論|
+|[`rule_modifiers`](#tbl-rule_modifiers)|規則包修改條款|[圖 6](#fig-6)|[3NF](#nf-6)|E|關聯|08|條款改版不改舊實支結論|
+|[`benefit_criteria`](#tbl-benefit_criteria)|給付要件|[圖 6](#fig-6)|[3NF](#nf-6)|E|關聯|10|同案各項採用不同判準|
+|[`criterion_outcomes`](#tbl-criterion_outcomes)|判準允許結果|[圖 6](#fig-6)|[3NF](#nf-6)|E|關聯|10|同案各項採用不同判準|
+|[`benefit_coordination_rules`](#tbl-benefit_coordination_rules)|給付項目協調規則|[圖 6](#fig-6)|[3NF](#nf-6)|E|關聯|改判|輕重度差額與獨立給付分流|
+|[`benefit_dependencies`](#tbl-benefit_dependencies)|給付項目間的扣抵與互斥|[圖 6](#fig-6)|[3NF](#nf-6)|E|關聯|改判|輕重度差額與獨立給付分流|
+|[`benefit_deadline_rules`](#tbl-benefit_deadline_rules)|給付期限規則|[圖 6](#fig-6)|[3NF](#nf-6)|E|關聯|利息|個別齊備日決定給付期限|
+|[`required_reviews`](#tbl-required_reviews)|必要覆核|[圖 6](#fig-6)|[3NF](#nf-6)|E|關聯|覆核|保留要件、例外與授權軌跡|
+|[`limit_programs`](#tbl-limit_programs)|限額制度|[圖 7](#fig-7)|[3NF](#nf-7)|E|關聯|09|同年度不同人各有可用額度|
+|[`limit_scopes`](#tbl-limit_scopes)|限額歸屬範圍|[圖 7](#fig-7)|[3NF](#nf-7)|K|關聯|09|同年度不同人各有可用額度|
+|[`limit_accounts`](#tbl-limit_accounts)|限額帳戶|[圖 7](#fig-7)|[3NF](#nf-7)|K|關聯|09|同年度不同人各有可用額度|
+|[`coverage_limits`](#tbl-coverage_limits)|給付適用限額|[圖 7](#fig-7)|[3NF](#nf-7)|E|關聯|09|同年度不同人各有可用額度|
+|[`claim_submissions`](#tbl-claim_submissions)|理賠申請|[圖 8](#fig-8)|[3NF](#nf-8)|K|起點|受理|一次申請多項、拆案及併案|
+|[`submission_items`](#tbl-submission_items)|理賠請求項目|[圖 8](#fig-8)|[3NF](#nf-8)|K|關聯|受理|一次申請多項、拆案及併案|
+|[`item_parties`](#tbl-item_parties)|請求項目關係人|[圖 8](#fig-8)|[3NF](#nf-8)|K|關聯|受理|一次申請多項、拆案及併案|
+|[`item_evidence`](#tbl-item_evidence)|請求項目憑據|[圖 8](#fig-8)|[3NF](#nf-8)|K|端點|受理|一次申請多項、拆案及併案|
+|[`policy_claims`](#tbl-policy_claims)|理賠案件|[圖 8](#fig-8)|[3NF](#nf-8)|K|前置|受理|一次申請多項、拆案及併案|
+|[`claim_item_assignments`](#tbl-claim_item_assignments)|請求項目分案|[圖 8](#fig-8)|[3NF](#nf-8)|K|關聯|受理|一次申請多項、拆案及併案|
+|[`claim_links`](#tbl-claim_links)|案件關聯|[圖 8](#fig-8)|[3NF](#nf-8)|K|關聯|受理|一次申請多項、拆案及併案|
+|[`claim_identities`](#tbl-claim_identities)|案件採用身分查證|[圖 8](#fig-8)|[3NF](#nf-8)|K|關聯|核身|重號時區分主體與證件|
+|[`claim_targets`](#tbl-claim_targets)|案件比對對象|[圖 8](#fig-8)|[3NF](#nf-8)|K|關聯|標的|人、物、責任及利益分開識別|
+|[`claim_events`](#tbl-claim_events)|案件狀態異動|[圖 8](#fig-8)|[3NF](#nf-8)|K|關聯|結案|分清案件與單項重開|
+|[`incidents`](#tbl-incidents)|申報事故|[圖 9](#fig-9)|[3NF](#nf-9)|K|起點|事故|多因、多角色、同案多事故|
+|[`incident_parties`](#tbl-incident_parties)|事故關係人|[圖 9](#fig-9)|[3NF](#nf-9)|K|關聯|事故|多因、多角色、同案多事故|
+|[`incident_roles`](#tbl-incident_roles)|事故角色|[圖 9](#fig-9)|[3NF](#nf-9)|K|端點|事故|多因、多角色、同案多事故|
+|[`incident_categories`](#tbl-incident_categories)|事故類別|[圖 9](#fig-9)|[3NF](#nf-9)|K|端點|事故|多因、多角色、同案多事故|
+|[`incident_causes`](#tbl-incident_causes)|事故原因|[圖 9](#fig-9)|[3NF](#nf-9)|K|關聯|事故|多因、多角色、同案多事故|
+|[`item_incidents`](#tbl-item_incidents)|請求項目與事故|[圖 9](#fig-9)|[3NF](#nf-9)|K|端點|事故|多因、多角色、同案多事故|
+|[`incident_links`](#tbl-incident_links)|事故關聯|[圖 9](#fig-9)|[3NF](#nf-9)|K|端點|事故|確認跨事故關聯是否已有可替代的歷史鍵|
+|[`incident_revisions`](#tbl-incident_revisions)|事故版本|[圖 9](#fig-9)|[3NF](#nf-9)|K|關聯|事故|改判後可還原原事故事實|
+|[`revision_causes`](#tbl-revision_causes)|事故版本原因|[圖 9](#fig-9)|[3NF](#nf-9)|K|關聯|事故|改判後可還原原事故事實|
+|[`revision_evidence`](#tbl-revision_evidence)|事故版本憑據|[圖 9](#fig-9)|[3NF](#nf-9)|K|關聯|事故|改判後可還原原事故事實|
+|[`benefit_occurrences`](#tbl-benefit_occurrences)|給付審理事由|[圖 10](#fig-10)|[3NF](#nf-10)|K|前置|審理|反查漏審、主張人及期次|
+|[`claim_review_units`](#tbl-claim_review_units)|理賠審理單元|[圖 10](#fig-10)|[3NF](#nf-10)|K|起點|審理|反查漏審、主張人及期次|
+|[`item_review_units`](#tbl-item_review_units)|請求與審理單元|[圖 10](#fig-10)|[3NF](#nf-10)|K|關聯|受理|一次申請多項、拆案及併案|
+|[`review_unit_claimants`](#tbl-review_unit_claimants)|理賠請求人|[圖 10](#fig-10)|[3NF](#nf-10)|K|關聯|審理|反查漏審、主張人及期次|
+|[`review_unit_incidents`](#tbl-review_unit_incidents)|審理單元與事故|[圖 10](#fig-10)|[3NF](#nf-10)|K|關聯|事故|多因、多角色、同案多事故|
+|[`affected_parties`](#tbl-affected_parties)|第三人傷者|[圖 10](#fig-10)|[3NF](#nf-10)|O|關聯|標的|核實第三人及事故日成員資格|
+|[`benefit_due_events`](#tbl-benefit_due_events)|到期給付基準|[圖 10](#fig-10)|[3NF](#nf-10)|K|關聯|審理|反查漏審、主張人及期次|
+|[`claim_unit_assignments`](#tbl-claim_unit_assignments)|案件承辦單位|[圖 10](#fig-10)|[3NF](#nf-10)|K|端點|派案|還原各職務承辦單位|
+|[`review_unit_events`](#tbl-review_unit_events)|審理單元狀態異動|[圖 10](#fig-10)|[3NF](#nf-10)|K|關聯|結案|分清案件與單項重開|
+|[`review_unit_scopes`](#tbl-review_unit_scopes)|審理單元限額歸屬|[圖 10](#fig-10)|[3NF](#nf-10)|K|關聯|09|同年度不同人各有可用額度|
+|[`coverage_assessments`](#tbl-coverage_assessments)|承保比對結果|[圖 11](#fig-11)|[3NF](#nf-11)|K|關聯|受理|一次申請多項、拆案及併案|
+|[`member_eligibility`](#tbl-member_eligibility)|成員承保資格|[圖 11](#fig-11)|[3NF](#nf-11)|O|關聯|標的|核實第三人及事故日成員資格|
+|[`member_eligibility_evidence`](#tbl-member_eligibility_evidence)|成員資格憑據|[圖 11](#fig-11)|[3NF](#nf-11)|O|端點|標的|核實第三人及事故日成員資格|
+|[`document_requirements`](#tbl-document_requirements)|理賠應備文件|[圖 12](#fig-12)|[3NF](#nf-12)|K|關聯|利息|個別齊備日決定給付期限|
+|[`requirement_assessments`](#tbl-requirement_assessments)|文件需求審查|[圖 12](#fig-12)|[3NF](#nf-12)|K|關聯|利息|個別齊備日決定給付期限|
+|[`requirement_evidence`](#tbl-requirement_evidence)|文件審查憑據|[圖 12](#fig-12)|[3NF](#nf-12)|K|關聯|利息|個別齊備日決定給付期限|
+|[`completeness_assessments`](#tbl-completeness_assessments)|文件齊備認定|[圖 12](#fig-12)|[3NF](#nf-12)|K|關聯|利息|個別齊備日決定給付期限|
+|[`claim_deadlines`](#tbl-claim_deadlines)|理賠期限|[圖 12](#fig-12)|[3NF](#nf-12)|K|關聯|利息|個別齊備日決定給付期限|
+|[`deadline_evidence`](#tbl-deadline_evidence)|期限認定憑據|[圖 12](#fig-12)|[3NF](#nf-12)|K|關聯|利息|個別齊備日決定給付期限|
+|[`reserve_categories`](#tbl-reserve_categories)|準備金類別|[圖 13](#fig-13)|[3NF](#nf-13)|O|關聯|準備|逐筆估列、調整及沖回|
+|[`claim_reserve_lines`](#tbl-claim_reserve_lines)|個案賠款準備金明細|[圖 13](#fig-13)|[3NF](#nf-13)|O|關聯|準備|逐筆估列、調整及沖回|
+|[`reserve_movements`](#tbl-reserve_movements)|準備金異動|[圖 13](#fig-13)|[3NF](#nf-13)|O|關聯|準備|逐筆估列、調整及沖回|
+|[`reserve_reversals`](#tbl-reserve_reversals)|準備金沖正|[圖 13](#fig-13)|[3NF](#nf-13)|O|關聯|準備|逐筆估列、調整及沖回|
+|[`death_findings`](#tbl-death_findings)|身故查證|[圖 14](#fig-14)|[3NF](#nf-14)|K|關聯|查核|區別死亡、功能及生存查證|
+|[`death_finding_evidence`](#tbl-death_finding_evidence)|身故查證憑據|[圖 14](#fig-14)|[3NF](#nf-14)|K|端點|查核|區別死亡、功能及生存查證|
+|[`functional_findings`](#tbl-functional_findings)|失能及長照認定|[圖 14](#fig-14)|[3NF](#nf-14)|K|關聯|查核|區別死亡、功能及生存查證|
+|[`functional_finding_evidence`](#tbl-functional_finding_evidence)|失能及長照認定憑據|[圖 14](#fig-14)|[3NF](#nf-14)|K|端點|查核|區別死亡、功能及生存查證|
+|[`survival_checks`](#tbl-survival_checks)|生存查證|[圖 14](#fig-14)|[3NF](#nf-14)|K|關聯|查核|區別死亡、功能及生存查證|
+|[`survival_check_evidence`](#tbl-survival_check_evidence)|生存查證憑據|[圖 14](#fig-14)|[3NF](#nf-14)|K|端點|查核|區別死亡、功能及生存查證|
+|[`medical_encounters`](#tbl-medical_encounters)|就醫紀錄|[圖 15](#fig-15)|[3NF](#nf-15)|O|關聯|05|多段住院依不同時間窗分組|
+|[`ward_segments`](#tbl-ward_segments)|病房區段|[圖 15](#fig-15)|[3NF](#nf-15)|O|端點|病房|同次住院跨病房時段|
+|[`item_stays`](#tbl-item_stays)|請求項目與住院|[圖 15](#fig-15)|[3NF](#nf-15)|O|端點|05|多段住院依不同時間窗分組|
+|[`diagnoses`](#tbl-diagnoses)|診斷|[圖 15](#fig-15)|[3NF](#nf-15)|O|關聯|10|診斷更正、撤回及證據版本|
+|[`diagnosis_evidence`](#tbl-diagnosis_evidence)|診斷憑據|[圖 15](#fig-15)|[3NF](#nf-15)|O|端點|10|確認有無尚未歸版的原件|
+|[`diagnosis_versions`](#tbl-diagnosis_versions)|診斷版本|[圖 15](#fig-15)|[3NF](#nf-15)|O|關聯|10|診斷更正、撤回及證據版本|
+|[`diagnosis_sources`](#tbl-diagnosis_sources)|診斷版本來源|[圖 15](#fig-15)|[3NF](#nf-15)|O|關聯|10|診斷更正、撤回及證據版本|
+|[`procedures`](#tbl-procedures)|手術及處置|[圖 15](#fig-15)|[3NF](#nf-15)|O|關聯|07|同場次同部位互斥與漏審|
+|[`assessments`](#tbl-assessments)|臨床評估|[圖 15](#fig-15)|[3NF](#nf-15)|O|關聯|10|量表版本、單項值與採信分開|
+|[`assessment_metrics`](#tbl-assessment_metrics)|量表指標|[圖 15](#fig-15)|[3NF](#nf-15)|O|關聯|10|量表版本、單項值與採信分開|
+|[`assessment_results`](#tbl-assessment_results)|量測結果|[圖 15](#fig-15)|[3NF](#nf-15)|O|關聯|10|量表版本、單項值與採信分開|
+|[`incident_windows`](#tbl-incident_windows)|事故時間區間|[圖 15a](#fig-15a)|[3NF](#nf-15a)|O|端點|12|保留事故原始時間精度|
+|[`procedure_sessions`](#tbl-procedure_sessions)|診療場次|[圖 15a](#fig-15a)|[3NF](#nf-15a)|O|關聯|07|同場次同部位互斥與漏審|
+|[`procedure_encounters`](#tbl-procedure_encounters)|處置場次歸屬|[圖 15a](#fig-15a)|[3NF](#nf-15a)|O|端點|07|同場次同部位互斥與漏審|
+|[`procedure_sites`](#tbl-procedure_sites)|處置部位|[圖 15a](#fig-15a)|[3NF](#nf-15a)|O|端點|07|同場次同部位互斥與漏審|
+|[`medical_receipts`](#tbl-medical_receipts)|醫療收據|[圖 16](#fig-16)|[3NF](#nf-16)|O|關聯|08|原收據跨段就醫及逐行認列|
+|[`receipt_lines`](#tbl-receipt_lines)|收據明細|[圖 16](#fig-16)|[3NF](#nf-16)|O|關聯|08|原收據跨段就醫及逐行認列|
+|[`receipt_line_encounters`](#tbl-receipt_line_encounters)|收據明細與就醫|[圖 16](#fig-16)|[3NF](#nf-16)|O|關聯|08|原收據跨段就醫及逐行認列|
+|[`item_receipt_lines`](#tbl-item_receipt_lines)|請求項目與收據明細|[圖 16](#fig-16)|[3NF](#nf-16)|O|關聯|08|原收據跨段就醫及逐行認列|
+|[`expense_splits`](#tbl-expense_splits)|費用分攤|[圖 16](#fig-16)|[3NF](#nf-16)|O|關聯|08|原收據跨段就醫及逐行認列|
+|[`losses`](#tbl-losses)|損失|[圖 17](#fig-17)|[3NF](#nf-17)|O|關聯|13|區分報損、核損及責任比例|
+|[`item_losses`](#tbl-item_losses)|請求項目與損失|[圖 17](#fig-17)|[3NF](#nf-17)|O|端點|13|區分報損、核損及責任比例|
+|[`review_unit_losses`](#tbl-review_unit_losses)|審理單元與損失|[圖 17](#fig-17)|[3NF](#nf-17)|O|關聯|13|區分報損、核損及責任比例|
+|[`loss_assessment_evidence`](#tbl-loss_assessment_evidence)|定損憑據|[圖 17](#fig-17)|[3NF](#nf-17)|O|端點|13|區分報損、核損及責任比例|
+|[`liability_shares`](#tbl-liability_shares)|賠償責任分攤|[圖 17](#fig-17)|[3NF](#nf-17)|O|關聯|13|區分報損、核損及責任比例|
+|[`assessment_cases`](#tbl-assessment_cases)|給付要件認定標的|[圖 18](#fig-18)|[3NF](#nf-18)|K|前置|10|同次診斷可有多版契約認定|
+|[`benefit_eligibility_assessments`](#tbl-benefit_eligibility_assessments)|保險給付要件認定|[圖 18](#fig-18)|[3NF](#nf-18)|K|起點|10|同次診斷可有多版契約認定|
+|[`assessment_relations`](#tbl-assessment_relations)|認定前後關係|[圖 18](#fig-18)|[3NF](#nf-18)|K|關聯|10|同次診斷可有多版契約認定|
+|[`assessment_evidence`](#tbl-assessment_evidence)|給付要件認定憑據|[圖 18](#fig-18)|[3NF](#nf-18)|K|關聯|10|同次診斷可有多版契約認定|
+|[`assessment_diagnoses`](#tbl-assessment_diagnoses)|採信診斷|[圖 18](#fig-18)|[3NF](#nf-18)|O|關聯|10|診斷更正、撤回及證據版本|
+|[`assessment_procedures`](#tbl-assessment_procedures)|採信手術|[圖 18](#fig-18)|[3NF](#nf-18)|O|關聯|07|同場次同部位互斥與漏審|
+|[`assessment_observations`](#tbl-assessment_observations)|採信量測|[圖 18](#fig-18)|[3NF](#nf-18)|O|關聯|10|量表版本、單項值與採信分開|
+|[`benefit_event_groups`](#tbl-benefit_event_groups)|給付事件認定群組|[圖 18a](#fig-18a)|[3NF](#nf-18a)|K|關聯|05|多段住院依不同時間窗分組|
+|[`benefit_event_encounters`](#tbl-benefit_event_encounters)|群組就醫明細|[圖 18a](#fig-18a)|[3NF](#nf-18a)|O|關聯|05|多段住院依不同時間窗分組|
+|[`benefit_event_incidents`](#tbl-benefit_event_incidents)|群組事故明細|[圖 18a](#fig-18a)|[3NF](#nf-18a)|K|關聯|05|多段住院依不同時間窗分組|
+|[`benefit_event_procedures`](#tbl-benefit_event_procedures)|群組處置明細|[圖 18a](#fig-18a)|[3NF](#nf-18a)|O|關聯|07|同場次同部位互斥與漏審|
+|[`qualification_intervals`](#tbl-qualification_intervals)|持續資格認定期間|[圖 18a](#fig-18a)|[3NF](#nf-18a)|K|關聯|10|資格中斷重算與屆滿生存|
+|[`election_scopes`](#tbl-election_scopes)|互斥給付範圍|[圖 18b](#fig-18b)|[3NF](#nf-18b)|O|關聯|06|撤回選擇後仍可重播前判|
+|[`benefit_election_items`](#tbl-benefit_election_items)|給付選項明細|[圖 18b](#fig-18b)|[3NF](#nf-18b)|O|關聯|06|撤回選擇後仍可重播前判|
+|[`benefit_elections`](#tbl-benefit_elections)|給付選擇歷程|[圖 18b](#fig-18b)|[3NF](#nf-18b)|O|關聯|06|撤回選擇後仍可重播前判|
+|[`other_insurance_coverages`](#tbl-other_insurance_coverages)|其他保險承保資料|[圖 18c](#fig-18c)|[3NF](#nf-18c)|O|關聯|11|要保先後與同順位比例|
+|[`other_insurance_payments`](#tbl-other_insurance_payments)|其他保險給付紀錄|[圖 18c](#fig-18c)|[3NF](#nf-18c)|O|關聯|08|通報撤銷後重算他保扣抵|
+|[`other_payment_evidence`](#tbl-other_payment_evidence)|其他給付憑據|[圖 18c](#fig-18c)|[3NF](#nf-18c)|O|關聯|08|通報撤銷後重算他保扣抵|
+|[`other_payment_expenses`](#tbl-other_payment_expenses)|他保給付費用分攤|[圖 18c](#fig-18c)|[3NF](#nf-18c)|O|關聯|08|通報撤銷後重算他保扣抵|
+|[`external_payment_events`](#tbl-external_payment_events)|他保付款事件|[圖 18d](#fig-18d)|[3NF](#nf-18d)|O|關聯|08|通報撤銷後重算他保扣抵|
+|[`claim_calculations`](#tbl-claim_calculations)|理賠理算|[圖 19](#fig-19)|[3NF](#nf-19)|K|起點|重算|保留原輸入、知識截點及調整|
+|[`run_basis_dates`](#tbl-run_basis_dates)|理算基準日|[圖 19](#fig-19)|[3NF](#nf-19)|K|關聯|重算|保留原輸入、知識截點及調整|
+|[`run_coverage_terms`](#tbl-run_coverage_terms)|理算採用承保條件|[圖 19](#fig-19)|[3NF](#nf-19)|K|關聯|04|按屆滿日取年度及保額|
+|[`run_clauses`](#tbl-run_clauses)|理算採用條款|[圖 19](#fig-19)|[3NF](#nf-19)|K|關聯|01|固定主附約項次及適用條文|
+|[`run_terms`](#tbl-run_terms)|修改條款判斷|[圖 19](#fig-19)|[3NF](#nf-19)|K|關聯|01|固定主附約項次及適用條文|
+|[`run_group_basis`](#tbl-run_group_basis)|團險理算依據|[圖 19](#fig-19)|[3NF](#nf-19)|K|關聯|團險|一次理算只能採認或排除|
+|[`run_identities`](#tbl-run_identities)|理算採用身分查證|[圖 19](#fig-19)|[3NF](#nf-19)|K|關聯|核身|重號時區分主體與證件|
+|[`run_incidents`](#tbl-run_incidents)|理算採用事故|[圖 19](#fig-19)|[3NF](#nf-19)|K|關聯|事故|改判後可還原原事故事實|
+|[`run_evidence`](#tbl-run_evidence)|理算憑據|[圖 19](#fig-19)|[3NF](#nf-19)|K|關聯|重算|保留原輸入、知識截點及調整|
+|[`run_assessments`](#tbl-run_assessments)|理算採信認定|[圖 19](#fig-19)|[3NF](#nf-19)|K|關聯|10|同次診斷可有多版契約認定|
+|[`run_coverage_clocks`](#tbl-run_coverage_clocks)|理算保障時點|[圖 19a](#fig-19a)|[3NF](#nf-19a)|O|關聯|03|區分整體與個別終止時刻|
+|[`run_periods`](#tbl-run_periods)|理算契約期間|[圖 19a](#fig-19a)|[3NF](#nf-19a)|K|關聯|04|按屆滿日取年度及保額|
+|[`run_contract_values`](#tbl-run_contract_values)|理算契約價值|[圖 19a](#fig-19a)|[3NF](#nf-19a)|K|關聯|價值|追溯估值日與採用價值|
+|[`run_event_groups`](#tbl-run_event_groups)|理算事件分組|[圖 19a](#fig-19a)|[3NF](#nf-19a)|K|關聯|05|多段住院依不同時間窗分組|
+|[`run_qualifications`](#tbl-run_qualifications)|理算持續資格|[圖 19a](#fig-19a)|[3NF](#nf-19a)|K|關聯|10|資格中斷重算與屆滿生存|
+|[`run_elections`](#tbl-run_elections)|理算給付選擇|[圖 19a](#fig-19a)|[3NF](#nf-19a)|O|關聯|06|撤回選擇後仍可重播前判|
+|[`calculation_inputs`](#tbl-calculation_inputs)|理算輸入|[圖 20](#fig-20)|[3NF](#nf-20)|K|關聯|重算|保留原輸入、知識截點及調整|
+|[`input_evidence`](#tbl-input_evidence)|理算輸入憑據|[圖 20](#fig-20)|[3NF](#nf-20)|K|關聯|重算|保留原輸入、知識截點及調整|
+|[`calculation_items`](#tbl-calculation_items)|理算明細|[圖 20](#fig-20)|[3NF](#nf-20)|K|關聯|重算|保留原輸入、知識截點及調整|
+|[`calculation_prior_awards`](#tbl-calculation_prior_awards)|理算引用的其他項目核定|[圖 20](#fig-20)|[3NF](#nf-20)|K|關聯|改判|輕重度差額與獨立給付分流|
+|[`calculation_adjustments`](#tbl-calculation_adjustments)|理算調整|[圖 20](#fig-20)|[3NF](#nf-20)|K|關聯|重算|保留原輸入、知識截點及調整|
+|[`run_expenses`](#tbl-run_expenses)|理算認列費用|[圖 20](#fig-20)|[3NF](#nf-20)|O|關聯|08|原收據跨段就醫及逐行認列|
+|[`benefit_eligibility_periods`](#tbl-benefit_eligibility_periods)|持續給付資格期間|[圖 20](#fig-20)|[3NF](#nf-20)|K|關聯|10|資格中斷重算與屆滿生存|
+|[`run_limits`](#tbl-run_limits)|理算限額用量|[圖 20](#fig-20)|[3NF](#nf-20)|K|關聯|09|保留轉正式時不得重扣|
+|[`limit_bases`](#tbl-limit_bases)|限額分攤依據|[圖 20](#fig-20)|[3NF](#nf-20)|K|關聯|09|保留轉正式時不得重扣|
+|[`run_other_payments`](#tbl-run_other_payments)|理算採用他保給付|[圖 20a](#fig-20a)|[3NF](#nf-20a)|O|關聯|08|通報撤銷後重算他保扣抵|
+|[`coordination_shares`](#tbl-coordination_shares)|跨契約責任分攤|[圖 20a](#fig-20a)|[3NF](#nf-20a)|O|關聯|11|要保先後與同順位比例|
+|[`calculation_steps`](#tbl-calculation_steps)|理算運算步驟|[圖 20a](#fig-20a)|[3NF](#nf-20a)|K|關聯|13|先後次序會改變給付金額|
+|[`step_operands`](#tbl-step_operands)|理算運算元|[圖 20a](#fig-20a)|[3NF](#nf-20a)|K|端點|13|同一位置可能需原值或前步結果|
+|[`calculation_segments`](#tbl-calculation_segments)|理算期間明細|[圖 20b](#fig-20b)|[3NF](#nf-20b)|K|關聯|跨年|同次理算分段取不同條件|
+|[`run_corrections`](#tbl-run_corrections)|理算採用更正|[圖 20b](#fig-20b)|[3NF](#nf-20b)|K|端點|年齡|同份更正對不同險種影響不同|
+|[`review_candidates`](#tbl-review_candidates)|候選手術|[圖 21](#fig-21)|[3NF](#nf-21)|O|關聯|07|同場次同部位互斥與漏審|
+|[`candidate_results`](#tbl-candidate_results)|候選手術處理結果|[圖 21](#fig-21)|[3NF](#nf-21)|O|關聯|07|同場次同部位互斥與漏審|
+|[`run_reviews`](#tbl-run_reviews)|理算覆核|[圖 21](#fig-21)|[3NF](#nf-21)|K|關聯|覆核|保留要件、例外與授權軌跡|
+|[`rule_conclusions`](#tbl-rule_conclusions)|規則建議結果|[圖 21](#fig-21)|[3NF](#nf-21)|K|關聯|覆核|保留要件、例外與授權軌跡|
+|[`decision_exceptions`](#tbl-decision_exceptions)|例外核准|[圖 21](#fig-21)|[3NF](#nf-21)|K|關聯|覆核|保留要件、例外與授權軌跡|
+|[`claim_decisions`](#tbl-claim_decisions)|理賠決定|[圖 22](#fig-22)|[3NF](#nf-22)|K|起點|核賠|已核賠、尚未分配仍可追查|
+|[`decision_evidence`](#tbl-decision_evidence)|理賠決定憑據|[圖 22](#fig-22)|[3NF](#nf-22)|K|關聯|核賠|已核賠、尚未分配仍可追查|
+|[`decision_deaths`](#tbl-decision_deaths)|核賠採用身故查證|[圖 22](#fig-22)|[3NF](#nf-22)|K|端點|查核|記錄核賠及各期採用的查核|
+|[`decision_causes`](#tbl-decision_causes)|核賠採用事故原因|[圖 22](#fig-22)|[3NF](#nf-22)|K|關聯|事故|改判後可還原原事故事實|
+|[`decision_findings`](#tbl-decision_findings)|核賠採用失能與長照認定|[圖 22](#fig-22)|[3NF](#nf-22)|K|端點|查核|記錄核賠及各期採用的查核|
+|[`decision_survival`](#tbl-decision_survival)|核賠採用生存查證|[圖 22](#fig-22)|[3NF](#nf-22)|K|端點|查核|記錄核賠及各期採用的查核|
+|[`decision_losses`](#tbl-decision_losses)|核定損失|[圖 22](#fig-22)|[3NF](#nf-22)|O|關聯|13|區分報損、核損及責任比例|
+|[`decision_seals`](#tbl-decision_seals)|理賠決定封存|[圖 22](#fig-22)|[3NF](#nf-22)|K|關聯|核賠|已核賠、尚未分配仍可追查|
+|[`decision_notices`](#tbl-decision_notices)|理賠決定通知|[圖 22](#fig-22)|[3NF](#nf-22)|K|關聯|核賠|已核賠、尚未分配仍可追查|
+|[`limit_movements`](#tbl-limit_movements)|限額異動|[圖 22](#fig-22)|[3NF](#nf-22)|K|關聯|09|保留轉正式時不得重扣|
+|[`limit_holds`](#tbl-limit_holds)|額度預占與保留|[圖 22a](#fig-22a)|[3NF](#nf-22a)|O|關聯|09|保留轉正式時不得重扣|
+|[`limit_hold_events`](#tbl-limit_hold_events)|額度保留異動|[圖 22a](#fig-22a)|[3NF](#nf-22a)|O|關聯|09|保留轉正式時不得重扣|
+|[`coverage_amount_movements`](#tbl-coverage_amount_movements)|承保金額異動|[圖 22a](#fig-22a)|[3NF](#nf-22a)|K|關聯|14|逐次耗用與復額|
+|[`decision_effects`](#tbl-decision_effects)|給付引致承保效力異動|[圖 22a](#fig-22a)|[3NF](#nf-22a)|O|端點|10|區分核定生效與實付生效|
+|[`allocation_decisions`](#tbl-allocation_decisions)|分配決定|[圖 22b](#fig-22b)|[3NF](#nf-22b)|K|起點|失權|原核賠不動，重分保留前版|
+|[`allocation_evidence`](#tbl-allocation_evidence)|分配決定憑據|[圖 22b](#fig-22b)|[3NF](#nf-22b)|K|關聯|失權|原核賠不動，重分保留前版|
+|[`allocation_seals`](#tbl-allocation_seals)|分配封存|[圖 22b](#fig-22b)|[3NF](#nf-22b)|K|關聯|失權|原核賠不動，重分保留前版|
+|[`beneficiary_findings`](#tbl-beneficiary_findings)|給付權利人認定|[圖 23](#fig-23)|[3NF](#nf-23)|K|關聯|失權|原核賠不動，重分保留前版|
+|[`beneficiary_finding_evidence`](#tbl-beneficiary_finding_evidence)|給付權利認定憑據|[圖 23](#fig-23)|[3NF](#nf-23)|K|關聯|失權|原核賠不動，重分保留前版|
+|[`benefit_obligations`](#tbl-benefit_obligations)|保險給付義務|[圖 23](#fig-23)|[3NF](#nf-23)|K|前置|移轉|分清原權利、期別與未付差額|
+|[`period_rights`](#tbl-period_rights)|各版給付權利|[圖 23](#fig-23)|[3NF](#nf-23)|K|關聯|移轉|分清原權利、期別與未付差額|
+|[`awarded_benefits`](#tbl-awarded_benefits)|核定給付內容|[圖 23](#fig-23)|[3NF](#nf-23)|K|前置|移轉|分清原權利、期別與未付差額|
+|[`premium_waivers`](#tbl-premium_waivers)|保費豁免|[圖 23](#fig-23)|[3NF](#nf-23)|O|關聯|豁免|應豁免與實際執行分開|
+|[`waiver_events`](#tbl-waiver_events)|豁免狀態異動|[圖 23](#fig-23)|[3NF](#nf-23)|O|關聯|豁免|應豁免與實際執行分開|
+|[`fund_redemptions`](#tbl-fund_redemptions)|基金贖回|[圖 23](#fig-23)|[3NF](#nf-23)|O|端點|贖回|未見贖回條款，確認交易系統是否已完整留存|
+|[`security_interests`](#tbl-security_interests)|標的擔保權|[圖 23a](#fig-23a)|[3NF](#nf-23a)|O|關聯|15|抵押權人優先於被保險人|
+|[`priority_settlements`](#tbl-priority_settlements)|優先清償明細|[圖 23a](#fig-23a)|[3NF](#nf-23a)|O|關聯|15|抵押權人優先於被保險人|
+|[`benefit_installments`](#tbl-benefit_installments)|保險給付期次|[圖 24](#fig-24)|[3NF](#nf-24)|K|前置|移轉|分清原權利、期別與未付差額|
+|[`installment_survival`](#tbl-installment_survival)|期次生存查證|[圖 24](#fig-24)|[3NF](#nf-24)|K|關聯|查核|記錄核賠及各期採用的查核|
+|[`installment_findings`](#tbl-installment_findings)|期次失能與長照認定|[圖 24](#fig-24)|[3NF](#nf-24)|K|關聯|查核|記錄核賠及各期採用的查核|
+|[`installment_events`](#tbl-installment_events)|期次付款管制|[圖 24](#fig-24)|[3NF](#nf-24)|K|關聯|移轉|分清原權利、期別與未付差額|
+|[`benefit_allocations`](#tbl-benefit_allocations)|給付權利人分配明細|[圖 24](#fig-24)|[3NF](#nf-24)|K|前置|移轉|分清原權利、期別與未付差額|
+|[`settlement_adjustments`](#tbl-settlement_adjustments)|給付結算調整|[圖 24](#fig-24)|[3NF](#nf-24)|K|關聯|結算|核准餘額與後續付款分開|
+|[`late_interest_calculations`](#tbl-late_interest_calculations)|遲延利息理算|[圖 25](#fig-25)|[3NF](#nf-25)|K|關聯|利息|停計、部分付款與溢息返還|
+|[`interest_suspensions`](#tbl-interest_suspensions)|停計期間|[圖 25](#fig-25)|[3NF](#nf-25)|K|關聯|利息|停計、部分付款與溢息返還|
+|[`interest_segments`](#tbl-interest_segments)|計息區段|[圖 25](#fig-25)|[3NF](#nf-25)|K|關聯|利息|停計、部分付款與溢息返還|
+|[`late_interest_decisions`](#tbl-late_interest_decisions)|遲延利息核定|[圖 25](#fig-25)|[3NF](#nf-25)|K|關聯|利息|停計、部分付款與溢息返還|
+|[`offset_debts`](#tbl-offset_debts)|可抵銷債權|[圖 25a](#fig-25a)|[3NF](#nf-25a)|O|關聯|抵銷|跨項抵銷不能超出債權餘額|
+|[`offset_applications`](#tbl-offset_applications)|債權抵銷明細|[圖 25a](#fig-25a)|[3NF](#nf-25a)|O|關聯|抵銷|跨項抵銷不能超出債權餘額|
+|[`settlements`](#tbl-settlements)|結算核准|[圖 25a](#fig-25a)|[3NF](#nf-25a)|K|前置|結算|核准餘額與後續付款分開|
+|[`settlement_items`](#tbl-settlement_items)|結算明細|[圖 25a](#fig-25a)|[3NF](#nf-25a)|K|起點|結算|核准餘額與後續付款分開|
+|[`settlement_authorizations`](#tbl-settlement_authorizations)|結算調整授權|[圖 26](#fig-26)|[3NF](#nf-26)|K|關聯|結算|核准餘額與後續付款分開|
+|[`fx_confirmations`](#tbl-fx_confirmations)|匯率確認|[圖 26](#fig-26)|[3NF](#nf-26)|O|關聯|換匯|保存匯率與進位依據|
+|[`payment_instructions`](#tbl-payment_instructions)|付款指示|[圖 26](#fig-26)|[3NF](#nf-26)|K|前置|匯款|合併、拆付、失敗與退匯|
+|[`instruction_lines`](#tbl-instruction_lines)|付款指示明細|[圖 26](#fig-26)|[3NF](#nf-26)|K|關聯|匯款|合併、拆付、失敗與退匯|
+|[`payment_events`](#tbl-payment_events)|付款狀態異動|[圖 26](#fig-26)|[3NF](#nf-26)|K|關聯|匯款|合併、拆付、失敗與退匯|
+|[`payouts`](#tbl-payouts)|實際付款|[圖 26](#fig-26)|[3NF](#nf-26)|K|前置|匯款|合併、拆付、失敗與退匯|
+|[`payout_lines`](#tbl-payout_lines)|實付明細|[圖 26](#fig-26)|[3NF](#nf-26)|K|起點|匯款|合併、拆付、失敗與退匯|
+|[`payout_reversals`](#tbl-payout_reversals)|付款沖正|[圖 26](#fig-26)|[3NF](#nf-26)|K|關聯|匯款|合併、拆付、失敗與退匯|
+|[`interest_returns`](#tbl-interest_returns)|溢付利息收回|[圖 26](#fig-26)|[3NF](#nf-26)|K|關聯|利息|停計、部分付款與溢息返還|
+|[`payout_effects`](#tbl-payout_effects)|實付引致承保效力異動|[圖 26a](#fig-26a)|[3NF](#nf-26a)|O|關聯|10|區分核定生效與實付生效|
+|[`claim_recoveries`](#tbl-claim_recoveries)|理賠回收|[圖 27](#fig-27)|[3NF](#nf-27)|K|關聯|追收|追收來源、回款及解除逐筆核對|
+|[`decision_recoveries`](#tbl-decision_recoveries)|改判追收|[圖 27](#fig-27)|[3NF](#nf-27)|K|關聯|追收|追收來源、回款及解除逐筆核對|
+|[`recovery_sources`](#tbl-recovery_sources)|追收來源|[圖 27](#fig-27)|[3NF](#nf-27)|K|關聯|追收|追收來源、回款及解除逐筆核對|
+|[`decision_offsets`](#tbl-decision_offsets)|改判沖減|[圖 27](#fig-27)|[3NF](#nf-27)|K|關聯|移轉|分清原權利、期別與未付差額|
+|[`collection_authorities`](#tbl-collection_authorities)|代領授權|[圖 27](#fig-27)|[3NF](#nf-27)|O|關聯|代領|授權收款人可不同於權利人|
+|[`recovery_releases`](#tbl-recovery_releases)|追收沖銷|[圖 27](#fig-27)|[3NF](#nf-27)|K|關聯|追收|追收來源、回款及解除逐筆核對|
+|[`recovery_receipts`](#tbl-recovery_receipts)|理賠回收款實收|[圖 27](#fig-27)|[3NF](#nf-27)|K|關聯|追收|追收來源、回款及解除逐筆核對|
+|[`recovery_applications`](#tbl-recovery_applications)|回收款分攤|[圖 27](#fig-27)|[3NF](#nf-27)|K|關聯|追收|追收來源、回款及解除逐筆核對|
+|[`entitlement_transfers`](#tbl-entitlement_transfers)|未付權利移轉明細|[圖 27a](#fig-27a)|[3NF](#nf-27a)|K|關聯|移轉|分清原權利、期別與未付差額|
+|[`journal_entries`](#tbl-journal_entries)|會計分錄|[圖 28](#fig-28)|[3NF](#nf-28)|E|關聯|帳務|借貸平衡與原分錄核對|
+|[`journal_lines`](#tbl-journal_lines)|分錄明細|[圖 28](#fig-28)|[3NF](#nf-28)|E|關聯|帳務|借貸平衡與原分錄核對|
+|[`review_cases`](#tbl-review_cases)|審查事項|[圖 28](#fig-28)|[3NF](#nf-28)|K|關聯|申覆|原判、維持與取代皆留痕|
+|[`review_evidence`](#tbl-review_evidence)|審查憑據|[圖 28](#fig-28)|[3NF](#nf-28)|K|關聯|申覆|原判、維持與取代皆留痕|
+|[`review_decisions`](#tbl-review_decisions)|審查所涉原決定|[圖 28](#fig-28)|[3NF](#nf-28)|K|關聯|申覆|原判、維持與取代皆留痕|
+|[`review_outcomes`](#tbl-review_outcomes)|審查結論|[圖 28](#fig-28)|[3NF](#nf-28)|K|關聯|申覆|原判、維持與取代皆留痕|
 
 <a id="dict-1"></a>
 
@@ -4952,21 +5005,6 @@ erDiagram
 
 - `(enrollment_id)` → `group_enrollments(enrollment_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
-
-<a id="tbl-group_exclusions"></a>
-
-#### `group_exclusions`　團險資格排除
-
-團險未具資格的查證結果
-
-僅新增，保留原紀錄。PK `(run_id)`
-
-|欄位|型別|必填|用途|刪除後失去的能力|
-|---|---|---|---|---|
-|`run_id` PK FK|`uuid`|是|理算版本鍵|無有效名冊時仍可作成有據拒賠|
-|`reason`|`text`|是|排除依據|區分查無資格與資料不足|
-
-- `(run_id)` → `claim_calculations(run_id)`
 
 <a id="tbl-plan_benefits"></a>
 
@@ -6928,19 +6966,18 @@ erDiagram
 
 #### `run_group_basis`　團險理算依據
 
-一次團險理算採用的成員及單位依據
+一次團險理算的資格結論。採認時必須同時提供任職、加保兩個版本鍵。排除時只寫原因並於核定前連結 run_evidence。尚未查明時不建列。僅新增。PK `(run_id)`
 
-僅新增，保留原紀錄。PK `(run_id)`
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+|`run_id`|uuid|是|固定本次審理與 GROUP 基準日，一次只能有一種結果|
+|`assignment_id`|uuid|採認時|區分兼任與轉調前後的單位|
+|`enrollment_id`|uuid|採認時|鎖定本人或眷屬的加保期間|
+|`exclusion_reason`|text|排除時|保存未符合資格的理由，禁止空白|
 
-|欄位|型別|必填|用途|刪除後失去的能力|
-|---|---|---|---|---|
-|`run_id` PK FK|`uuid`|是|理算版本鍵|由理算取得審理單元、基準日與資料截止時間|
-|`assignment_id` FK|`uuid`|是|任職版本鍵|明確指定兼任時採用的單位|
-|`enrollment_id` FK|`uuid`|是|加保版本鍵|鎖定本人或眷屬的保障期間|
-
-- `(run_id)` → `claim_calculations(run_id)`
-- `(assignment_id)` → `party_assignments(assignment_id)`
-- `(enrollment_id)` → `group_enrollments(enrollment_id)`
+- `run_id` → [理算](#tbl-claim_calculations)
+- `assignment_id` → [任職版本](#tbl-party_assignments)
+- `enrollment_id` → [加保版本](#tbl-group_enrollments)
 
 <a id="tbl-run_identities"></a>
 
@@ -7327,42 +7364,23 @@ erDiagram
 - `(run_id)` → [`claim_calculations` 理賠理算](#tbl-claim_calculations)
 - `(run_id, line_no)` → [`calculation_items` 理算明細](#tbl-calculation_items)
 
-<a id="tbl-step_dependencies"></a>
+<a id="tbl-step_operands"></a>
 
-#### `step_dependencies`　理算步驟相依
+#### `step_operands`　理算運算元
 
-先核對他保順位與已付，再由運算明細及相依行還原計算順序。
-
-僅新增。PK `(run_id, step_no, operand_no)`
+一次理算步驟的一個運算位置。僅新增。PK `(run_id, step_no, operand_no)`
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-|`run_id`|`uuid`|是|理算版本鍵|
-|`step_no`|`int4`|是|引用結果的步驟|
-|`operand_no`|`int4`|是|輸入位置，保留非交換運算順序|
-|`prior_step`|`int4`|是|上游步驟，禁止循環|
+|`run_id`|uuid|是|限制來源與使用端必須同一次理算|
+|`step_no`|integer|是|辨識使用這個值的步驟|
+|`operand_no`|integer|是|正整數，固定減法或除法等運算順序|
+|`prior_step`|integer|使用前步結果時|嚴格小於當前步驟，排除自引及循環|
+|`input_code`|text|使用原始輸入時|固定運算元值的來源種類|
+|`item_no`|integer|使用原始輸入時|同類輸入有多筆時指定項次|
 
-- `(run_id, step_no)` → [`calculation_steps` 理算運算步驟](#tbl-calculation_steps)
-- `(run_id, prior_step)` → [`calculation_steps` 理算運算步驟](#tbl-calculation_steps)
-
-<a id="tbl-step_inputs"></a>
-
-#### `step_inputs`　理算步驟原始輸入
-
-先核對他保順位與已付，再由運算明細及相依行還原計算順序。
-
-僅新增。PK `(run_id, step_no, operand_no)`
-
-|欄位|型別|必填|用途與必要性|
-|---|---|---|---|
-|`run_id`|`uuid`|是|理算版本鍵|
-|`step_no`|`int4`|是|使用輸入的步驟|
-|`operand_no`|`int4`|是|本次運算的位置|
-|`input_code`|`text`|是|輸入項目代碼|
-|`item_no`|`int4`|是|輸入項次，回查憑據|
-
-- `(run_id, step_no)` → [`calculation_steps` 理算運算步驟](#tbl-calculation_steps)
-- `(run_id, input_code, item_no)` → [`calculation_inputs` 理算輸入](#tbl-calculation_inputs)
+- `(run_id, step_no)` 及 `(run_id, prior_step)` → [理算步驟](#tbl-calculation_steps)
+- `(run_id, input_code, item_no)` → [理算輸入](#tbl-calculation_inputs)
 
 <a id="dict-20b"></a>
 
@@ -8832,7 +8850,6 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |[`group_coverage_units`](#tbl-group_coverage_units)　團險承保單位|(coverage_id, unit_id)|plan_ref|BR-16 條件成立時符合|
 |[`group_enrollments`](#tbl-group_enrollments)　團險加退保|(enrollment_id)、(coverage_id, insured_id, member_id, valid_from, recorded_at)|valid_until|BR-16 條件成立時符合|
 |[`enrollment_evidence`](#tbl-enrollment_evidence)　加退保憑據|(enrollment_id, evidence_id)|全為主屬性|BR-16 條件成立時符合|
-|[`group_exclusions`](#tbl-group_exclusions)　團險資格排除|(run_id)|reason|BR-18 條件成立時符合|
 |[`plan_benefits`](#tbl-plan_benefits)　團險方案給付|(plan_ref, coverage_id, benefit_ref)|全為主屬性|BR-20 條件成立時符合|
 
 <a id="nf-6"></a>
@@ -9079,7 +9096,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |[`run_coverage_terms`](#tbl-run_coverage_terms)　理算採用承保條件|(run_id, coverage_term_id)|全為主屬性|BR-31 條件成立時符合|
 |[`run_clauses`](#tbl-run_clauses)　理算採用條款|(run_id, coverage_clause_id)|全為主屬性|BR-31 條件成立時符合|
 |[`run_terms`](#tbl-run_terms)　修改條款判斷|(run_id, modifier_id)|result_code, reason|BR-20 條件成立時符合|
-|[`run_group_basis`](#tbl-run_group_basis)　團險理算依據|(run_id)|assignment_id, enrollment_id|BR-16 條件成立時符合|
+|[`run_group_basis`](#tbl-run_group_basis)　團險理算依據|(run_id)|assignment_id, enrollment_id, exclusion_reason|BR-16 條件成立時符合|
 |[`run_identities`](#tbl-run_identities)　理算採用身分查證|(run_id, identity_entry_id, reviewed_at)|全為主屬性|BR-20 條件成立時符合|
 |[`run_incidents`](#tbl-run_incidents)　理算採用事故|(run_id, revision_id)|全為主屬性|BR-11 條件成立時符合|
 |[`run_evidence`](#tbl-run_evidence)　理算憑據|(run_id, evidence_id)|全為主屬性|BR-11 條件成立時符合|
@@ -9123,8 +9140,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |[`run_other_payments`](#tbl-run_other_payments)　理算採用他保給付|(run_id, payment_id)|recognized, exchange_evidence_id|BR-33 條件成立時符合|
 |[`coordination_shares`](#tbl-coordination_shares)　跨契約責任分攤|(run_id, other_id)|priority_no, share_amount, refund_amount, evidence_id|BR-32 條件成立時符合|
 |[`calculation_steps`](#tbl-calculation_steps)　理算運算步驟|(run_id, step_no)|operation_code, rounding_code, result_value, line_no|BR-32 條件成立時符合|
-|[`step_dependencies`](#tbl-step_dependencies)　理算步驟相依|(run_id, step_no, operand_no)|prior_step|BR-32 條件成立時符合|
-|[`step_inputs`](#tbl-step_inputs)　理算步驟原始輸入|(run_id, step_no, operand_no)|input_code, item_no|BR-32 條件成立時符合|
+|[`step_operands`](#tbl-step_operands)　理算運算元|(run_id, step_no, operand_no)|prior_step, input_code, item_no|BR-32 條件成立時符合|
 
 <a id="nf-20b"></a>
 
@@ -11382,14 +11398,6 @@ create table claim_calculations (
   check (btrim(prepared_by) <> '')
 );
 
--- 5 團險與方案 · group_exclusions　團險資格排除
-create table group_exclusions (
-  run_id uuid not null,
-  reason text not null,
-  primary key (run_id),
-  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-  check (btrim(reason) <> '')
-);
 
 -- 19 理算基準與採信 · run_basis_dates　理算基準日
 create table run_basis_dates (
@@ -11437,13 +11445,16 @@ create table run_terms (
 
 -- 19 理算基準與採信 · run_group_basis　團險理算依據
 create table run_group_basis (
-  run_id uuid not null,
-  assignment_id uuid not null,
-  enrollment_id uuid not null,
-  primary key (run_id),
-  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-  foreign key (assignment_id) references party_assignments (assignment_id) on delete restrict,
-  foreign key (enrollment_id) references group_enrollments (enrollment_id) on delete restrict
+    run_id uuid not null,
+    assignment_id uuid,
+    enrollment_id uuid,
+    exclusion_reason text,
+    primary key (run_id),
+    foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+    foreign key (assignment_id) references party_assignments (assignment_id) on delete restrict,
+    foreign key (enrollment_id) references group_enrollments (enrollment_id) on delete restrict,
+    check ((assignment_id is not null and enrollment_id is not null and exclusion_reason is null)
+        or (assignment_id is null and enrollment_id is null and exclusion_reason is not null and btrim(exclusion_reason)<>''))
 );
 
 -- 19 理算基準與採信 · run_identities　理算採用身分查證
@@ -11697,25 +11708,21 @@ create table calculation_steps (
   foreign key (run_id,line_no) references calculation_items (run_id,line_no), check (step_no>0)
 );
 
--- 20a 分攤與理算步驟 · step_dependencies　理算步驟相依
-create table step_dependencies (
-  run_id uuid not null,
-  step_no integer not null,
-  operand_no integer not null,
-  prior_step integer not null,
-  primary key (run_id,step_no,operand_no),
-  foreign key (run_id,step_no) references calculation_steps (run_id,step_no), foreign key (run_id,prior_step) references calculation_steps (run_id,step_no), check (prior_step<step_no and operand_no>0)
-);
-
--- 20a 分攤與理算步驟 · step_inputs　理算步驟原始輸入
-create table step_inputs (
-  run_id uuid not null,
-  step_no integer not null,
-  operand_no integer not null,
-  input_code text not null check (btrim(input_code)<>''),
-  item_no integer not null,
-  primary key (run_id,step_no,operand_no),
-  foreign key (run_id,step_no) references calculation_steps (run_id,step_no), foreign key (run_id,input_code,item_no) references calculation_inputs (run_id,input_code,item_no), check (operand_no>0)
+-- 20a 分攤與理算步驟 · step_operands　理算運算元
+create table step_operands (
+    run_id uuid not null,
+    step_no integer not null,
+    operand_no integer not null,
+    prior_step integer,
+    input_code text,
+    item_no integer,
+    primary key (run_id,step_no,operand_no),
+    foreign key (run_id,step_no) references calculation_steps (run_id,step_no),
+    foreign key (run_id,prior_step) references calculation_steps (run_id,step_no),
+    foreign key (run_id,input_code,item_no) references calculation_inputs (run_id,input_code,item_no),
+    check (operand_no>0),
+    check ((prior_step is not null and prior_step<step_no and input_code is null and item_no is null)
+        or (prior_step is null and input_code is not null and btrim(input_code)<>'' and item_no is not null))
 );
 
 -- 20b 分段理算與契約更正 · calculation_segments　理算期間明細
@@ -13012,6 +13019,7 @@ create unique index uq_basis_single on run_basis_dates (run_id, purpose) where p
 create function check_group_basis() returns trigger
 language plpgsql as $$
 begin
+    if new.exclusion_reason is not null then return new; end if;
   if not exists (
     select 1
     from claim_calculations r
@@ -13294,7 +13302,7 @@ begin
   select e.review_unit_id, c.coverage_scope into strict target,scope_code
   from claim_calculations r join claim_review_units e using(review_unit_id)
   join policy_coverages c using(coverage_id) where r.run_id = new.run_id;
-  if (select count(*) from (select run_id from run_group_basis union all select run_id from group_exclusions) g
+  if (select count(*) from run_group_basis g
     where g.run_id=new.run_id) <> (case when scope_code='GROUP' then 1 else 0 end) then
     raise exception 'Coverage and group basis disagree';
   end if;
@@ -13818,7 +13826,7 @@ begin
    and t.benefit_ref=e.benefit_ref and coverage_status(t.modifier_id,run_day(r.run_id,'COVERAGE'),r.knowledge_at,r.run_id) is null) then
     raise exception 'Unknown modifier status';
   end if;
-  if exists(select 1 from group_exclusions z where z.run_id=r.run_id) and
+  if exists(select 1 from run_group_basis z where z.run_id=r.run_id and z.exclusion_reason is not null) and
     (new.decision_code<>'DENIED' or not exists(select 1 from run_evidence x where x.run_id=r.run_id)) then
     raise exception 'Negative eligibility requires denial and evidence';
   end if;
@@ -14517,8 +14525,6 @@ for each row execute function guard_run();
 create trigger v5_guard_run before insert on run_expenses
 for each row execute function guard_run();
 
-create trigger v5_guard_run before insert on group_exclusions
-for each row execute function guard_run();
 
 create constraint trigger v5_check_money_source after insert on recovery_sources deferrable initially deferred
 for each row execute function check_money_source();
@@ -15478,10 +15484,6 @@ begin
   where p.period_id=new.period_id and c.coverage_id=new.coverage_id and p.valid_from<=new.valid_from
   and (p.valid_until is null or new.valid_until<=p.valid_until))
  then raise exception 'Period outside contract'; end if;
- elsif tg_table_name in ('step_inputs','step_dependencies') then
- if exists(select 1 from step_inputs where run_id=new.run_id and step_no=new.step_no and operand_no=new.operand_no)
- or exists(select 1 from step_dependencies where run_id=new.run_id and step_no=new.step_no and operand_no=new.operand_no)
- then raise exception 'Duplicate operand'; end if;
  end if;
  return new;
 end;
@@ -15580,10 +15582,7 @@ create trigger run13 before insert on run_elections for each row execute functio
 create trigger run13 before insert on run_other_payments for each row execute function guard_run();
 create trigger run13 before insert on coordination_shares for each row execute function guard_run();
 create trigger run13 before insert on calculation_steps for each row execute function guard_run();
-create trigger run13 before insert on step_dependencies for each row execute function guard_run();
-create trigger freeze13 before insert on step_dependencies for each row execute function freeze13();
-create trigger run13 before insert on step_inputs for each row execute function guard_run();
-create trigger freeze13 before insert on step_inputs for each row execute function freeze13();
+create trigger run13 before insert on step_operands for each row execute function guard_run();
 create trigger freeze13 before insert on limit_hold_events for each row execute function freeze13();
 
 create function check_event_members13() returns trigger language plpgsql as $$
@@ -15997,7 +15996,6 @@ begin
  ('claim_identities','K','APPEND','write','iso'),
  ('revision_causes','K','APPEND','write','iso'),
  ('revision_evidence','K','APPEND','write','iso'),
- ('group_exclusions','K','APPEND','write','iso'),
  ('review_decisions','K','APPEND','write','iso'),
  ('run_reviews','K','APPEND','write','iso'),
  ('decision_seals','K','APPEND','write','iso'),
@@ -16104,8 +16102,7 @@ begin
  ('run_other_payments','O','APPEND','append13','iso13'),
  ('coordination_shares','O','APPEND','append13','iso13'),
  ('calculation_steps','K','APPEND','append13','iso13'),
- ('step_dependencies','K','APPEND','append13','iso13'),
- ('step_inputs','K','APPEND','append13','iso13'),
+ ('step_operands','K','APPEND','append13','iso13'),
  ('limit_holds','O','APPEND','append13','iso13'),
  ('limit_hold_events','O','APPEND','append13','iso13'),
  ('coverage_amount_movements','K','APPEND','append13','iso13'),
