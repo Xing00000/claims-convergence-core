@@ -1,10 +1,10 @@
-# 壽險理賠資料模型精簡版 v0.0.13
+# 壽險理賠資料模型精簡版 v0.0.14
 
-PostgreSQL 16 · 224 張表 · 923 個實體欄位 · 121 個明建索引 · 28 個檢視表
+PostgreSQL 16 · 235 張表 · 972 個實體欄位 · 125 個明建索引 · 30 個檢視表
 
-[實際條款反推](#corpus13) · [保單、條款與保額](#contract12) · [多次認定與差額給付](#history11) · [保險專業詞彙](#terms) · [給付流程](#flow) · [組織與團險](#org) · [中英表名對照](#table-index) · [關係圖](#erd) · [逐欄字典](#dictionary) · [正規化](#normal) · [驗收案例](#cases) · [完整建置 DDL](#ddl)
+[理算、分配與付款](#money14) · [實際條款反推](#corpus13) · [保單、條款與保額](#contract12) · [多次認定與差額給付](#history11) · [保險專業詞彙](#terms) · [給付流程](#flow) · [組織與團險](#org) · [中英表名對照](#table-index) · [關係圖](#erd) · [逐欄字典](#dictionary) · [正規化](#normal) · [驗收案例](#cases) · [完整建置 DDL](#ddl)
 
-本版適用個人壽險、團體壽險及人身保險附約。相較[通用版](./insurance_claims_v0_0_13.md)，省去財物標的、責任分攤、查勘定損及跨險種標的子型。兩份文件各自包含建表定義，請擇一在空白 schema 建置。同名表的欄位及鍵可能不同，不能直接疊加。
+本版適用個人壽險、團體壽險及人身保險附約。相較[通用版](./insurance_claims_v0_0_14.md)，省去財物標的、責任分攤、查勘定損及跨險種標的子型。兩份文件各自包含建表定義，請擇一在空白 schema 建置。同名表的欄位及鍵可能不同，不能直接疊加。
 
 <a id="terms"></a>
 
@@ -12,7 +12,7 @@ PostgreSQL 16 · 224 張表 · 923 個實體欄位 · 121 個明建索引 · 28 
 
 **圖表導覽**　[流程總覽](#overview) · [契約與給付項目](#contract-map) · [分圖索引](#erd) · [欄位字典](#fields)
 
-**詞彙基準 0.0.9，設計版 0.0.13**　兩版共用下表。讀取時先確定保險契約約定、法域與險種，再選對應概念。「模型」表示本系統為區分業務階段所採的名稱。詞典提供概念，資料表名稱及鍵由本模型定義。中文以台灣保險實務為主要讀者，個別法域規則不寫死在通用 DDL。
+**詞彙基準 0.0.9，設計版 0.0.14**　兩版共用下表。讀取時先確定保險契約約定、法域與險種，再選對應概念。「模型」表示本系統為區分業務階段所採的名稱。詞典提供概念，資料表名稱及鍵由本模型定義。中文以台灣保險實務為主要讀者，個別法域規則不寫死在通用 DDL。
 
 ### 查證來源
 
@@ -150,6 +150,54 @@ PostgreSQL 16 · 224 張表 · 923 個實體欄位 · 121 個明建索引 · 28 
 
 B2 申訴改判時，新增 B2 認定與理算，沿用 B1，透過 prior_decision_id 串接原理賠決定。診斷 D1、A 和 C 全部維持原樣。待補件時保留未核定審理單元，不用拒賠代替。已確認的事實若更正，另存新來源版本並保留當時快照。
 
+<a id="money14"></a>
+
+### BR-33　理算、核賠、分配、結算與付款
+
+**核定 1,000 萬元後，受益人失權只改分配。** 原判、利率依據及實付紀錄可分別追溯。申請人、受益人與實際收款人分開識別，代理人代領須有 collection_authorities。
+
+```mermaid
+flowchart TD
+ R["claim_calculations 理算"] --> D["claim_decisions 核賠"]
+ D -->|同一核定可分配多次| A["allocation_decisions 分配決定"]
+ A --> F["beneficiary_findings 受益權認定"]
+ F --> O["period_rights 逐期權利全額"]
+ O -->|只過帳差額| B["benefit_allocations 新增本金"]
+ B --> J["settlement_adjustments 利息與扣項"]
+ J --> S["settlement_items 結算明細"]
+ B --> S
+ S --> L["instruction_lines 付款指令行"]
+ L --> P["payout_lines 銀行實付行"]
+ P --> V["payout_reversals 退匯沖正"]
+```
+
+|要回答的問題|資料與交易邊界|
+|---|---|
+|依條款應給多少|[理算](#fig-20b)保留算式及採用版本。[核賠](#fig-22)決定每個項次的累計本金。已知總額即可封存，待查受益人不阻塞核賠。|
+|誰有權領取|[分配決定](#fig-22b)以 `award_id` 引用核賠。分配及下游的 `decision_id` 指分配鍵，跨層必須經 `award_id`。每次引用至少一份證據，再寫完整候選結論、逐期權利、差額與封存。首次拒賠可無分配，原已給付後改拒賠須清理舊帳。|
+|如何改分|沿用同一審理單元的上一分配鍵。`v_allocation_delta` 比較兩次分配所依核定額，純重分為零。逐人及逐義務核對增減。已付溢款另走追收。結案後先行政重開，核賠金額改變才重走本金理算與核賠流程。|
+|現在可付多少|[抵銷及結算](#fig-25a)在無在途預占時保存本金、利息兩個餘額快照。先寫核准主檔及明細，再發指令。付款須符合最新分配、結算及餘額。部分付款後餘額改變須重新結算。全數抵銷不發零元指令。|
+|實際付了多少|[付款](#fig-26)可合併多筆結算行，同一分配可分次付款。失敗釋放預占，銀行退匯再沖正實付。重新匯款保留原權利及歷次指令，另用新指令鍵。|
+
+**正規化與控制**　每次分配屬一個核賠，透過檢視表取得理算鍵及核定額。分配快照、差額過帳、結算時點的核准餘額和銀行實付各有獨立鍵。每次寫入採 SERIALIZABLE，衝突整筆重試。服務負責查核授權、法律上可否抵銷、移轉原因、通知對象及結算批次完整性。禁止補寫已核准批次，金額有變另開批次。
+
+#### 反推案例與拒絕條件
+
+以下數字為示例。引用條款只適用於該商品。各列是靜態驗收規格。
+
+|情境|應取得的資料及控制|
+|---|---|
+|[失權後重分，第 25 條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽憶心相守終身健康保險_條款.txt#L298-L306)|原分甲、乙、丙各 500、300、200 萬，尚未付款。甲失權後乙、丙按 3 比 2 取得 600、400 萬。保留一次核賠及兩次分配。DISQUALIFICATION 沖減甲 500 萬，新增乙 300 萬、丙 200 萬，以[移轉明細](#fig-27a)配對。|
+|[未領款移轉，第 32 條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽憶心相守終身健康保險_條款.txt#L347-L350)|失智保險金原權利 100 萬，已付本人 40 萬。TRANSFER 版保留本人 40 萬，另列身故受益人 60 萬。僅沖減並移轉同一義務未付的 60 萬。移轉 100 萬、跨義務或來源與去向不平應拒絕。|
+|兩人補件不同日|共同文件加各自文件，分別建立齊備及付款期限。甲 1 月 5 日齊備，乙 1 月 12 日齊備。乙的補件不得使甲的期限消失。有個別文件要求時不可回退採用共同期限。各分配分別核息。|
+|[同一借款跨兩給付抵銷，第 26 條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽憶心相守終身健康保險_條款.txt#L307-L310)|本金、利息、欠費各建債權行。欠款 8 萬，第一項抵 5 萬，第二項最多抵 3 萬。每筆 OFFSET 對一筆債權，按生效日切分計息本金。晚到抵銷由服務重提受影響的利息決定。|
+|跨週年 6 晚|主理算保留基準日，另按 4 晚及 2 晚建兩個步驟和期間，分別取承保條件。日額 1,000 與 1,500 時合計 7,000。期間越界拒絕，服務核對條文、適用優先序及是否重疊或漏算。|
+|增額另起等待期|此為假設測試。若原件明訂，依不同承保條件和日期分步判斷。未取得依據時不得自動新增等待期。|
+|[年齡追溯更正，第 31 條](https://github.com/Xing00000/Arcpoise/blob/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources/tw-life/normalized/富邦人壽憶心相守終身健康保險_條款.txt#L332-L345)|同一更正原件可跨險種引用。各理算以 run_corrections 留存所涉條件與處理方式。事故後始發現因保險公司錯誤而溢繳保費時，依保費比例調額的示例為 100 萬乘 12,000 除 10,000 得 120 萬。僅退費的條款不得套用同一調額公式。|
+|他保通報撤銷|契約查證版本變更仍沿用 [external_payment_events](#fig-18d)。原報 5 萬後更正為零，舊理算維持原值，新理算可明列採用零。拒絕採用當時已被更正的版本、同幣超認及異幣正額無換算憑據。|
+
+**產品對照範圍**　[FHIR ClaimResponse](https://hl7.org/fhir/R4/claimresponse.html) 可表達項目審定與付款摘要，[PaymentReconciliation.detail](https://hl7.org/fhir/R4/paymentreconciliation-definitions.html#PaymentReconciliation.detail) 可追溯付款分攤明細。這些是交換規格。本文件另設受益權分配版本及封存，須以實際產品測試確認各廠商支援範圍。
+
 <a id="corpus13"></a>
 
 ### BR-32　從實際條款反查理賠依據
@@ -166,7 +214,9 @@ flowchart TD
  R --> S["逐步理算與核對限額"]
  T["尚未申請的應付權利"] --> U["保留額度"]
  U --> S
- S --> D["給付決定與權利分配"]
+ S --> D["核賠決定"]
+ D --> A14["分配決定與逐期權利"]
+ A14 --> B14["結算與支付"]
  D --> V["正式占用並結清保留"]
  D --> E["依履行結果記錄保額與效力異動"]
 ```
@@ -236,7 +286,7 @@ flowchart TD
 4. 核定前將兩個適用檢視表對應的鍵分別寫入兩張採用表。資料庫比對完整集合，包含拒賠。核給另須有主給付條文、適用承保條件及每項採用批單的有效條文。未生效或已終止時可按事證拒賠。服務依條款選定各範圍的適用數值，將結果與憑據列入理算輸入。同一金額類別同時有共用值和特約值時禁止直接加總，優先序不明時停止核給。金額完整性、增額等待期、分層給付及匯率由規則服務核對。
 5. 團險按成員及給付項次維護個別約定，搭配加保資格與單位方案。採用批單的金額以該批單的共用、條款或標的層級保存。專屬某給付的改額登錄於被修改的承保項目。相同保單的跨項扣抵沿用穩定事由及承保對象，仍須驗證來源決定、幣別與條款。不同保單的責任與已付金額走 BR-32 的他保查證。
 
-**資料轉換**　0.0.13 是新建腳本。移轉舊資料時先按發號範圍核對保單號碼，再建立保單 UUID 與原各版的對照。依原始投保及批改明細確認承保項次與條款沿革，再補登效期、保額、憑據及歷史理算引用。舊資料只有約定參照時不能推算保額，缺失部分須回查原件。舊理算結果以當時採用的內容為準。
+**資料轉換**　0.0.14 是新建腳本。移轉舊資料時先按發號範圍核對保單號碼，再建立保單 UUID 與原各版的對照。依原始投保及批改明細確認承保項次與條款沿革，再補登效期、保額、憑據及歷史理算引用。舊資料只有約定參照時不能推算保額，缺失部分須回查原件。舊理算結果以當時採用的內容為準。
 
 **設計參考**　[Oracle OIPA 保單](https://docs.oracle.com/cd/F57435_01/service_layer/rest_api_doc/service_layer/op-policies-get.html) 與 [保單下的承保明細](https://docs.oracle.com/cd/F57435_01/service_layer/rest_api_doc/service_layer/op-policies-policyid-segments-get.html) 展示識別與明細間的關係。[Guidewire PolicyCenter](https://docs.guidewire.com/cloud/pc/202411/cloudapibf/cloudAPI/topics/121-PCaccts/03-managing-bound-policies/c_querying_for_policies.html) 區分保單及期間資料。[台灣保險法第 43、55 條](https://law.fsc.gov.tw/LawContent.aspx?id=FL006746) 涉及契約文件、保險期間與金額。資料表拆分及唯一鍵由本模型決定。
 
@@ -291,7 +341,7 @@ flowchart TD
 - DIFFERENCE 按來源核定本金合計扣抵，上限為本次扣前額。HIGHEST 支援一筆前項與本次擇高，超過一筆前項時停止核定。每個來源只引用一次，有扣抵才連到一筆負額 PRIOR_AWARD 行。前項較高時本次增額為零。EXCLUSIVE 與 TERMINATED 遇符合來源的正額給付須拒賠，均不產生扣抵行。
 - 條款服務負責確認扣前額、終止範圍、先後次序及禁止循環設定。此處限以核定本金為基準。跨保單與實付扣抵依 BR-32 取得憑據及分攤，服務另驗算多人共用上限與多項擇高。前項改判或晚到時由服務反查依賴項目並重新理算，封存紀錄仍按原時點查閱。
 
-**版本銜接**　0.0.13 提供空白資料庫建置 DDL。舊版轉換須逐筆核實標的、適用日、採用角色及取代原因。原時間戳無法推斷病況何時加重。圖、欄位字典與相依表依業務順序編排，壽險版略過財損專章並保留圖號。DDL 優先滿足外鍵相依。
+**版本銜接**　0.0.14 提供空白資料庫建置 DDL。舊版轉換須逐筆核實標的、適用日、採用角色及取代原因。原時間戳無法推斷病況何時加重。圖、欄位字典與相依表依業務順序編排，壽險版略過財損專章並保留圖號。DDL 優先滿足外鍵相依。
 
 ### BR-28　事實共用，認定逐項保存
 
@@ -380,8 +430,9 @@ flowchart TD
   T["給付期限與停計依據"] --> C
   C --> I["遲延利息核定（可為零）"]
   I -->|有應付利息| L["利息付款部分"]
-  P --> X["付款指示與實際撥款"]
-  L --> X
+  P --> S14["核准結算"]
+  L --> S14
+  S14 --> X["付款指示與實際撥款"]
   X -->|部分付款或退匯| C
   X --> Y["核對未付本金、未付利息與應收溢息"]
 ```
@@ -487,8 +538,8 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 1. 先匯入完整契約、效力、規則、對象與額度配置，再受理和建立審理單元。團險核給須有有效 run_group_basis。已確認無資格可用 group_exclusions 加 run_evidence 正式拒賠。兩種依據互斥，待查時皆不核定。若根本不在承保對象清單，改記申請比對結果。
 2. 每次事件認定先登記 incident_revisions，同交易補齊 revision_evidence 及 revision_causes，再交由 run_incidents 引用。採用後不得補掛。理算固定當時的規則、資料截止時間、身分查證及醫療證據。artifact_ref 為 sha256 加冒號及 64 位小寫十六進位摘要，服務須保存並驗算包含引擎、條款與進位方式的規則包。名稱、身分證號、生日或性別都不能取代主體鍵。
 3. 依序登錄理算明細、人工調整、資格期間、run_limits 和 run_reviews。最後一關必須為核定人本人的 AUTHORIZED，授權政策、額度及職務分離由服務查核。第一筆授權後即停止補寫理算依據，重算另開理算。現金核定保存本版權利總額，必須等於理算合計，差異先以具理由及經辦人的調整說明。純豁免或無現金拒賠可不填金額。填零時應有合計為零的計算。
-4. 同一 SERIALIZABLE 交易依序新增 claim_decisions、採信與排除證據、完整 beneficiary_findings、履行義務、增加的期款及分配、沖減或追收、額度過帳，最後插入 decision_seals。核定寫入即凍結理算，提交前須封存核定。後續證據及申覆另開 review_cases，APPEAL 連回原判。後續改判指向同一審理單元最後一版，不能回寫舊判。
-5. v_decision_delta 只顯示總額差。v_right_changes 以核定及受益人比較本版與前版權利差 right_delta 和實際入帳差 booked_delta，增加建新期款，減少先用 REVISION 沖減未付本金，已支付才用 OVERPAYMENT 配對 recovery_sources。原實付未沖正、同一審理單元且不能重複追收。依 BR-24 分期勾稽，服務另外核對退還義務人、稅費及利息、在途款與匯率。v_current_expenses 列出未被取代且獲核給的理算所用費用。
+4. 核賠交易寫入 claim_decisions、核賠依據及額度過帳，最後以 decision_seals 封存。另以 SERIALIZABLE 交易完成分配及其封存，依 BR-33 獨立結算和支付。後續證據及申覆另開 review_cases，APPEAL 連回原判。後續改判指向同一審理單元最後一版，不能回寫舊判。
+5. v_decision_delta 只顯示總額差。v_right_changes 以分配決定及受益人比較本版與前版權利差 right_delta 和實際入帳差 booked_delta，增加建新期款，減少先用 REVISION 沖減未付本金，已支付才用 OVERPAYMENT 配對 recovery_sources。原實付未沖正、同一審理單元且不能重複追收。依 BR-24 分期勾稽，服務另外核對退還義務人、稅費及利息、在途款與匯率。v_current_expenses 列出未被取代且獲核給的理算所用費用。
 6. 持續給付複查另開理算，以半開期間 [起日, 迄日) 登錄 FULL、PARTIAL 或 SUSPENDED。曾採用期間的審理單元重核時須重列完整期間。已登錄期間時新期款須以 entitlement_on 落於可付期間。復工比例、所得抵減由既有輸入與規則處理。服務確認應建期間齊全，跨期先拆分。實際付款日、契約應付日及歸屬日各自獨立。
 7. 建立指令、所有預占行及必要的代領授權後先提交再送銀行。FAILED 或 CANCELLED 才釋放失敗預占。逾時保留，成功以實付及明細同交易入帳。v_allocation_posted 依分配顯示應付、實付及未付，v_allocation_balance 再扣在途 in_transit 得可用 available。全額退匯按原交易沖回，已追收者禁止再全額退匯。服務驗證代領授權範圍、有效期及換匯原件。
 8. 審理結束可先登錄審理完成狀態，CLOSED 保留給最終結清。逐項清理待辦、準備金及未付與在途金額，再關閉審理單元和案件。獨立追收移交後可繼續。重開按案件、審理單元順序寫 REOPENED 和理由。案件外通知、訴訟移交及跨保單漏件由服務檢查。資料庫只對已匯入的契約、已列對象及申請比對紀錄驗證完整性。
@@ -528,11 +579,11 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 |資料粒度|何時新增|保留的依據|
 |---|---|---|
 |案件 policy_claims|按保單受理|案件幣別、更新鎖及獨立歷程|
-|審理單元 claim_review_units|某項保障對特定承保對象需獨立處理|理賠請求項目、主張人、事故、準備金及適用保障。最終權利人另由核定確認|
+|審理單元 claim_review_units|某項保障對特定承保對象需獨立處理|理賠請求項目、主張人、事故、準備金及適用保障。最終權利人另由分配決定確認|
 |理算 claim_calculations|試算、正式計算或重新評估|規則版本、資料截止時間、採用的事件版本、原件、輸入值及各步金額|
 |核定 claim_decisions|審核者採納一次理算|一次理算最多作成一次核定。改判即使數字相同仍需新建理算，舊核定不可覆寫|
-|給付 awarded_benefits|核准或部分核准後建立履行義務|一次核定可各有一項現金及豁免義務。現金分期再分人，豁免分保費項目及期間|
-|支付 payment_instructions → payouts|先預占分配，再記銀行實際入帳|重送沿用冪等鍵。失敗僅留事件，成功才有實付。退匯新增沖正，不刪原交易|
+|給付 awarded_benefits|核准或部分核准後建立履行義務|一次分配可各有一項現金及豁免義務。現金分期再分人，豁免分保費項目及期間|
+|支付 payment_instructions → payouts|依結算明細預占分配，再記銀行實際入帳|重送沿用冪等鍵。失敗僅留事件，成功才有實付。退匯新增沖正，不刪原交易|
 
 ### 設計規則與驗收
 
@@ -644,19 +695,24 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 |[18a　契約給付事件與持續資格](#fig-18a)|[逐欄說明](#dict-18a)|[候選鍵](#nf-18a)|
 |[18b　給付選擇與互斥範圍](#fig-18b)|[逐欄說明](#dict-18b)|[候選鍵](#nf-18b)|
 |[18c　跨保單分攤與其他保險給付](#fig-18c)|[逐欄說明](#dict-18c)|[候選鍵](#nf-18c)|
+|[18d　他保付款事件](#fig-18d)|[逐欄說明](#dict-18d)|[候選鍵](#nf-18d)|
 |[19　理算基準與採信](#fig-19)|[逐欄說明](#dict-19)|[候選鍵](#nf-19)|
 |[19a　理算採用的契約與事件依據](#fig-19a)|[逐欄說明](#dict-19a)|[候選鍵](#nf-19a)|
 |[20　理算與前項給付](#fig-20)|[逐欄說明](#dict-20)|[候選鍵](#nf-20)|
 |[20a　分攤與理算步驟](#fig-20a)|[逐欄說明](#dict-20a)|[候選鍵](#nf-20a)|
+|[20b　分段理算與契約更正](#fig-20b)|[逐欄說明](#dict-20b)|[候選鍵](#nf-20b)|
 |[21　覆核與例外](#fig-21)|[逐欄說明](#dict-21)|[候選鍵](#nf-21)|
 |[22　核賠與通知](#fig-22)|[逐欄說明](#dict-22)|[候選鍵](#nf-22)|
 |[22a　額度保留、履行與承保異動](#fig-22a)|[逐欄說明](#dict-22a)|[候選鍵](#nf-22a)|
+|[22b　受益權分配決定與封存](#fig-22b)|[逐欄說明](#dict-22b)|[候選鍵](#nf-22b)|
 |[23　給付權利與義務](#fig-23)|[逐欄說明](#dict-23)|[候選鍵](#nf-23)|
 |[24　分期與分配](#fig-24)|[逐欄說明](#dict-24)|[候選鍵](#nf-24)|
 |[25　遲延利息](#fig-25)|[逐欄說明](#dict-25)|[候選鍵](#nf-25)|
+|[25a　債權抵銷與付款前結算](#fig-25a)|[逐欄說明](#dict-25a)|[候選鍵](#nf-25a)|
 |[26　付款與退匯](#fig-26)|[逐欄說明](#dict-26)|[候選鍵](#nf-26)|
 |[26a　實付與承保效力](#fig-26a)|[逐欄說明](#dict-26a)|[候選鍵](#nf-26a)|
 |[27　追收與抵銷](#fig-27)|[逐欄說明](#dict-27)|[候選鍵](#nf-27)|
+|[27a　未付權利移轉](#fig-27a)|[逐欄說明](#dict-27a)|[候選鍵](#nf-27a)|
 |[28　會計與結案後複查](#fig-28)|[逐欄說明](#dict-28)|[候選鍵](#nf-28)|
 
 <a id="fig-1"></a>
@@ -1716,11 +1772,13 @@ erDiagram
   direction TB
   claim_review_units["claim_review_units　理賠審理單元"]
   evidence_records["evidence_records　來源憑據"]
+  parties["parties　主體"]
   document_requirements["document_requirements　理賠應備文件"] {
     uuid requirement_id PK "追溯同一項要求"
     uuid review_unit_id FK, UK "審理單元鍵"
     text requirement_ref UK "在審理單元內識別需求與補件輪次"
     timestamptz requested_at "確定本次補件何時提出"
+    uuid beneficiary_id FK "權利人鍵，留空代表全項共用"
   }
   requirement_assessments["requirement_assessments　文件需求審查"] {
     uuid finding_id PK "串接該次文件判斷的依據"
@@ -1739,6 +1797,7 @@ erDiagram
     timestamptz assessed_at UK "按時間取得當時有效認定"
     date complete_on "視為齊備之日，空值表示尚未齊備"
     text assessor_ref "認定人或規則服務"
+    uuid beneficiary_id FK "權利人鍵，留空代表全項共用"
   }
   claim_deadlines["claim_deadlines　理賠期限"] {
     uuid deadline_id PK "固定計息採用的期限版本"
@@ -1754,10 +1813,12 @@ erDiagram
     uuid deadline_id PK, FK "適用的期限版本"
     uuid evidence_id PK, FK "來源憑據鍵"
   }
+  parties |o..o{ document_requirements : "權利人鍵，留空代表全項共用"
   claim_review_units ||..o{ document_requirements : "審理單元鍵"
   document_requirements ||..o{ requirement_assessments : "追溯同一項要求"
   requirement_assessments ||--o{ requirement_evidence : "串接該次文件判斷的依據"
   evidence_records ||--o{ requirement_evidence : "來源憑據鍵"
+  parties |o..o{ completeness_assessments : "權利人鍵，留空代表全項共用"
   claim_review_units ||..o{ completeness_assessments : "審理單元鍵"
   completeness_assessments ||..o{ claim_deadlines : "固定期限引用的齊備快照"
   claim_deadlines ||--o{ deadline_evidence : "適用的期限版本"
@@ -1774,6 +1835,7 @@ erDiagram
 |期限認定憑據|[`deadline_evidence`](#tbl-deadline_evidence)|[圖 12](#fig-12)|
 |理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
 |來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
+|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
 
 <a id="fig-13"></a>
 
@@ -2306,6 +2368,7 @@ erDiagram
 erDiagram
   direction TB
   evidence_records["evidence_records　來源憑據"]
+  external_payment_events["external_payment_events　他保付款事件"]
   organizations["organizations　組織"]
   parties["parties　主體"]
   policy_coverages["policy_coverages　承保項目"]
@@ -2324,8 +2387,8 @@ erDiagram
   }
   other_insurance_payments["other_insurance_payments　其他保險給付紀錄"] {
     uuid payment_id PK "給付通報版本鍵"
-    uuid other_id FK, UK "他保查證鍵"
-    text source_ref UK "同一來源給付的穩定參照"
+    uuid other_id FK "他保查證鍵"
+    uuid external_event_id FK, UK "固定付款事件鍵，更正不換鍵"
     numeric paid_amount "原幣給付，撤銷版為零"
     timestamptz recorded_at UK "本版登錄時間"
     text proof_kind "正本、副本或法定例外等類型"
@@ -2345,6 +2408,7 @@ erDiagram
   parties ||..o{ other_insurance_coverages : "受保或權益主體"
   evidence_records ||..o{ other_insurance_coverages : "來源憑據鍵"
   other_insurance_coverages ||..o{ other_insurance_payments : "他保查證鍵"
+  external_payment_events ||..o{ other_insurance_payments : "固定付款事件鍵，更正不換鍵"
   other_insurance_payments ||--o{ other_payment_evidence : "他保給付通報鍵"
   evidence_records ||--o{ other_payment_evidence : "來源憑據鍵"
   other_insurance_payments ||--o{ other_payment_expenses : "他保給付通報鍵"
@@ -2358,10 +2422,31 @@ erDiagram
 |其他給付憑據|[`other_payment_evidence`](#tbl-other_payment_evidence)|[圖 18c](#fig-18c)|
 |他保給付費用分攤|[`other_payment_expenses`](#tbl-other_payment_expenses)|[圖 18c](#fig-18c)|
 |來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
+|他保付款事件|[`external_payment_events`](#tbl-external_payment_events)|[圖 18d](#fig-18d)|
 |組織|[`organizations`](#tbl-organizations)|[圖 1](#fig-1)|
 |主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
 |承保項目|[`policy_coverages`](#tbl-policy_coverages)|[圖 4](#fig-4)|
 |收據明細|[`receipt_lines`](#tbl-receipt_lines)|[圖 16](#fig-16)|
+
+<a id="fig-18d"></a>
+
+### 18d　他保付款事件
+
+同一外部付款的通報、更正及撤銷共用一個事件鍵，獨立於他保契約查證版本。 [查閱欄位](#dict-18d)
+
+```mermaid
+erDiagram
+  direction TB
+  external_payment_events["external_payment_events　他保付款事件"] {
+    uuid external_event_id PK "跨版本固定付款事件鍵"
+    text issuer_ref UK "來源系統識別，區隔不同通報者"
+    text source_ref UK "該來源內固定的原始付款識別"
+  }
+```
+
+|中文名稱|資料表|完整欄位圖|
+|---|---|---|
+|他保付款事件|[`external_payment_events`](#tbl-external_payment_events)|[圖 18d](#fig-18d)|
 
 <a id="fig-19"></a>
 
@@ -2690,6 +2775,7 @@ erDiagram
     uuid run_id PK, FK "理算版本鍵"
     uuid payment_id PK, FK "他保給付通報鍵"
     numeric recognized "換算案件幣別後實際納入的金額"
+    uuid exchange_evidence_id FK "異幣換算憑據，同幣時留空"
   }
   coordination_shares["coordination_shares　跨契約責任分攤"] {
     uuid run_id PK, FK "理算版本鍵"
@@ -2720,6 +2806,7 @@ erDiagram
     text input_code FK "輸入項目代碼"
     integer item_no FK "輸入項次，回查憑據"
   }
+  evidence_records |o..o{ run_other_payments : "異幣換算憑據，同幣時留空"
   claim_calculations ||--o{ run_other_payments : "理算版本鍵"
   other_insurance_payments ||--o{ run_other_payments : "他保給付通報鍵"
   claim_calculations ||--o{ coordination_shares : "理算版本鍵"
@@ -2746,6 +2833,52 @@ erDiagram
 |來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
 |其他保險承保資料|[`other_insurance_coverages`](#tbl-other_insurance_coverages)|[圖 18c](#fig-18c)|
 |其他保險給付紀錄|[`other_insurance_payments`](#tbl-other_insurance_payments)|[圖 18c](#fig-18c)|
+
+<a id="fig-20b"></a>
+
+### 20b　分段理算與契約更正
+
+每段可另選契約年度、承保條件與計算步驟。追溯更正保留原件及各理算採用的處理方式。 [查閱欄位](#dict-20b)
+
+```mermaid
+erDiagram
+  direction TB
+  calculation_steps["calculation_steps　理算運算步驟"]
+  claim_calculations["claim_calculations　理賠理算"]
+  coverage_periods["coverage_periods　承保期間"]
+  coverage_terms["coverage_terms　承保條件歷程"]
+  evidence_records["evidence_records　來源憑據"]
+  calculation_segments["calculation_segments　理算期間明細"] {
+    uuid run_id PK, FK "理算版本鍵"
+    integer step_no PK, FK "本段對應的計算步驟"
+    uuid span_id FK "本段所屬承保期間"
+    uuid coverage_term_id FK "分段採用的承保條件版本"
+    date from_on "起算日，包含"
+    date until_on "截止日，不包含"
+  }
+  run_corrections["run_corrections　理算採用更正"] {
+    uuid run_id PK, FK "理算版本鍵"
+    uuid coverage_term_id PK, FK "更正涉及的承保條件"
+    text impact_code "本項採用的處理"
+    uuid evidence_id PK, FK "來源憑據鍵"
+  }
+  coverage_periods ||..o{ calculation_segments : "本段所屬承保期間"
+  coverage_terms ||..o{ calculation_segments : "分段採用的承保條件版本"
+  calculation_steps ||--o| calculation_segments : "理算運算步驟複合鍵"
+  claim_calculations ||--o{ run_corrections : "理算版本鍵"
+  coverage_terms ||--o{ run_corrections : "更正涉及的承保條件"
+  evidence_records ||--o{ run_corrections : "來源憑據鍵"
+```
+
+|中文名稱|資料表|完整欄位圖|
+|---|---|---|
+|理算期間明細|[`calculation_segments`](#tbl-calculation_segments)|[圖 20b](#fig-20b)|
+|理算採用更正|[`run_corrections`](#tbl-run_corrections)|[圖 20b](#fig-20b)|
+|理算運算步驟|[`calculation_steps`](#tbl-calculation_steps)|[圖 20a](#fig-20a)|
+|理賠理算|[`claim_calculations`](#tbl-claim_calculations)|[圖 19](#fig-19)|
+|承保期間|[`coverage_periods`](#tbl-coverage_periods)|[圖 4b](#fig-4b)|
+|承保條件歷程|[`coverage_terms`](#tbl-coverage_terms)|[圖 4a](#fig-4a)|
+|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
 
 <a id="fig-21"></a>
 
@@ -2988,6 +3121,48 @@ erDiagram
 |來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
 |限額帳戶|[`limit_accounts`](#tbl-limit_accounts)|[圖 7](#fig-7)|
 
+<a id="fig-22b"></a>
+
+### 22b　受益權分配決定與封存
+
+每次分配引用已封存核賠。分配可獨立更正，保留歷次權利人、期別和差額。 [查閱欄位](#dict-22b)
+
+```mermaid
+erDiagram
+  direction TB
+  claim_decisions["claim_decisions　理賠決定"]
+  evidence_records["evidence_records　來源憑據"]
+  allocation_decisions["allocation_decisions　分配決定"] {
+    uuid decision_id PK "理賠決定鍵"
+    uuid award_id FK "已核定給付的理賠決定鍵"
+    uuid prior_decision_id FK "前次分配鍵，首次留空"
+    timestamptz decided_at "判定時間，控制先後與證據截點"
+    text reviewer_ref "分配審核人，供覆核追蹤"
+    text reason_code "首次分配"
+  }
+  allocation_evidence["allocation_evidence　分配決定憑據"] {
+    uuid decision_id PK, FK "理賠決定鍵"
+    uuid evidence_id PK, FK "來源憑據鍵"
+  }
+  allocation_seals["allocation_seals　分配封存"] {
+    uuid decision_id PK, FK "理賠決定鍵"
+    timestamptz sealed_at "封存時間，禁止事後追加明細"
+  }
+  claim_decisions ||..o{ allocation_decisions : "已核定給付的理賠決定鍵"
+  allocation_decisions |o..o{ allocation_decisions : "前次分配鍵，首次留空"
+  allocation_decisions ||--o{ allocation_evidence : "理賠決定鍵"
+  evidence_records ||--o{ allocation_evidence : "來源憑據鍵"
+  allocation_decisions ||--o| allocation_seals : "理賠決定鍵"
+```
+
+|中文名稱|資料表|完整欄位圖|
+|---|---|---|
+|分配決定|[`allocation_decisions`](#tbl-allocation_decisions)|[圖 22b](#fig-22b)|
+|分配決定憑據|[`allocation_evidence`](#tbl-allocation_evidence)|[圖 22b](#fig-22b)|
+|分配封存|[`allocation_seals`](#tbl-allocation_seals)|[圖 22b](#fig-22b)|
+|理賠決定|[`claim_decisions`](#tbl-claim_decisions)|[圖 22](#fig-22)|
+|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
+
 <a id="fig-23"></a>
 
 ### 23　給付權利與義務
@@ -2997,6 +3172,7 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
+  allocation_decisions["allocation_decisions　分配決定"]
   claim_decisions["claim_decisions　理賠決定"]
   claim_review_units["claim_review_units　理賠審理單元"]
   evidence_records["evidence_records　來源憑據"]
@@ -3025,9 +3201,9 @@ erDiagram
     numeric amount "本筆理賠幣金額，用於逐筆平衡"
   }
   awarded_benefits["awarded_benefits　核定給付內容"] {
-    uuid benefit_id PK "給付鍵"
+    uuid benefit_id PK "給付鍵，連到現金期款或保費豁免"
     uuid decision_id FK, UK "理賠決定鍵"
-    text benefit_kind UK "履行方式"
+    text benefit_kind UK "履行方式，決定是否產生現金支付"
   }
   premium_waivers["premium_waivers　保費豁免"] {
     uuid benefit_id PK, FK "給付鍵"
@@ -3051,16 +3227,16 @@ erDiagram
     numeric units "贖回單位"
     numeric proceeds "理賠幣實際淨額"
   }
-  claim_decisions ||--o{ beneficiary_findings : "理賠決定鍵"
+  allocation_decisions ||--o{ beneficiary_findings : "理賠決定鍵"
   parties ||--o{ beneficiary_findings : "候選權利人"
   evidence_records ||--o{ beneficiary_finding_evidence : "來源憑據鍵"
   beneficiary_findings ||--o{ beneficiary_finding_evidence : "給付權利人認定複合鍵"
   claim_review_units ||..o{ benefit_obligations : "審理單元鍵"
   benefit_obligations ||--o{ period_rights : "給付義務鍵"
-  claim_decisions ||--o{ period_rights : "理賠決定鍵"
+  allocation_decisions ||--o{ period_rights : "理賠決定鍵"
   parties ||--o{ period_rights : "核對各受益人的權利份額"
   beneficiary_findings ||--o{ period_rights : "給付權利人認定複合鍵"
-  claim_decisions ||..o{ awarded_benefits : "理賠決定鍵"
+  allocation_decisions ||..o{ awarded_benefits : "理賠決定鍵"
   awarded_benefits ||--o{ premium_waivers : "給付鍵"
   evidence_records ||..o{ waiver_events : "來源憑據鍵"
   premium_waivers ||--o{ waiver_events : "保費豁免複合鍵"
@@ -3077,6 +3253,7 @@ erDiagram
 |保費豁免|[`premium_waivers`](#tbl-premium_waivers)|[圖 23](#fig-23)|
 |豁免狀態異動|[`waiver_events`](#tbl-waiver_events)|[圖 23](#fig-23)|
 |基金贖回|[`fund_redemptions`](#tbl-fund_redemptions)|[圖 23](#fig-23)|
+|分配決定|[`allocation_decisions`](#tbl-allocation_decisions)|[圖 22b](#fig-22b)|
 |理賠決定|[`claim_decisions`](#tbl-claim_decisions)|[圖 22](#fig-22)|
 |理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
 |來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
@@ -3216,6 +3393,64 @@ erDiagram
 |來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
 |結算調整授權|[`settlement_authorizations`](#tbl-settlement_authorizations)|[圖 26](#fig-26)|
 
+<a id="fig-25a"></a>
+
+### 25a　債權抵銷與付款前結算
+
+同一債權按來源共用額度。結算逐筆固定可付本金與利息，保留付款前的核准依據。 [查閱欄位](#dict-25a)
+
+```mermaid
+erDiagram
+  direction TB
+  benefit_allocations["benefit_allocations　給付權利人分配明細"]
+  evidence_records["evidence_records　來源憑據"]
+  parties["parties　主體"]
+  settlement_adjustments["settlement_adjustments　給付結算調整"]
+  offset_debts["offset_debts　可抵銷債權"] {
+    uuid debt_id PK "債權鍵，跨理賠項目共用"
+    uuid debtor_id FK "債務人鍵，核對抵銷對象"
+    text debt_ref UK "來源帳務系統唯一債權明細號"
+    text debt_kind "借款本金"
+    text currency_code "債權計價幣別"
+    numeric amount "可抵銷原額上限"
+    uuid evidence_id FK "來源憑據鍵"
+  }
+  offset_applications["offset_applications　債權抵銷明細"] {
+    uuid allocation_id PK, FK "權利人分配鍵"
+    text adjustment_ref PK, FK "已核准抵銷調整行，金額取自該行"
+    uuid debt_id FK "實際清償的債權鍵"
+    date effective_on "抵銷生效日，切分計息本金"
+  }
+  settlements["settlements　結算核准"] {
+    uuid settlement_id PK "一次核准批次鍵"
+    timestamptz approved_at "結算核准時點"
+    text approver_ref "核准人識別，追溯責任"
+  }
+  settlement_items["settlement_items　結算明細"] {
+    uuid settlement_id PK, FK "結算批次鍵"
+    uuid allocation_id PK, FK "權利人分配鍵"
+    numeric principal_open "核准時未付本金快照"
+    numeric interest_open "核准時未付利息快照，獨立於本金"
+  }
+  parties ||..o{ offset_debts : "債務人鍵，核對抵銷對象"
+  evidence_records ||..o{ offset_debts : "來源憑據鍵"
+  offset_debts ||..o{ offset_applications : "實際清償的債權鍵"
+  settlement_adjustments ||--o| offset_applications : "給付結算調整複合鍵"
+  settlements ||--o{ settlement_items : "結算批次鍵"
+  benefit_allocations ||--o{ settlement_items : "權利人分配鍵"
+```
+
+|中文名稱|資料表|完整欄位圖|
+|---|---|---|
+|可抵銷債權|[`offset_debts`](#tbl-offset_debts)|[圖 25a](#fig-25a)|
+|債權抵銷明細|[`offset_applications`](#tbl-offset_applications)|[圖 25a](#fig-25a)|
+|結算核准|[`settlements`](#tbl-settlements)|[圖 25a](#fig-25a)|
+|結算明細|[`settlement_items`](#tbl-settlement_items)|[圖 25a](#fig-25a)|
+|給付權利人分配明細|[`benefit_allocations`](#tbl-benefit_allocations)|[圖 24](#fig-24)|
+|來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
+|主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
+|給付結算調整|[`settlement_adjustments`](#tbl-settlement_adjustments)|[圖 24](#fig-24)|
+
 <a id="fig-26"></a>
 
 ### 26　付款與退匯
@@ -3228,6 +3463,7 @@ erDiagram
   benefit_allocations["benefit_allocations　給付權利人分配明細"]
   evidence_records["evidence_records　來源憑據"]
   parties["parties　主體"]
+  settlement_items["settlement_items　結算明細"]
   settlement_authorizations["settlement_authorizations　結算調整授權"] {
     text authorization_ref PK "授權交易鍵"
     uuid allocation_id FK "權利人分配鍵"
@@ -3252,10 +3488,11 @@ erDiagram
     numeric requested_amount "指令金額"
   }
   instruction_lines["instruction_lines　付款指示明細"] {
-    uuid instruction_id PK, FK "指令鍵"
+    uuid instruction_id PK, FK "指令鍵，付款前辨認已送出的請求"
     uuid allocation_id PK, FK "權利人分配鍵"
     numeric reserved_amount "理賠幣占用額"
     numeric interest_amount "預占中的利息部分"
+    uuid settlement_id FK "付款採用的結算批次"
   }
   payment_events["payment_events　付款狀態異動"] {
     uuid instruction_id PK, FK "管理對象"
@@ -3295,7 +3532,8 @@ erDiagram
   payment_instructions ||--o| fx_confirmations : "指令鍵"
   evidence_records ||..o{ fx_confirmations : "來源憑據鍵"
   parties ||..o{ payment_instructions : "指定收款人"
-  payment_instructions ||--o{ instruction_lines : "指令鍵"
+  settlement_items ||..o{ instruction_lines : "結算明細複合鍵"
+  payment_instructions ||--o{ instruction_lines : "指令鍵，付款前辨認已送出的請求"
   benefit_allocations ||--o{ instruction_lines : "權利人分配鍵"
   payment_instructions ||--o{ payment_events : "管理對象"
   payment_instructions ||..o| payouts : "支付指令"
@@ -3320,6 +3558,7 @@ erDiagram
 |給付權利人分配明細|[`benefit_allocations`](#tbl-benefit_allocations)|[圖 24](#fig-24)|
 |來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
 |主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
+|結算明細|[`settlement_items`](#tbl-settlement_items)|[圖 25a](#fig-25a)|
 
 <a id="fig-26a"></a>
 
@@ -3362,8 +3601,8 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
+  allocation_decisions["allocation_decisions　分配決定"]
   benefit_allocations["benefit_allocations　給付權利人分配明細"]
-  claim_decisions["claim_decisions　理賠決定"]
   claim_review_units["claim_review_units　理賠審理單元"]
   evidence_records["evidence_records　來源憑據"]
   instruction_lines["instruction_lines　付款指示明細"]
@@ -3420,14 +3659,14 @@ erDiagram
   claim_review_units ||..o{ claim_recoveries : "審理單元鍵"
   parties ||..o{ claim_recoveries : "相對人"
   claim_recoveries ||--o| decision_recoveries : "應收鍵"
-  claim_decisions ||..o{ decision_recoveries : "理賠決定鍵"
+  allocation_decisions ||..o{ decision_recoveries : "理賠決定鍵"
   claim_recoveries ||--o{ recovery_sources : "應收鍵"
   payout_lines ||--o{ recovery_sources : "實付明細複合鍵"
-  claim_decisions ||..o{ decision_offsets : "理賠決定鍵"
+  allocation_decisions ||..o{ decision_offsets : "理賠決定鍵"
   settlement_adjustments ||--o| decision_offsets : "給付結算調整複合鍵"
   evidence_records ||--o{ collection_authorities : "來源憑據鍵"
   instruction_lines ||--o{ collection_authorities : "付款指示明細複合鍵"
-  claim_decisions ||--o{ recovery_releases : "理賠決定鍵"
+  allocation_decisions ||--o{ recovery_releases : "理賠決定鍵"
   claim_recoveries ||--o{ recovery_releases : "原追收"
   benefit_allocations ||--o{ recovery_releases : "權利人分配鍵"
   recovery_sources ||--o{ recovery_releases : "追收來源複合鍵"
@@ -3446,14 +3685,41 @@ erDiagram
 |追收沖銷|[`recovery_releases`](#tbl-recovery_releases)|[圖 27](#fig-27)|
 |理賠回收款實收|[`recovery_receipts`](#tbl-recovery_receipts)|[圖 27](#fig-27)|
 |回收款分攤|[`recovery_applications`](#tbl-recovery_applications)|[圖 27](#fig-27)|
+|分配決定|[`allocation_decisions`](#tbl-allocation_decisions)|[圖 22b](#fig-22b)|
 |給付權利人分配明細|[`benefit_allocations`](#tbl-benefit_allocations)|[圖 24](#fig-24)|
-|理賠決定|[`claim_decisions`](#tbl-claim_decisions)|[圖 22](#fig-22)|
 |理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
 |來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
 |付款指示明細|[`instruction_lines`](#tbl-instruction_lines)|[圖 26](#fig-26)|
 |主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
 |實付明細|[`payout_lines`](#tbl-payout_lines)|[圖 26](#fig-26)|
 |給付結算調整|[`settlement_adjustments`](#tbl-settlement_adjustments)|[圖 24](#fig-24)|
+
+<a id="fig-27a"></a>
+
+### 27a　未付權利移轉
+
+逐行配對原分配的未付沖減及新取得的本金，一次移轉可以分給多人。 [查閱欄位](#dict-27a)
+
+```mermaid
+erDiagram
+  direction TB
+  benefit_allocations["benefit_allocations　給付權利人分配明細"]
+  decision_offsets["decision_offsets　改判沖減"]
+  entitlement_transfers["entitlement_transfers　未付權利移轉明細"] {
+    uuid allocation_id PK, FK "權利人分配鍵"
+    text adjustment_ref PK, FK "未付本金沖減行"
+    uuid destination_id PK, FK "承接權利的新分配鍵"
+    numeric amount "該筆移轉金額，供多對多對帳"
+  }
+  benefit_allocations ||--o{ entitlement_transfers : "承接權利的新分配鍵"
+  decision_offsets ||--o{ entitlement_transfers : "改判沖減複合鍵"
+```
+
+|中文名稱|資料表|完整欄位圖|
+|---|---|---|
+|未付權利移轉明細|[`entitlement_transfers`](#tbl-entitlement_transfers)|[圖 27a](#fig-27a)|
+|給付權利人分配明細|[`benefit_allocations`](#tbl-benefit_allocations)|[圖 24](#fig-24)|
+|改判沖減|[`decision_offsets`](#tbl-decision_offsets)|[圖 27](#fig-27)|
 
 <a id="fig-28"></a>
 
@@ -3658,6 +3924,7 @@ erDiagram
 |[`other_insurance_payments`](#tbl-other_insurance_payments)|其他保險給付紀錄|[圖 18c](#fig-18c)|[3NF](#nf-18c)|
 |[`other_payment_evidence`](#tbl-other_payment_evidence)|其他給付憑據|[圖 18c](#fig-18c)|[3NF](#nf-18c)|
 |[`other_payment_expenses`](#tbl-other_payment_expenses)|他保給付費用分攤|[圖 18c](#fig-18c)|[3NF](#nf-18c)|
+|[`external_payment_events`](#tbl-external_payment_events)|他保付款事件|[圖 18d](#fig-18d)|[3NF](#nf-18d)|
 |[`claim_calculations`](#tbl-claim_calculations)|理賠理算|[圖 19](#fig-19)|[3NF](#nf-19)|
 |[`run_basis_dates`](#tbl-run_basis_dates)|理算基準日|[圖 19](#fig-19)|[3NF](#nf-19)|
 |[`run_coverage_terms`](#tbl-run_coverage_terms)|理算採用承保條件|[圖 19](#fig-19)|[3NF](#nf-19)|
@@ -3688,6 +3955,8 @@ erDiagram
 |[`calculation_steps`](#tbl-calculation_steps)|理算運算步驟|[圖 20a](#fig-20a)|[3NF](#nf-20a)|
 |[`step_dependencies`](#tbl-step_dependencies)|理算步驟相依|[圖 20a](#fig-20a)|[3NF](#nf-20a)|
 |[`step_inputs`](#tbl-step_inputs)|理算步驟原始輸入|[圖 20a](#fig-20a)|[3NF](#nf-20a)|
+|[`calculation_segments`](#tbl-calculation_segments)|理算期間明細|[圖 20b](#fig-20b)|[3NF](#nf-20b)|
+|[`run_corrections`](#tbl-run_corrections)|理算採用更正|[圖 20b](#fig-20b)|[3NF](#nf-20b)|
 |[`review_candidates`](#tbl-review_candidates)|候選手術|[圖 21](#fig-21)|[3NF](#nf-21)|
 |[`candidate_results`](#tbl-candidate_results)|候選手術處理結果|[圖 21](#fig-21)|[3NF](#nf-21)|
 |[`run_reviews`](#tbl-run_reviews)|理算覆核|[圖 21](#fig-21)|[3NF](#nf-21)|
@@ -3704,6 +3973,9 @@ erDiagram
 |[`limit_hold_events`](#tbl-limit_hold_events)|額度保留異動|[圖 22a](#fig-22a)|[3NF](#nf-22a)|
 |[`coverage_amount_movements`](#tbl-coverage_amount_movements)|承保金額異動|[圖 22a](#fig-22a)|[3NF](#nf-22a)|
 |[`decision_effects`](#tbl-decision_effects)|給付引致承保效力異動|[圖 22a](#fig-22a)|[3NF](#nf-22a)|
+|[`allocation_decisions`](#tbl-allocation_decisions)|分配決定|[圖 22b](#fig-22b)|[3NF](#nf-22b)|
+|[`allocation_evidence`](#tbl-allocation_evidence)|分配決定憑據|[圖 22b](#fig-22b)|[3NF](#nf-22b)|
+|[`allocation_seals`](#tbl-allocation_seals)|分配封存|[圖 22b](#fig-22b)|[3NF](#nf-22b)|
 |[`beneficiary_findings`](#tbl-beneficiary_findings)|給付權利人認定|[圖 23](#fig-23)|[3NF](#nf-23)|
 |[`beneficiary_finding_evidence`](#tbl-beneficiary_finding_evidence)|給付權利認定憑據|[圖 23](#fig-23)|[3NF](#nf-23)|
 |[`benefit_obligations`](#tbl-benefit_obligations)|保險給付義務|[圖 23](#fig-23)|[3NF](#nf-23)|
@@ -3721,6 +3993,10 @@ erDiagram
 |[`interest_suspensions`](#tbl-interest_suspensions)|停計期間|[圖 25](#fig-25)|[3NF](#nf-25)|
 |[`interest_segments`](#tbl-interest_segments)|計息區段|[圖 25](#fig-25)|[3NF](#nf-25)|
 |[`late_interest_decisions`](#tbl-late_interest_decisions)|遲延利息核定|[圖 25](#fig-25)|[3NF](#nf-25)|
+|[`offset_debts`](#tbl-offset_debts)|可抵銷債權|[圖 25a](#fig-25a)|[3NF](#nf-25a)|
+|[`offset_applications`](#tbl-offset_applications)|債權抵銷明細|[圖 25a](#fig-25a)|[3NF](#nf-25a)|
+|[`settlements`](#tbl-settlements)|結算核准|[圖 25a](#fig-25a)|[3NF](#nf-25a)|
+|[`settlement_items`](#tbl-settlement_items)|結算明細|[圖 25a](#fig-25a)|[3NF](#nf-25a)|
 |[`settlement_authorizations`](#tbl-settlement_authorizations)|結算調整授權|[圖 26](#fig-26)|[3NF](#nf-26)|
 |[`fx_confirmations`](#tbl-fx_confirmations)|匯率確認|[圖 26](#fig-26)|[3NF](#nf-26)|
 |[`payment_instructions`](#tbl-payment_instructions)|付款指示|[圖 26](#fig-26)|[3NF](#nf-26)|
@@ -3739,6 +4015,7 @@ erDiagram
 |[`recovery_releases`](#tbl-recovery_releases)|追收沖銷|[圖 27](#fig-27)|[3NF](#nf-27)|
 |[`recovery_receipts`](#tbl-recovery_receipts)|理賠回收款實收|[圖 27](#fig-27)|[3NF](#nf-27)|
 |[`recovery_applications`](#tbl-recovery_applications)|回收款分攤|[圖 27](#fig-27)|[3NF](#nf-27)|
+|[`entitlement_transfers`](#tbl-entitlement_transfers)|未付權利移轉明細|[圖 27a](#fig-27a)|[3NF](#nf-27a)|
 |[`review_cases`](#tbl-review_cases)|審查事項|[圖 28](#fig-28)|[3NF](#nf-28)|
 |[`review_evidence`](#tbl-review_evidence)|審查憑據|[圖 28](#fig-28)|[3NF](#nf-28)|
 |[`review_decisions`](#tbl-review_decisions)|審查所涉原決定|[圖 28](#fig-28)|[3NF](#nf-28)|
@@ -5318,12 +5595,18 @@ erDiagram
 
 理賠應備文件，審理單元的一項文件要求
 
+僅新增。PK `(requirement_id)`UK `(review_unit_id, requirement_ref)`
+
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `requirement_id` | uuid | 是 | 追溯同一項要求 |
-| `review_unit_id` | uuid | 是 | 審理單元鍵 |
-| `requirement_ref` | text | 是 | 在審理單元內識別需求與補件輪次 |
-| `requested_at` | timestamptz | 是 | 確定本次補件何時提出 |
+| `requirement_id` | `uuid` | 是 | 追溯同一項要求 |
+| `review_unit_id` | `uuid` | 是 | 審理單元鍵 |
+| `requirement_ref` | `text` | 是 | 在審理單元內識別需求與補件輪次 |
+| `requested_at` | `timestamptz` | 是 | 確定本次補件何時提出 |
+| `beneficiary_id` | `uuid` | 否 | 權利人鍵，留空代表全項共用 |
+
+- `(beneficiary_id)` → [`parties` 主體](#tbl-parties)
+- `(review_unit_id)` → [`claim_review_units` 理賠審理單元](#tbl-claim_review_units)
 
 <a id="tbl-requirement_assessments"></a>
 
@@ -5356,13 +5639,19 @@ erDiagram
 
 理賠文件齊備認定，一個審理單元的一次判斷
 
+僅新增。PK `(completeness_id)`UK `(review_unit_id, assessed_at)`
+
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `completeness_id` | uuid | 是 | 固定期限引用的齊備快照 |
-| `review_unit_id` | uuid | 是 | 審理單元鍵 |
-| `assessed_at` | timestamptz | 是 | 按時間取得當時有效認定 |
-| `complete_on` | date, | 否 | 視為齊備之日，空值表示尚未齊備 |
-| `assessor_ref` | text | 是 | 認定人或規則服務 |
+| `completeness_id` | `uuid` | 是 | 固定期限引用的齊備快照 |
+| `review_unit_id` | `uuid` | 是 | 審理單元鍵 |
+| `assessed_at` | `timestamptz` | 是 | 按時間取得當時有效認定 |
+| `complete_on` | `date` | 否 | 視為齊備之日，空值表示尚未齊備 |
+| `assessor_ref` | `text` | 是 | 認定人或規則服務 |
+| `beneficiary_id` | `uuid` | 否 | 權利人鍵，留空代表全項共用 |
+
+- `(beneficiary_id)` → [`parties` 主體](#tbl-parties)
+- `(review_unit_id)` → [`claim_review_units` 理賠審理單元](#tbl-claim_review_units)
 
 <a id="tbl-claim_deadlines"></a>
 
@@ -6146,18 +6435,19 @@ erDiagram
 
 依原件記錄其他保單及實際給付。順位、收據及分攤金額可逐筆回查。
 
-僅新增。PK `(payment_id)`UK `(other_id, source_ref, recorded_at)`
+僅新增。PK `(payment_id)`UK `(external_event_id, recorded_at)`
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
 | `payment_id` | `uuid` | 是 | 給付通報版本鍵 |
 | `other_id` | `uuid` | 是 | 他保查證鍵 |
-| `source_ref` | `text` | 是 | 同一來源給付的穩定參照 |
+| `external_event_id` | `uuid` | 是 | 固定付款事件鍵，更正不換鍵 |
 | `paid_amount` | `numeric(22,4)` | 是 | 原幣給付，撤銷版為零 |
 | `recorded_at` | `timestamptz` | 是 | 本版登錄時間 |
 | `proof_kind` | `text` | 是 | 正本、副本或法定例外等類型 |
 
 - `(other_id)` → [`other_insurance_coverages` 其他保險承保資料](#tbl-other_insurance_coverages)
+- `(external_event_id)` → [`external_payment_events` 他保付款事件](#tbl-external_payment_events)
 
 <a id="tbl-other_payment_evidence"></a>
 
@@ -6192,6 +6482,25 @@ erDiagram
 
 - `(payment_id)` → [`other_insurance_payments` 其他保險給付紀錄](#tbl-other_insurance_payments)
 - `(receipt_ref, line_no)` → [`receipt_lines` 收據明細](#tbl-receipt_lines)
+
+<a id="dict-18d"></a>
+
+### 18d　他保付款事件
+
+<a id="tbl-external_payment_events"></a>
+
+#### `external_payment_events`　他保付款事件
+
+同一外部付款的通報、更正及撤銷共用一個事件鍵，獨立於他保契約查證版本。
+
+僅新增。PK `(external_event_id)`UK `(issuer_ref, source_ref)`
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `external_event_id` | `uuid` | 是 | 跨版本固定付款事件鍵 |
+| `issuer_ref` | `text` | 是 | 來源系統識別，區隔不同通報者 |
+| `source_ref` | `text` | 是 | 該來源內固定的原始付款識別 |
+
 
 <a id="dict-19"></a>
 
@@ -6644,7 +6953,9 @@ erDiagram
 | `run_id` | `uuid` | 是 | 理算版本鍵，固定採用依據 |
 | `payment_id` | `uuid` | 是 | 他保給付通報鍵 |
 | `recognized` | `numeric(22,4)` | 是 | 換算案件幣別後實際納入的金額 |
+| `exchange_evidence_id` | `uuid` | 否 | 異幣換算憑據，同幣時留空 |
 
+- `(exchange_evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
 - `(run_id)` → [`claim_calculations` 理賠理算](#tbl-claim_calculations)
 - `(payment_id)` → [`other_insurance_payments` 其他保險給付紀錄](#tbl-other_insurance_payments)
 
@@ -6725,6 +7036,50 @@ erDiagram
 
 - `(run_id, step_no)` → [`calculation_steps` 理算運算步驟](#tbl-calculation_steps)
 - `(run_id, input_code, item_no)` → [`calculation_inputs` 理算輸入](#tbl-calculation_inputs)
+
+<a id="dict-20b"></a>
+
+### 20b　分段理算與契約更正
+
+<a id="tbl-calculation_segments"></a>
+
+#### `calculation_segments`　理算期間明細
+
+每段可另選契約年度、承保條件與計算步驟。追溯更正保留原件及各理算採用的處理方式。
+
+僅新增。PK `(run_id, step_no)`
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `run_id` | `uuid` | 是 | 理算鍵 |
+| `step_no` | `int4` | 是 | 本段對應的計算步驟 |
+| `span_id` | `uuid` | 是 | 本段所屬承保期間 |
+| `coverage_term_id` | `uuid` | 是 | 分段採用的承保條件版本 |
+| `from_on` | `date` | 是 | 起算日，包含 |
+| `until_on` | `date` | 是 | 截止日，不包含 |
+
+- `(span_id)` → [`coverage_periods` 承保期間](#tbl-coverage_periods)
+- `(coverage_term_id)` → [`coverage_terms` 承保條件歷程](#tbl-coverage_terms)
+- `(run_id, step_no)` → [`calculation_steps` 理算運算步驟](#tbl-calculation_steps)
+
+<a id="tbl-run_corrections"></a>
+
+#### `run_corrections`　理算採用更正
+
+每段可另選契約年度、承保條件與計算步驟。追溯更正保留原件及各理算採用的處理方式。
+
+僅新增。PK `(run_id, coverage_term_id, evidence_id)`
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `run_id` | `uuid` | 是 | 理算版本鍵，固定採用依據 |
+| `coverage_term_id` | `uuid` | 是 | 更正涉及的承保條件 |
+| `impact_code` | `text` | 是 | 本項採用的處理，例如退費或調整保額 |
+| `evidence_id` | `uuid` | 是 | 來源憑據鍵，回查約定或查證原件 |
+
+- `(run_id)` → [`claim_calculations` 理賠理算](#tbl-claim_calculations)
+- `(coverage_term_id)` → [`coverage_terms` 承保條件歷程](#tbl-coverage_terms)
+- `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
 
 <a id="dict-21"></a>
 
@@ -7023,6 +7378,61 @@ erDiagram
 - `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
 - `(coverage_id, effective_on, recorded_at)` → [`coverage_effectivity` 承保效力異動](#tbl-coverage_effectivity)
 
+<a id="dict-22b"></a>
+
+### 22b　受益權分配決定與封存
+
+<a id="tbl-allocation_decisions"></a>
+
+#### `allocation_decisions`　分配決定
+
+每次分配引用已封存核賠。分配可獨立更正，保留歷次權利人、期別和差額。
+
+僅新增。PK `(decision_id)`
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `decision_id` | `uuid` | 是 | 分配決定鍵，與核賠鍵分屬不同關係 |
+| `award_id` | `uuid` | 是 | 已核定給付的理賠決定鍵 |
+| `prior_decision_id` | `uuid` | 否 | 前次分配鍵，首次留空 |
+| `decided_at` | `timestamptz` | 是 | 判定時間，控制先後與證據截點 |
+| `reviewer_ref` | `text` | 是 | 分配審核人，供覆核追蹤 |
+| `reason_code` | `text` | 是 | 首次分配、失權、權利移轉或改判等原因 |
+
+- `(award_id)` → [`claim_decisions` 理賠決定](#tbl-claim_decisions)
+- `(prior_decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
+
+<a id="tbl-allocation_evidence"></a>
+
+#### `allocation_evidence`　分配決定憑據
+
+每次分配引用已封存核賠。分配可獨立更正，保留歷次權利人、期別和差額。
+
+僅新增。PK `(decision_id, evidence_id)`
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `decision_id` | `uuid` | 是 | 分配決定鍵 |
+| `evidence_id` | `uuid` | 是 | 來源憑據鍵，回查約定或查證原件 |
+
+- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
+- `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
+
+<a id="tbl-allocation_seals"></a>
+
+#### `allocation_seals`　分配封存
+
+每次分配引用已封存核賠。分配可獨立更正，保留歷次權利人、期別和差額。
+
+僅新增。PK `(decision_id)`
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `decision_id` | `uuid` | 是 | 完成逐人逐期核對的分配鍵 |
+| `sealed_at` | `timestamptz` | 是 | 封存時間，禁止事後追加明細 |
+
+- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
+
 <a id="dict-23"></a>
 
 ### 23　給付權利與義務
@@ -7031,20 +7441,20 @@ erDiagram
 
 #### `beneficiary_findings`　給付權利人認定
 
-一次核定對一位候選權利人的認定
+一次分配對一位候選權利人的認定
 
-僅新增，保留原紀錄。PK `(decision_id, beneficiary_id)`
+僅新增。PK `(decision_id, beneficiary_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
-|---|---|---|---|---|
-| `decision_id` PK FK | `uuid` | 是 | 理賠決定鍵 | 改判時保留各版認定 |
-| `beneficiary_id` PK FK | `uuid` | 是 | 候選權利人 | 區別實際有權者與未獲分配者 |
-| `basis_code` | `text` | 是 | 取得權利依據 | 辨別指定、法定繼承或本人受領 |
-| `result_code` | `text` | 是 | 權利結論 | 保留有權、放棄與失格紀錄 |
-| `right_amount` | `numeric(22,4)` | 否 | 本版現金權利本金 | 逐人核對重新分配與追補，非現金或無權留空 |
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `decision_id` | `uuid` | 是 | 分配決定鍵，透過分配主檔的 award_id 回查核賠 |
+| `beneficiary_id` | `uuid` | 是 | 候選權利人，區別實際有權者與未獲分配者 |
+| `basis_code` | `text` | 是 | 取得權利依據，辨別指定、法定繼承或本人受領 |
+| `result_code` | `text` | 是 | 權利結論，保留有權、放棄與失格紀錄 |
+| `right_amount` | `numeric(22,4)` | 否 | 本版現金權利本金，逐人核對重新分配與追補，非現金或無權留空 |
 
-- `(decision_id)` → `claim_decisions(decision_id)`
-- `(beneficiary_id)` → `parties(party_id)`
+- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
+- `(beneficiary_id)` → [`parties` 主體](#tbl-parties)
 
 <a id="tbl-beneficiary_finding_evidence"></a>
 
@@ -7052,16 +7462,16 @@ erDiagram
 
 一筆權利認定引用的一份憑據
 
-僅新增，保留原紀錄。PK `(decision_id, beneficiary_id, evidence_id)`
+僅新增。PK `(decision_id, beneficiary_id, evidence_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
-|---|---|---|---|---|
-| `decision_id` PK FK | `uuid` | 是 | 理賠決定鍵 | 區分改判前後所採證明 |
-| `beneficiary_id` PK FK | `uuid` | 是 | 候選權利人 | 避免在不同繼承人間錯用文件 |
-| `evidence_id` PK FK | `uuid` | 是 | 憑據鍵 | 該權利人的指定、身分或放棄證明 |
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `decision_id` | `uuid` | 是 | 分配決定鍵，透過分配主檔的 award_id 回查核賠 |
+| `beneficiary_id` | `uuid` | 是 | 候選權利人，避免在不同繼承人間錯用文件 |
+| `evidence_id` | `uuid` | 是 | 憑據鍵，該權利人的指定、身分或放棄證明 |
 
-- `(evidence_id)` → `evidence_records(evidence_id)`
-- `(decision_id, beneficiary_id)` → `beneficiary_findings(decision_id, beneficiary_id)`
+- `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
+- `(decision_id, beneficiary_id)` → [`beneficiary_findings` 給付權利人認定](#tbl-beneficiary_findings)
 
 <a id="tbl-benefit_obligations"></a>
 
@@ -7081,28 +7491,35 @@ erDiagram
 
 本版每位受益人每項義務的完整本金
 
+僅新增。PK `(decision_id, beneficiary_id, obligation_id)`
+
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `decision_id` | uuid | 是 | 理賠決定鍵 |
-| `beneficiary_id` | uuid | 是 | 核對各受益人的權利份額 |
-| `obligation_id` | uuid | 是 | 給付義務鍵 |
-| `amount` | numeric(22,4) | 是 | 本筆理賠幣金額，用於逐筆平衡 |
+| `decision_id` | `uuid` | 是 | 分配決定鍵，透過分配主檔的 award_id 回查核賠 |
+| `beneficiary_id` | `uuid` | 是 | 核對各受益人的權利份額 |
+| `obligation_id` | `uuid` | 是 | 給付義務鍵 |
+| `amount` | `numeric(22,4)` | 是 | 本筆理賠幣金額，用於逐筆平衡 |
+
+- `(obligation_id)` → [`benefit_obligations` 保險給付義務](#tbl-benefit_obligations)
+- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
+- `(beneficiary_id)` → [`parties` 主體](#tbl-parties)
+- `(decision_id, beneficiary_id)` → [`beneficiary_findings` 給付權利人認定](#tbl-beneficiary_findings)
 
 <a id="tbl-awarded_benefits"></a>
 
 #### `awarded_benefits`　核定給付內容
 
-核定給付內容，一次理賠決定的一種履行方式
+分配給付內容，一次分配決定的一種履行方式
 
-僅新增，保留原紀錄。PK `(benefit_id)`　UK `(decision_id, benefit_kind)`
+僅新增。PK `(benefit_id)`UK `(decision_id, benefit_kind)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
-|---|---|---|---|---|
-| `benefit_id` PK | `uuid` | 是 | 給付鍵 | 連到現金期款或保費豁免 |
-| `decision_id` FK UK | `uuid` | 是 | 理賠決定鍵 | 改判時不覆寫舊義務 |
-| `benefit_kind` UK | `text` | 是 | 履行方式 | 決定是否產生現金支付 |
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `benefit_id` | `uuid` | 是 | 給付鍵，連到現金期款或保費豁免 |
+| `decision_id` | `uuid` | 是 | 分配決定鍵，透過分配主檔的 award_id 回查核賠 |
+| `benefit_kind` | `text` | 是 | 履行方式，決定是否產生現金支付 |
 
-- `(decision_id)` → `claim_decisions(decision_id)`
+- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
 
 <a id="tbl-premium_waivers"></a>
 
@@ -7316,6 +7733,82 @@ erDiagram
 | `reason` | text | 否 | 調整或否決時必填 |
 | `authorization_ref` | text | 否 | 有差額才連結入帳授權 |
 
+<a id="dict-25a"></a>
+
+### 25a　債權抵銷與付款前結算
+
+<a id="tbl-offset_debts"></a>
+
+#### `offset_debts`　可抵銷債權
+
+同一債權按來源共用額度。結算逐筆固定可付本金與利息，保留付款前的核准依據。
+
+僅新增。PK `(debt_id)`UK `(debt_ref)`
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `debt_id` | `uuid` | 是 | 債權鍵，跨理賠項目共用 |
+| `debtor_id` | `uuid` | 是 | 債務人鍵，核對抵銷對象 |
+| `debt_ref` | `text` | 是 | 來源帳務系統唯一債權明細號，含來源及本金或利息分項 |
+| `debt_kind` | `text` | 是 | 借款本金、借款利息或欠繳保費等類別 |
+| `currency_code` | `text` | 是 | 債權計價幣別 |
+| `amount` | `numeric(22,4)` | 是 | 可抵銷原額上限 |
+| `evidence_id` | `uuid` | 是 | 來源憑據鍵，回查約定或查證原件 |
+
+- `(debtor_id)` → [`parties` 主體](#tbl-parties)
+- `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
+
+<a id="tbl-offset_applications"></a>
+
+#### `offset_applications`　債權抵銷明細
+
+同一債權按來源共用額度。結算逐筆固定可付本金與利息，保留付款前的核准依據。
+
+僅新增。PK `(allocation_id, adjustment_ref)`
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `allocation_id` | `uuid` | 是 | 被扣抵的分配鍵 |
+| `adjustment_ref` | `text` | 是 | 已核准抵銷調整行，金額取自該行 |
+| `debt_id` | `uuid` | 是 | 實際清償的債權鍵 |
+| `effective_on` | `date` | 是 | 抵銷生效日，切分計息本金 |
+
+- `(debt_id)` → [`offset_debts` 可抵銷債權](#tbl-offset_debts)
+- `(allocation_id, adjustment_ref)` → [`settlement_adjustments` 給付結算調整](#tbl-settlement_adjustments)
+
+<a id="tbl-settlements"></a>
+
+#### `settlements`　結算核准
+
+同一債權按來源共用額度。結算逐筆固定可付本金與利息，保留付款前的核准依據。
+
+僅新增。PK `(settlement_id)`
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `settlement_id` | `uuid` | 是 | 一次核准批次鍵 |
+| `approved_at` | `timestamptz` | 是 | 結算核准時點 |
+| `approver_ref` | `text` | 是 | 核准人識別，追溯責任 |
+
+
+<a id="tbl-settlement_items"></a>
+
+#### `settlement_items`　結算明細
+
+同一債權按來源共用額度。結算逐筆固定可付本金與利息，保留付款前的核准依據。
+
+僅新增。PK `(settlement_id, allocation_id)`
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `settlement_id` | `uuid` | 是 | 結算批次鍵 |
+| `allocation_id` | `uuid` | 是 | 可支付的分配行 |
+| `principal_open` | `numeric(22,4)` | 是 | 核准時未付本金快照，含已核准扣項 |
+| `interest_open` | `numeric(22,4)` | 是 | 核准時未付利息快照，獨立於本金 |
+
+- `(settlement_id)` → [`settlements` 結算核准](#tbl-settlements)
+- `(allocation_id)` → [`benefit_allocations` 給付權利人分配明細](#tbl-benefit_allocations)
+
 <a id="dict-26"></a>
 
 ### 26　付款與退匯
@@ -7384,17 +7877,19 @@ erDiagram
 
 一筆指令預定沖銷的一筆分配
 
-僅新增，保留原紀錄。PK `(instruction_id, allocation_id)`
+僅新增。PK `(instruction_id, allocation_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
-|---|---|---|---|---|
-| `instruction_id` PK FK | `uuid` | 是 | 指令鍵 | 付款前辨認已送出的請求 |
-| `allocation_id` PK FK | `uuid` | 是 | 權利人分配鍵 | 避免其他交易重複指派同一資金 |
-| `reserved_amount` | `numeric(22,4)` | 是 | 理賠幣占用額 | 計算尚可安排的支付 |
-| `interest_amount` | `numeric(22,4)` | 是 | 預占中的利息部分 | 決定實付本金，純本金填零 |
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `instruction_id` | `uuid` | 是 | 指令鍵，付款前辨認已送出的請求 |
+| `allocation_id` | `uuid` | 是 | 權利人分配鍵，避免其他交易重複指派同一資金 |
+| `reserved_amount` | `numeric(22,4)` | 是 | 理賠幣占用額，計算尚可安排的支付 |
+| `interest_amount` | `numeric(22,4)` | 是 | 預占中的利息部分，決定實付本金，純本金填零 |
+| `settlement_id` | `uuid` | 是 | 付款採用的結算批次，須與分配行成對 |
 
-- `(instruction_id)` → `payment_instructions(instruction_id)`
-- `(allocation_id)` → `benefit_allocations(allocation_id)`
+- `(settlement_id, allocation_id)` → [`settlement_items` 結算明細](#tbl-settlement_items)
+- `(instruction_id)` → [`payment_instructions` 付款指示](#tbl-payment_instructions)
+- `(allocation_id)` → [`benefit_allocations` 給付權利人分配明細](#tbl-benefit_allocations)
 
 <a id="tbl-payment_events"></a>
 
@@ -7537,15 +8032,15 @@ erDiagram
 
 一筆溢付應收的改判依據
 
-僅新增，保留原紀錄。PK `(recovery_id)`
+僅新增。PK `(recovery_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
-|---|---|---|---|---|
-| `recovery_id` PK FK | `uuid` | 是 | 應收鍵 | 追查返還人、金額及分次實收 |
-| `decision_id` FK | `uuid` | 是 | 理賠決定鍵 | 一項改判可向多人追收 |
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `recovery_id` | `uuid` | 是 | 應收鍵，追查返還人、金額及分次實收 |
+| `decision_id` | `uuid` | 是 | 分配決定鍵，透過分配主檔的 award_id 回查核賠 |
 
-- `(recovery_id)` → `claim_recoveries(recovery_id)`
-- `(decision_id)` → `claim_decisions(decision_id)`
+- `(recovery_id)` → [`claim_recoveries` 理賠回收](#tbl-claim_recoveries)
+- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
 
 <a id="tbl-recovery_sources"></a>
 
@@ -7571,16 +8066,16 @@ erDiagram
 
 降額改判取消的未付本金
 
-僅新增，保留原紀錄。PK `(allocation_id, adjustment_ref)`
+僅新增。PK `(allocation_id, adjustment_ref)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
-|---|---|---|---|---|
-| `allocation_id` PK FK | `uuid` | 是 | 權利人分配鍵 | 定位被調減的舊款項 |
-| `adjustment_ref` PK FK | `text` | 是 | 沖減明細鍵 | 連同分配鍵識別負向加減款 |
-| `decision_id` FK | `uuid` | 是 | 理賠決定鍵 | 區分尚未支付的減額與已付追收 |
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `allocation_id` | `uuid` | 是 | 權利人分配鍵，定位被調減的舊款項 |
+| `adjustment_ref` | `text` | 是 | 沖減明細鍵，連同分配鍵識別負向加減款 |
+| `decision_id` | `uuid` | 是 | 分配決定鍵，透過分配主檔的 award_id 回查核賠 |
 
-- `(decision_id)` → `claim_decisions(decision_id)`
-- `(allocation_id, adjustment_ref)` → `settlement_adjustments(allocation_id, adjustment_ref)`
+- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
+- `(allocation_id, adjustment_ref)` → [`settlement_adjustments` 給付結算調整](#tbl-settlement_adjustments)
 
 <a id="tbl-collection_authorities"></a>
 
@@ -7605,13 +8100,20 @@ erDiagram
 
 改判撤銷尚未收回的一筆來源本金
 
+僅新增。PK `(decision_id, recovery_id, payment_ref, allocation_id)`
+
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `decision_id` | uuid | 是 | 理賠決定鍵 |
-| `recovery_id` | uuid | 是 | 原追收 |
-| `payment_ref` | text | 是 | 原付款 |
-| `allocation_id` | uuid | 是 | 權利人分配鍵 |
-| `amount` | numeric(22,4) | 是 | 本次減免債權金額 |
+| `decision_id` | `uuid` | 是 | 分配決定鍵，透過分配主檔的 award_id 回查核賠 |
+| `recovery_id` | `uuid` | 是 | 原追收 |
+| `payment_ref` | `text` | 是 | 原付款 |
+| `allocation_id` | `uuid` | 是 | 權利人分配鍵 |
+| `amount` | `numeric(22,4)` | 是 | 本次減免債權金額 |
+
+- `(decision_id)` → [`allocation_decisions` 分配決定](#tbl-allocation_decisions)
+- `(recovery_id)` → [`claim_recoveries` 理賠回收](#tbl-claim_recoveries)
+- `(allocation_id)` → [`benefit_allocations` 給付權利人分配明細](#tbl-benefit_allocations)
+- `(recovery_id, payment_ref, allocation_id)` → [`recovery_sources` 追收來源](#tbl-recovery_sources)
 
 <a id="tbl-recovery_receipts"></a>
 
@@ -7642,6 +8144,28 @@ erDiagram
 | `payment_ref` | text | 是 | 指定原付款，與分配鍵共同定位 |
 | `allocation_id` | uuid | 是 | 權利人分配鍵 |
 | `amount` | numeric(22,4) | 是 | 本筆理賠幣金額，用於逐筆平衡 |
+
+<a id="dict-27a"></a>
+
+### 27a　未付權利移轉
+
+<a id="tbl-entitlement_transfers"></a>
+
+#### `entitlement_transfers`　未付權利移轉明細
+
+逐行配對原分配的未付沖減及新取得的本金，一次移轉可以分給多人。
+
+僅新增。PK `(allocation_id, adjustment_ref, destination_id)`
+
+|欄位|型別|必填|用途與必要性|
+|---|---|---|---|
+| `allocation_id` | `uuid` | 是 | 原分配鍵 |
+| `adjustment_ref` | `text` | 是 | 未付本金沖減行 |
+| `destination_id` | `uuid` | 是 | 承接權利的新分配鍵 |
+| `amount` | `numeric(22,4)` | 是 | 該筆移轉金額，供多對多對帳 |
+
+- `(destination_id)` → [`benefit_allocations` 給付權利人分配明細](#tbl-benefit_allocations)
+- `(allocation_id, adjustment_ref)` → [`decision_offsets` 改判沖減](#tbl-decision_offsets)
 
 <a id="dict-28"></a>
 
@@ -7926,10 +8450,10 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`document_requirements`](#tbl-document_requirements)　理賠應備文件 |(requirement_id) 或 (review_unit_id,requirement_ref)|requested_at|通過¹|
+| [`document_requirements`](#tbl-document_requirements)　理賠應備文件 | (requirement_id) 或 (review_unit_id, requirement_ref) | requested_at, beneficiary_id | BR-33 條件成立時符合 |
 | [`requirement_assessments`](#tbl-requirement_assessments)　文件需求審查 |(finding_id) 或 (requirement_id,assessed_at)|result_code, reviewer_ref|通過¹|
 | [`requirement_evidence`](#tbl-requirement_evidence)　文件審查憑據 |(finding_id,evidence_id)|全為主屬性|通過¹|
-| [`completeness_assessments`](#tbl-completeness_assessments)　文件齊備認定 |(completeness_id) 或 (review_unit_id,assessed_at)|complete_on, assessor_ref|通過¹|
+| [`completeness_assessments`](#tbl-completeness_assessments)　文件齊備認定 | (completeness_id) 或 (review_unit_id, assessed_at) | complete_on, assessor_ref, beneficiary_id | BR-33 條件成立時符合 |
 | [`claim_deadlines`](#tbl-claim_deadlines)　理賠期限 |(deadline_id) 或 (completeness_id,purpose,assessed_at)|rule_ref, due_on, starts_on, assessor_ref|通過¹|
 | [`deadline_evidence`](#tbl-deadline_evidence)　期限認定憑據 |(deadline_id,evidence_id)|全為主屬性|通過¹|
 
@@ -8038,9 +8562,17 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
 | [`other_insurance_coverages`](#tbl-other_insurance_coverages)　其他保險承保資料 | (other_id) | insurer_id, contract_ref, local_coverage_id, insured_id, applied_at, insured_amount, currency_code, recorded_at, evidence_id | BR-32 條件成立時符合 |
-| [`other_insurance_payments`](#tbl-other_insurance_payments)　其他保險給付紀錄 | (payment_id) 或 (other_id, source_ref, recorded_at) | paid_amount, proof_kind | BR-32 條件成立時符合 |
+| [`other_insurance_payments`](#tbl-other_insurance_payments)　其他保險給付紀錄 | (payment_id) 或 (external_event_id, recorded_at) | other_id, paid_amount, proof_kind | BR-33 條件成立時符合 |
 | [`other_payment_evidence`](#tbl-other_payment_evidence)　其他給付憑據 | (payment_id, evidence_id) | 全為主屬性 | BR-32 條件成立時符合 |
 | [`other_payment_expenses`](#tbl-other_payment_expenses)　他保給付費用分攤 | (payment_id, receipt_ref, line_no) | amount | BR-32 條件成立時符合 |
+
+<a id="nf-18d"></a>
+
+### 18d　他保付款事件
+
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
+|---|---|---|---|
+| [`external_payment_events`](#tbl-external_payment_events)　他保付款事件 | (external_event_id) 或 (issuer_ref, source_ref) | 全為主屬性 | BR-33 條件成立時符合 |
 
 <a id="nf-19"></a>
 
@@ -8094,11 +8626,20 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`run_other_payments`](#tbl-run_other_payments)　理算採用他保給付 | (run_id, payment_id) | recognized | BR-32 條件成立時符合 |
+| [`run_other_payments`](#tbl-run_other_payments)　理算採用他保給付 | (run_id, payment_id) | recognized, exchange_evidence_id | BR-33 條件成立時符合 |
 | [`coordination_shares`](#tbl-coordination_shares)　跨契約責任分攤 | (run_id, other_id) | priority_no, share_amount, refund_amount, evidence_id | BR-32 條件成立時符合 |
 | [`calculation_steps`](#tbl-calculation_steps)　理算運算步驟 | (run_id, step_no) | operation_code, rounding_code, result_value, line_no | BR-32 條件成立時符合 |
 | [`step_dependencies`](#tbl-step_dependencies)　理算步驟相依 | (run_id, step_no, operand_no) | prior_step | BR-32 條件成立時符合 |
 | [`step_inputs`](#tbl-step_inputs)　理算步驟原始輸入 | (run_id, step_no, operand_no) | input_code, item_no | BR-32 條件成立時符合 |
+
+<a id="nf-20b"></a>
+
+### 20b　分段理算與契約更正
+
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
+|---|---|---|---|
+| [`calculation_segments`](#tbl-calculation_segments)　理算期間明細 | (run_id, step_no) | span_id, coverage_term_id, from_on, until_on | BR-33 條件成立時符合 |
+| [`run_corrections`](#tbl-run_corrections)　理算採用更正 | (run_id, coverage_term_id, evidence_id) | impact_code | BR-33 條件成立時符合 |
 
 <a id="nf-21"></a>
 
@@ -8137,17 +8678,27 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 | [`coverage_amount_movements`](#tbl-coverage_amount_movements)　承保金額異動 | (movement_id) | coverage_term_id, amount_type, movement_kind, delta_amount, effective_at, recorded_at, decision_id, evidence_id | BR-32 條件成立時符合 |
 | [`decision_effects`](#tbl-decision_effects)　給付引致承保效力異動 | (coverage_id, effective_on, recorded_at) | decision_id, evidence_id | BR-32 條件成立時符合 |
 
+<a id="nf-22b"></a>
+
+### 22b　受益權分配決定與封存
+
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
+|---|---|---|---|
+| [`allocation_decisions`](#tbl-allocation_decisions)　分配決定 | (decision_id) | award_id, prior_decision_id, decided_at, reviewer_ref, reason_code | BR-33 條件成立時符合 |
+| [`allocation_evidence`](#tbl-allocation_evidence)　分配決定憑據 | (decision_id, evidence_id) | 全為主屬性 | BR-33 條件成立時符合 |
+| [`allocation_seals`](#tbl-allocation_seals)　分配封存 | (decision_id) | sealed_at | BR-33 條件成立時符合 |
+
 <a id="nf-23"></a>
 
 ### 23　給付權利與義務
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| [`beneficiary_findings`](#tbl-beneficiary_findings)　給付權利人認定 | (decision_id, beneficiary_id) | basis_code, result_code, right_amount | BR-07 條件成立時符合 |
-| [`beneficiary_finding_evidence`](#tbl-beneficiary_finding_evidence)　給付權利認定憑據 | (decision_id, beneficiary_id, evidence_id) | 全為主屬性 | BR-08 條件成立時符合 |
+| [`beneficiary_findings`](#tbl-beneficiary_findings)　給付權利人認定 | (decision_id, beneficiary_id) | basis_code, result_code, right_amount | BR-33 條件成立時符合 |
+| [`beneficiary_finding_evidence`](#tbl-beneficiary_finding_evidence)　給付權利認定憑據 | (decision_id, beneficiary_id, evidence_id) | 全為主屬性 | BR-33 條件成立時符合 |
 | [`benefit_obligations`](#tbl-benefit_obligations)　保險給付義務 |(obligation_id) 或 (review_unit_id,obligation_ref)|全為主屬性|通過¹|
-| [`period_rights`](#tbl-period_rights)　各版給付權利 |(decision_id,beneficiary_id,obligation_id)|amount|通過¹|
-| [`awarded_benefits`](#tbl-awarded_benefits)　核定給付內容 | (benefit_id)、(decision_id, benefit_kind) | 全為主屬性 | BR-12 條件成立時符合 |
+| [`period_rights`](#tbl-period_rights)　各版給付權利 | (decision_id, beneficiary_id, obligation_id) | amount | BR-33 條件成立時符合 |
+| [`awarded_benefits`](#tbl-awarded_benefits)　核定給付內容 | (benefit_id) 或 (decision_id, benefit_kind) | 全為主屬性 | BR-33 條件成立時符合 |
 | [`premium_waivers`](#tbl-premium_waivers)　保費豁免 | (benefit_id, premium_ref, starts_on) | ends_before | BR-06 條件成立時符合 |
 | [`waiver_events`](#tbl-waiver_events)　豁免狀態異動 | (benefit_id, premium_ref, starts_on, effective_on) | state_code, evidence_id | BR-21 條件成立時符合 |
 | [`fund_redemptions`](#tbl-fund_redemptions)　基金贖回 | (trade_ref) | decision_id, fund_ref, valuation_on, units, proceeds | BR-06 條件成立時符合 |
@@ -8175,6 +8726,17 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 | [`interest_segments`](#tbl-interest_segments)　計息區段 |(calculation_id,from_on)|until_on, principal, annual_rate, amount|通過¹|
 | [`late_interest_decisions`](#tbl-late_interest_decisions)　遲延利息核定 |(calculation_id)|decided_at, reviewer_ref, amount, reason, authorization_ref|通過¹|
 
+<a id="nf-25a"></a>
+
+### 25a　債權抵銷與付款前結算
+
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
+|---|---|---|---|
+| [`offset_debts`](#tbl-offset_debts)　可抵銷債權 | (debt_id) 或 (debt_ref) | debtor_id, debt_kind, currency_code, amount, evidence_id | BR-33 條件成立時符合 |
+| [`offset_applications`](#tbl-offset_applications)　債權抵銷明細 | (allocation_id, adjustment_ref) | debt_id, effective_on | BR-33 條件成立時符合 |
+| [`settlements`](#tbl-settlements)　結算核准 | (settlement_id) | approved_at, approver_ref | BR-33 條件成立時符合 |
+| [`settlement_items`](#tbl-settlement_items)　結算明細 | (settlement_id, allocation_id) | principal_open, interest_open | BR-33 條件成立時符合 |
+
 <a id="nf-26"></a>
 
 ### 26　付款與退匯
@@ -8184,7 +8746,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 | [`settlement_authorizations`](#tbl-settlement_authorizations)　結算調整授權 | (authorization_ref) | allocation_id, adjustment_code, amount, approver_ref, evidence_id, accrual_from, accrual_until | BR-21 條件成立時符合 |
 | [`fx_confirmations`](#tbl-fx_confirmations)　匯率確認 | (instruction_id) | rate, rounding_scale, evidence_id | BR-21 條件成立時符合 |
 | [`payment_instructions`](#tbl-payment_instructions)　付款指示 | (instruction_id)、(idempotency_key) | payee_id, currency_code, requested_amount | BR-13 條件成立時符合 |
-| [`instruction_lines`](#tbl-instruction_lines)　付款指示明細 | (instruction_id, allocation_id) | reserved_amount, interest_amount | BR-13 條件成立時符合 |
+| [`instruction_lines`](#tbl-instruction_lines)　付款指示明細 | (instruction_id, allocation_id) | reserved_amount, interest_amount, settlement_id | BR-33 條件成立時符合 |
 | [`payment_events`](#tbl-payment_events)　付款狀態異動 | (instruction_id, event_no) | state_code, occurred_at, actor_ref, reason | BR-12 條件成立時符合 |
 | [`payouts`](#tbl-payouts)　實際付款 | (payment_ref)、(instruction_id) | payee_id, paid_on, currency_code, paid_amount | BR-07 條件成立時符合 |
 | [`payout_lines`](#tbl-payout_lines)　實付明細 | (payment_ref, allocation_id) | settled_amount | BR-07 條件成立時符合 |
@@ -8206,13 +8768,21 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
 | [`claim_recoveries`](#tbl-claim_recoveries)　理賠回收 | (recovery_id) | review_unit_id, recovery_kind, counterparty_id, basis_ref, expected_amount | BR-13 條件成立時符合 |
-| [`decision_recoveries`](#tbl-decision_recoveries)　改判追收 | (recovery_id) | decision_id | BR-13 條件成立時符合 |
+| [`decision_recoveries`](#tbl-decision_recoveries)　改判追收 | (recovery_id) | decision_id | BR-33 條件成立時符合 |
 | [`recovery_sources`](#tbl-recovery_sources)　追收來源 | (recovery_id, payment_ref, allocation_id) | amount | BR-19 條件成立時符合 |
-| [`decision_offsets`](#tbl-decision_offsets)　改判沖減 | (allocation_id, adjustment_ref) | decision_id | BR-13 條件成立時符合 |
+| [`decision_offsets`](#tbl-decision_offsets)　改判沖減 | (allocation_id, adjustment_ref) | decision_id | BR-33 條件成立時符合 |
 | [`collection_authorities`](#tbl-collection_authorities)　代領授權 | (instruction_id, allocation_id, evidence_id) | 全為主屬性 | BR-19 條件成立時符合 |
-| [`recovery_releases`](#tbl-recovery_releases)　追收沖銷 |(decision_id,recovery_id,payment_ref,allocation_id)|amount|通過¹|
+| [`recovery_releases`](#tbl-recovery_releases)　追收沖銷 | (decision_id, recovery_id, payment_ref, allocation_id) | amount | BR-33 條件成立時符合 |
 | [`recovery_receipts`](#tbl-recovery_receipts)　理賠回收款實收 | (receipt_key) | recovery_id, received_on, amount | BR-13 條件成立時符合 |
 | [`recovery_applications`](#tbl-recovery_applications)　回收款分攤 |(receipt_key,payment_ref,allocation_id)|amount|通過¹|
+
+<a id="nf-27a"></a>
+
+### 27a　未付權利移轉
+
+|英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
+|---|---|---|---|
+| [`entitlement_transfers`](#tbl-entitlement_transfers)　未付權利移轉明細 | (allocation_id, adjustment_ref, destination_id) | amount | BR-33 條件成立時符合 |
 
 <a id="nf-28"></a>
 
@@ -8277,7 +8847,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 18 張可修改表使用 `lock_version bigint not null default 1`。讀取後更新時，WHERE 要同時比對完整主鍵及原版次，SET 將原版次加一，且須恰好更新一列。若更新零列或隔離衝突，回滾並重新核對。觸發器檢查版次遞增，無法替呼叫端檢查 WHERE 條件。條款、量表與文件版次均獨立於列更新鎖。
 
-13 張配對表只許新增及刪除。服務在同一交易先比對並更新字典指定的父列版次。前後事件關係以先行事件為管理端。193 張只新增表保留查證、核定、支付及快照原始紀錄。禁止一般寫入端執行 TRUNCATE，或改寫已採信的資料。已支付案件改判時須先處理歷次款項與差額，不能直接加總各版核定。
+13 張配對表只許新增及刪除。服務在同一交易先比對並更新字典指定的父列版次。前後事件關係以先行事件為管理端。204 張只新增表保留查證、核定、支付及快照原始紀錄。禁止一般寫入端執行 TRUNCATE，或改寫已採信的資料。已支付案件改判時須先處理歷次款項與差額，不能直接加總各版核定。
 
 ### 收據檢視表 v_receipt_care
 
@@ -9437,6 +10007,8 @@ create table document_requirements (
     review_unit_id uuid not null,
     requirement_ref text not null check (btrim(requirement_ref)<>''),
     requested_at timestamptz not null,
+    beneficiary_id uuid,
+    foreign key (beneficiary_id) references parties (party_id),
     primary key (requirement_id),
     unique (review_unit_id,requirement_ref),
     foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
@@ -9470,6 +10042,8 @@ create table completeness_assessments (
     assessed_at timestamptz not null,
     complete_on date,
     assessor_ref text not null check (btrim(assessor_ref)<>''),
+    beneficiary_id uuid,
+    foreign key (beneficiary_id) references parties (party_id),
     primary key (completeness_id),
     unique (review_unit_id,assessed_at),
     foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
@@ -10017,17 +10591,26 @@ create table other_insurance_coverages (
     check (insured_amount>=0)
 );
 
+-- 18d 他保付款事件 · external_payment_events　他保付款事件
+create table external_payment_events (
+    external_event_id uuid not null,
+    issuer_ref text not null check (btrim(issuer_ref)<>''),
+    source_ref text not null check (btrim(source_ref)<>''),
+    primary key (external_event_id),
+    unique (issuer_ref,source_ref)
+);
+
 -- 18c 跨保單分攤與其他保險給付 · other_insurance_payments　其他保險給付紀錄
 create table other_insurance_payments (
     payment_id uuid not null,
     other_id uuid not null,
-    source_ref text not null check (btrim(source_ref)<>''),
+    external_event_id uuid not null,
     paid_amount numeric(22,4) not null check (paid_amount<>'NaN'::numeric),
     recorded_at timestamptz not null,
     proof_kind text not null check (btrim(proof_kind)<>''),
     primary key (payment_id),
     foreign key (other_id) references other_insurance_coverages (other_id),
-    unique (other_id,source_ref,recorded_at), check (paid_amount>=0)
+    foreign key (external_event_id) references external_payment_events (external_event_id), unique (external_event_id,recorded_at), check (paid_amount>=0)
 );
 
 -- 18c 跨保單分攤與其他保險給付 · other_payment_evidence　其他給付憑據
@@ -10347,6 +10930,8 @@ create table run_other_payments (
     run_id uuid not null,
     payment_id uuid not null,
     recognized numeric(22,4) not null check (recognized<>'NaN'::numeric),
+    exchange_evidence_id uuid,
+    foreign key (exchange_evidence_id) references evidence_records (evidence_id),
     primary key (run_id,payment_id),
     foreign key (run_id) references claim_calculations (run_id),
     foreign key (payment_id) references other_insurance_payments (payment_id),
@@ -10400,6 +10985,32 @@ create table step_inputs (
     item_no integer not null,
     primary key (run_id,step_no,operand_no),
     foreign key (run_id,step_no) references calculation_steps (run_id,step_no), foreign key (run_id,input_code,item_no) references calculation_inputs (run_id,input_code,item_no), check (operand_no>0)
+);
+
+-- 20b 分段理算與契約更正 · calculation_segments　理算期間明細
+create table calculation_segments (
+    run_id uuid not null,
+    step_no integer not null,
+    span_id uuid not null,
+    coverage_term_id uuid not null,
+    from_on date not null,
+    until_on date not null,
+    primary key (run_id,step_no),
+    foreign key (span_id) references coverage_periods (span_id),
+    foreign key (coverage_term_id) references coverage_terms (coverage_term_id),
+    foreign key (run_id,step_no) references calculation_steps (run_id,step_no), check (until_on>from_on)
+);
+
+-- 20b 分段理算與契約更正 · run_corrections　理算採用更正
+create table run_corrections (
+    run_id uuid not null,
+    coverage_term_id uuid not null,
+    impact_code text not null check (btrim(impact_code)<>''),
+    evidence_id uuid not null,
+    primary key (run_id,coverage_term_id,evidence_id),
+    foreign key (run_id) references claim_calculations (run_id),
+    foreign key (coverage_term_id) references coverage_terms (coverage_term_id),
+    foreign key (evidence_id) references evidence_records (evidence_id)
 );
 
 -- 21 覆核與例外 · review_candidates　候選手術
@@ -10638,6 +11249,36 @@ create table decision_effects (
     foreign key (coverage_id,effective_on,recorded_at) references coverage_effectivity (coverage_id,effective_on,recorded_at)
 );
 
+-- 22b 受益權分配決定與封存 · allocation_decisions　分配決定
+create table allocation_decisions (
+    decision_id uuid not null,
+    award_id uuid not null,
+    prior_decision_id uuid,
+    decided_at timestamptz not null,
+    reviewer_ref text not null check (btrim(reviewer_ref)<>''),
+    reason_code text not null check (btrim(reason_code)<>''),
+    primary key (decision_id),
+    foreign key (award_id) references claim_decisions (decision_id),
+    foreign key (prior_decision_id) references allocation_decisions (decision_id)
+);
+
+-- 22b 受益權分配決定與封存 · allocation_evidence　分配決定憑據
+create table allocation_evidence (
+    decision_id uuid not null,
+    evidence_id uuid not null,
+    primary key (decision_id,evidence_id),
+    foreign key (decision_id) references allocation_decisions (decision_id),
+    foreign key (evidence_id) references evidence_records (evidence_id)
+);
+
+-- 22b 受益權分配決定與封存 · allocation_seals　分配封存
+create table allocation_seals (
+    decision_id uuid not null,
+    sealed_at timestamptz not null,
+    primary key (decision_id),
+    foreign key (decision_id) references allocation_decisions (decision_id)
+);
+
 -- 23 給付權利與義務 · beneficiary_findings　給付權利人認定
 create table beneficiary_findings (
     decision_id uuid not null,
@@ -10646,7 +11287,7 @@ create table beneficiary_findings (
     result_code text not null,
     right_amount numeric(22,4),
     primary key (decision_id, beneficiary_id),
-    foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
+    foreign key (decision_id) references allocation_decisions (decision_id) on delete restrict,
     foreign key (beneficiary_id) references parties (party_id) on delete restrict,
     check (btrim(basis_code) <> ''),
     check (btrim(result_code) <> ''),
@@ -10683,7 +11324,7 @@ create table period_rights (
     foreign key (obligation_id) references benefit_obligations (obligation_id) on delete restrict,
     amount numeric(22,4) not null,
     primary key (decision_id,beneficiary_id,obligation_id),
-    foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
+    foreign key (decision_id) references allocation_decisions (decision_id) on delete restrict,
     foreign key (beneficiary_id) references parties (party_id) on delete restrict,
     check (amount>0 and amount<'NaN'::numeric),
     foreign key (decision_id,beneficiary_id) references beneficiary_findings (decision_id,beneficiary_id) on delete restrict
@@ -10696,7 +11337,7 @@ create table awarded_benefits (
     benefit_kind text not null,
     primary key (benefit_id),
     unique (decision_id, benefit_kind),
-    foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
+    foreign key (decision_id) references allocation_decisions (decision_id) on delete restrict,
     check (btrim(benefit_kind) <> ''),
     check (benefit_kind in ('CASH','WAIVER'))
 );
@@ -10855,6 +11496,52 @@ create table interest_segments (
     check (until_on>from_on and principal>0 and principal<'NaN'::numeric and annual_rate>=0 and annual_rate<'NaN'::numeric and amount>=0 and amount<'NaN'::numeric)
 );
 
+-- 25a 債權抵銷與付款前結算 · offset_debts　可抵銷債權
+create table offset_debts (
+    debt_id uuid not null,
+    debtor_id uuid not null,
+    debt_ref text not null check (btrim(debt_ref)<>''),
+    debt_kind text not null check (btrim(debt_kind)<>''),
+    currency_code text not null check (btrim(currency_code)<>''),
+    amount numeric(22,4) not null check (amount<>'NaN'::numeric),
+    evidence_id uuid not null,
+    primary key (debt_id),
+    foreign key (debtor_id) references parties (party_id),
+    foreign key (evidence_id) references evidence_records (evidence_id),
+    unique (debt_ref), check (amount>0)
+);
+
+-- 25a 債權抵銷與付款前結算 · offset_applications　債權抵銷明細
+create table offset_applications (
+    allocation_id uuid not null,
+    adjustment_ref text not null check (btrim(adjustment_ref)<>''),
+    debt_id uuid not null,
+    effective_on date not null,
+    primary key (allocation_id,adjustment_ref),
+    foreign key (debt_id) references offset_debts (debt_id),
+    foreign key (allocation_id,adjustment_ref) references settlement_adjustments (allocation_id,adjustment_ref)
+);
+
+-- 25a 債權抵銷與付款前結算 · settlements　結算核准
+create table settlements (
+    settlement_id uuid not null,
+    approved_at timestamptz not null,
+    approver_ref text not null check (btrim(approver_ref)<>''),
+    primary key (settlement_id)
+);
+
+-- 25a 債權抵銷與付款前結算 · settlement_items　結算明細
+create table settlement_items (
+    settlement_id uuid not null,
+    allocation_id uuid not null,
+    principal_open numeric(22,4) not null check (principal_open<>'NaN'::numeric),
+    interest_open numeric(22,4) not null check (interest_open<>'NaN'::numeric),
+    primary key (settlement_id,allocation_id),
+    foreign key (settlement_id) references settlements (settlement_id),
+    foreign key (allocation_id) references benefit_allocations (allocation_id),
+    check (principal_open>=0 and interest_open>=0 and principal_open+interest_open>0)
+);
+
 -- 26 付款與退匯 · settlement_authorizations　結算調整授權
 create table settlement_authorizations (
     authorization_ref text not null,
@@ -10925,6 +11612,8 @@ create table instruction_lines (
     allocation_id uuid not null,
     reserved_amount numeric(22,4) not null,
     interest_amount numeric(22,4) not null check (interest_amount between 0 and reserved_amount),
+    settlement_id uuid not null,
+    foreign key (settlement_id,allocation_id) references settlement_items (settlement_id,allocation_id),
     primary key (instruction_id, allocation_id),
     foreign key (instruction_id) references payment_instructions (instruction_id) on delete restrict,
     foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
@@ -11039,7 +11728,7 @@ create table decision_recoveries (
     decision_id uuid not null,
     primary key (recovery_id),
     foreign key (recovery_id) references claim_recoveries (recovery_id) on delete restrict,
-    foreign key (decision_id) references claim_decisions (decision_id) on delete restrict
+    foreign key (decision_id) references allocation_decisions (decision_id) on delete restrict
 );
 
 -- 27 追收與抵銷 · recovery_sources　追收來源
@@ -11062,7 +11751,7 @@ create table decision_offsets (
     adjustment_ref text not null,
     decision_id uuid not null,
     primary key (allocation_id, adjustment_ref),
-    foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
+    foreign key (decision_id) references allocation_decisions (decision_id) on delete restrict,
     foreign key (allocation_id, adjustment_ref) references settlement_adjustments (allocation_id, adjustment_ref) on delete restrict,
     check (btrim(adjustment_ref) <> '')
 );
@@ -11085,7 +11774,7 @@ create table recovery_releases (
     allocation_id uuid not null,
     amount numeric(22,4) not null,
     primary key (decision_id,recovery_id,payment_ref,allocation_id),
-    foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
+    foreign key (decision_id) references allocation_decisions (decision_id) on delete restrict,
     foreign key (recovery_id) references claim_recoveries (recovery_id) on delete restrict,
     foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
     check (amount>0 and amount<'NaN'::numeric),
@@ -11114,6 +11803,17 @@ create table recovery_applications (
     primary key (receipt_key,payment_ref,allocation_id),
     foreign key (receipt_key) references recovery_receipts (receipt_key) on delete restrict,
     foreign key (payment_ref,allocation_id) references payout_lines (payment_ref,allocation_id) on delete restrict
+);
+
+-- 27a 未付權利移轉 · entitlement_transfers　未付權利移轉明細
+create table entitlement_transfers (
+    allocation_id uuid not null,
+    adjustment_ref text not null check (btrim(adjustment_ref)<>''),
+    destination_id uuid not null,
+    amount numeric(22,4) not null check (amount<>'NaN'::numeric),
+    primary key (allocation_id,adjustment_ref,destination_id),
+    foreign key (destination_id) references benefit_allocations (allocation_id),
+    foreign key (allocation_id,adjustment_ref) references decision_offsets (allocation_id,adjustment_ref), check (amount>0 and allocation_id<>destination_id)
 );
 
 -- 28 會計與結案後複查 · review_cases　審查事項
@@ -11265,6 +11965,14 @@ create index ix_review_unit_scopes_scope_ref on review_unit_scopes (scope_ref);
 create index ix_review_unit_scopes_evidence_id on review_unit_scopes (evidence_id);
 create index ix_identifier_lookup on party_identifiers (identifier_scheme, identifier_value);
 
+create view v_allocation_versions as
+select a.*,d.run_id,d.cash_entitlement,d.decision_code
+from allocation_decisions a join claim_decisions d on d.decision_id=a.award_id;
+create view v_allocation_delta as
+select d.decision_id, r.review_unit_id,
+       coalesce(d.cash_entitlement,0) - coalesce(p.cash_entitlement,0) as delta_amount
+from v_allocation_versions d join claim_calculations r using(run_id)
+left join v_allocation_versions p on p.decision_id=d.prior_decision_id;
 create function prevent_policy_move() returns trigger
 language plpgsql as $$
 begin
@@ -11822,7 +12530,7 @@ begin
             raise exception 'Decision predates its run';
         end if;
     elsif tg_table_name = 'awarded_benefits' then
-        if not exists (select 1 from claim_decisions d where d.decision_id = new.decision_id
+        if not exists (select 1 from v_allocation_versions d where d.decision_id = new.decision_id
                          and d.decision_code in ('APPROVED','PARTIAL')) then
             raise exception 'No benefit allowed for this decision';
         end if;
@@ -12034,17 +12742,17 @@ declare
     curr text;
     award numeric;
 begin
+    if tg_table_name='decision_recoveries' then
+        if not exists(select 1 from claim_recoveries x join v_allocation_versions d on d.decision_id=new.decision_id
+            where x.recovery_id=new.recovery_id and x.review_unit_id=(select review_unit_id from claim_calculations where run_id=d.run_id) and x.recovery_kind='OVERPAYMENT'
+            and d.prior_decision_id is not null) then raise exception 'Wrong recovery basis'; end if;
+        return null;
+    end if;
     select r.review_unit_id,r.run_id,c.currency_code,coalesce(d.cash_entitlement,0)
     into strict target,selected_run,curr,award
     from claim_decisions d join claim_calculations r using(run_id)
     join claim_review_units e using(review_unit_id) join policy_claims c using(claim_id)
     where d.decision_id=new.decision_id;
-    if tg_table_name='decision_recoveries' then
-        if not exists(select 1 from claim_recoveries x join claim_decisions d on d.decision_id=new.decision_id
-            where x.recovery_id=new.recovery_id and x.review_unit_id=target and x.recovery_kind='OVERPAYMENT'
-            and d.prior_decision_id is not null) then raise exception 'Wrong recovery basis'; end if;
-        return null;
-    end if;
     if exists(select 1 from claim_review_units e join coverage_limits z using(coverage_id,benefit_ref)
        join limit_programs p using(program_ref)
        where e.review_unit_id=target and (
@@ -12105,7 +12813,7 @@ create function check_due_period() returns trigger language plpgsql as $$
 declare
     rid uuid;
 begin
-    select d.run_id into strict rid from awarded_benefits b join claim_decisions d using(decision_id)
+    select d.run_id into strict rid from awarded_benefits b join v_allocation_versions d using(decision_id)
     where b.benefit_id = new.benefit_id;
     if exists(select 1 from benefit_eligibility_periods where run_id=rid)
        and (new.entitlement_on is null or not exists(select 1 from benefit_eligibility_periods where run_id=rid
@@ -12138,7 +12846,7 @@ begin
     else
         did := new.decision_id;
     end if;
-    select review_unit_id,delta_amount into strict target,delta from v_decision_delta where decision_id=did;
+    select review_unit_id,delta_amount into strict target,delta from v_allocation_delta where decision_id=did;
     select coalesce(sum(i.approved_amount),0) into raised
     from awarded_benefits b join benefit_installments i using(benefit_id) where b.decision_id=did;
     select coalesce(sum(r.expected_amount),0) into debt
@@ -12147,8 +12855,8 @@ begin
     from decision_offsets x join settlement_adjustments a using(allocation_id,adjustment_ref) where x.decision_id=did;
     if exists (select 1 from decision_offsets x join settlement_adjustments a using(allocation_id,adjustment_ref)
         join benefit_allocations l using(allocation_id) join benefit_installments i using(installment_id)
-        join awarded_benefits b using(benefit_id) join claim_decisions old_d on old_d.decision_id=b.decision_id
-        join claim_calculations r on r.run_id=old_d.run_id join claim_decisions d on d.decision_id=x.decision_id
+        join awarded_benefits b using(benefit_id) join v_allocation_versions old_d on old_d.decision_id=b.decision_id
+        join claim_calculations r on r.run_id=old_d.run_id join v_allocation_versions d on d.decision_id=x.decision_id
         where x.decision_id=did and (r.review_unit_id<>target or old_d.decided_at>=d.decided_at
           or a.amount>=0 or a.adjustment_code<>'REVISION')) then
         raise exception 'Invalid revision offset';
@@ -12213,7 +12921,7 @@ begin
         end if;
         if exists (select 1 from payment_instructions q join instruction_lines l using(instruction_id)
            join benefit_allocations a using(allocation_id) join benefit_installments i using(installment_id)
-           join awarded_benefits b using(benefit_id) join claim_decisions d using(decision_id)
+           join awarded_benefits b using(benefit_id) join v_allocation_versions d using(decision_id)
            join claim_calculations r using(run_id) join claim_review_units e using(review_unit_id)
            join policy_claims c using(claim_id) where q.instruction_id=inst
            group by q.requested_amount,q.currency_code
@@ -12388,7 +13096,7 @@ for each row execute function require_serializable();
 create constraint trigger check_limits_decision_recoveries after insert on decision_recoveries deferrable initially deferred
 for each row execute function check_limits();
 
-create constraint trigger reconcile_decision_claim_decisions after insert on claim_decisions deferrable initially deferred
+create constraint trigger reconcile_allocation after insert on allocation_decisions deferrable initially deferred
 for each row execute function reconcile_decision();
 
 create trigger iso_benefit_installments before insert on benefit_installments
@@ -12680,12 +13388,12 @@ from (
 group by x.decision_id,a.beneficiary_id,i.obligation_id;
 
 create view v_current_deadlines as
-select distinct on(c.review_unit_id,p.purpose) c.review_unit_id,c.complete_on,p.*
+select distinct on(c.review_unit_id,c.beneficiary_id,p.purpose) c.review_unit_id,c.beneficiary_id,c.complete_on,p.*
 from claim_deadlines p join completeness_assessments c using(completeness_id)
-where not exists(select 1 from completeness_assessments x where x.review_unit_id=c.review_unit_id and x.assessed_at>c.assessed_at)
+where not exists(select 1 from completeness_assessments x where x.review_unit_id=c.review_unit_id and x.beneficiary_id is not distinct from c.beneficiary_id and x.assessed_at>c.assessed_at)
  and (p.purpose='REVIEW' or not exists(select 1 from document_requirements d left join requirement_assessments z using(requirement_id)
-   where d.review_unit_id=c.review_unit_id and (d.requested_at>c.assessed_at or z.assessed_at>c.assessed_at)))
-order by c.review_unit_id,p.purpose,p.assessed_at desc;
+   where d.review_unit_id=c.review_unit_id and (d.beneficiary_id is null or d.beneficiary_id=c.beneficiary_id) and (d.requested_at>c.assessed_at or z.assessed_at>c.assessed_at)))
+order by c.review_unit_id,c.beneficiary_id,p.purpose,p.assessed_at desc;
 create view v_interest_history as
 select d.*,c.allocation_id,p.starts_on,c.until_on,
  d.amount-lag(d.amount,1,0::numeric) over(partition by c.allocation_id order by d.decided_at) as delta
@@ -12708,11 +13416,14 @@ begin
  or not exists(
  select 1 from late_interest_calculations c join claim_deadlines p using(deadline_id)
  join benefit_allocations a using(allocation_id) join benefit_installments i using(installment_id)
- join awarded_benefits b using(benefit_id) join claim_decisions d using(decision_id) join decision_seals s using(decision_id)
+ join awarded_benefits b using(benefit_id) join v_allocation_versions d using(decision_id) join allocation_seals s using(decision_id)
  join claim_calculations r using(run_id) join claim_review_units e using(review_unit_id)
  join benefit_deadline_rules z on z.coverage_id=e.coverage_id and z.benefit_ref=e.benefit_ref and z.rule_ref=p.rule_ref
  join evidence_records f on f.evidence_id=c.evidence_id
  join completeness_assessments ca on ca.completeness_id=p.completeness_id and ca.review_unit_id=e.review_unit_id
+ and (ca.beneficiary_id=a.beneficiary_id or (ca.beneficiary_id is null and not exists(
+ select 1 from completeness_assessments h where h.review_unit_id=e.review_unit_id and h.beneficiary_id=a.beneficiary_id)
+ and not exists(select 1 from document_requirements h where h.review_unit_id=e.review_unit_id and h.beneficiary_id=a.beneficiary_id)))
  where c.calculation_id=k and p.purpose='PAYMENT' and p.assessed_at<=c.calculated_at and c.calculated_at<=v.decided_at
  and f.received_at<=c.calculated_at and s.sealed_at<=v.decided_at
  and exists(select 1 from deadline_evidence where deadline_id=p.deadline_id)
@@ -12727,7 +13438,9 @@ begin
     join late_interest_calculations c on c.calculation_id=h.calculation_id
     where h.calculation_id=k and f.received_at>c.calculated_at)
  or exists(select 1 from interest_segments g join benefit_allocations a on a.allocation_id=v.allocation_id
-    where g.calculation_id=k and (g.principal>a.principal-coalesce((select sum(y.principal_paid) from v_payment_parts y
+    where g.calculation_id=k and (exists(select 1 from offset_applications w where w.allocation_id=a.allocation_id and w.effective_on>g.from_on and w.effective_on<g.until_on)
+    or g.principal>a.principal+coalesce((select sum(j.amount) from offset_applications w join settlement_adjustments j using(allocation_id,adjustment_ref)
+       where w.allocation_id=a.allocation_id and w.effective_on<=g.from_on),0)-coalesce((select sum(y.principal_paid) from v_payment_parts y
     where y.allocation_id=a.allocation_id and y.paid_on<=g.from_on and (y.reversed_on is null or y.reversed_on>g.from_on)),0)
     or exists(select 1 from v_payment_parts y where y.allocation_id=a.allocation_id and y.principal_paid>0 and
       ((y.paid_on>g.from_on and y.paid_on<g.until_on) or (y.reversed_on>g.from_on and y.reversed_on<g.until_on)))))
@@ -12766,7 +13479,7 @@ begin
  elsif tg_table_name in ('run_assessments','limit_bases') then
    if exists(select 1 from claim_decisions where run_id=new.run_id) then raise exception 'Run used'; end if;
  elsif tg_table_name in ('period_rights','recovery_releases') then
-   if exists(select 1 from decision_seals where decision_id=new.decision_id) then raise exception 'Decision sealed'; end if;
+   if exists(select 1 from allocation_seals where decision_id=new.decision_id) then raise exception 'Decision sealed'; end if;
  elsif tg_table_name in ('review_candidates','candidate_results') then
    if (select state_code from claim_events where claim_id=new.claim_id order by event_no desc limit 1)='CLOSED' then raise exception 'Reopen claim'; end if;
  else
@@ -12873,9 +13586,9 @@ from recovery_sources s;
 create function check_release7() returns trigger language plpgsql as $$
 begin
  if exists(select 1 from v_recovery_open where recovery_id=new.recovery_id and uncollected<0)
- or not exists(select 1 from decision_recoveries x join v_decision_delta a using(decision_id)
- join v_decision_delta b on b.decision_id=new.decision_id join claim_decisions p on p.decision_id=x.decision_id
- join claim_decisions q on q.decision_id=new.decision_id
+ or not exists(select 1 from decision_recoveries x join v_allocation_delta a using(decision_id)
+ join v_allocation_delta b on b.decision_id=new.decision_id join v_allocation_versions p on p.decision_id=x.decision_id
+ join v_allocation_versions q on q.decision_id=new.decision_id
  where x.recovery_id=new.recovery_id and a.review_unit_id=b.review_unit_id and p.decided_at<q.decided_at)
  or (select sum(amount) from recovery_releases where recovery_id=new.recovery_id and payment_ref=new.payment_ref
  and allocation_id=new.allocation_id)>(select amount from recovery_sources where recovery_id=new.recovery_id
@@ -12947,10 +13660,10 @@ create trigger freeze7 before insert on candidate_results for each row execute f
 create view v_right_changes as
 with rights as (
     select d.decision_id,f.beneficiary_id,coalesce(f.right_amount,0) as delta
-    from claim_decisions d join beneficiary_findings f using(decision_id)
+    from v_allocation_versions d join beneficiary_findings f using(decision_id)
     union all
     select d.decision_id,f.beneficiary_id,-coalesce(f.right_amount,0)
-    from claim_decisions d join beneficiary_findings f on f.decision_id=d.prior_decision_id
+    from v_allocation_versions d join beneficiary_findings f on f.decision_id=d.prior_decision_id
 ), moved as (
     select x.decision_id,a.beneficiary_id,x.amount as amount from recovery_releases x join benefit_allocations a using(allocation_id)
     union all
@@ -12996,11 +13709,11 @@ begin
             end if;
         end if;
         if exists(select 1 from recovery_sources s
-            join decision_recoveries x using(recovery_id) join claim_decisions d on d.decision_id=x.decision_id
+            join decision_recoveries x using(recovery_id) join v_allocation_versions d on d.decision_id=x.decision_id
             join claim_calculations r on r.run_id=d.run_id
             join benefit_allocations a on a.allocation_id=s.allocation_id
             join benefit_installments i using(installment_id) join awarded_benefits b using(benefit_id)
-            join claim_decisions original on original.decision_id=b.decision_id
+            join v_allocation_versions original on original.decision_id=b.decision_id
             join claim_calculations old_run on old_run.run_id=original.run_id
             join v_payment_parts p on p.allocation_id=s.allocation_id and p.payment_ref=s.payment_ref
             where s.recovery_id=rid and (old_run.review_unit_id<>r.review_unit_id or original.decided_at>=d.decided_at
@@ -13069,30 +13782,11 @@ begin
             and y.cause_code=c.cause_code)) then
         raise exception 'Inconsistent evidence or cause';
     end if;
-    if coalesce((select sum(right_amount) from beneficiary_findings where decision_id=d.decision_id),0)
-       <> coalesce(d.cash_entitlement,0) or exists(select 1 from v_right_changes
-          where decision_id=d.decision_id and right_delta<>booked_delta) then
-        raise exception 'Beneficiary rights and postings disagree';
-    end if;
     if exists(select 1 from v_current_expenses x join expense_splits s using(receipt_ref,line_no,encounter_id)
           where x.run_id=d.run_id and x.pool_ref is not null and
           (select sum(y.recognized) from v_current_expenses y where y.receipt_ref=x.receipt_ref
             and y.line_no=x.line_no and y.encounter_id=x.encounter_id and y.pool_ref=x.pool_ref)>s.amount) then
         raise exception 'Duplicate reimbursement';
-    end if;
-    if exists(select 1 from decision_recoveries x join claim_recoveries y using(recovery_id)
-        where x.decision_id=d.decision_id and y.expected_amount is distinct from
-           (select sum(s.amount) from recovery_sources s where s.recovery_id=y.recovery_id)) then
-        raise exception 'Attach paid sources before sealing';
-    end if;
-    if exists(select 1 from awarded_benefits b where b.decision_id=d.decision_id and b.benefit_kind='WAIVER'
-          and not exists(select 1 from premium_waivers w where w.benefit_id=b.benefit_id)) then
-        raise exception 'Missing waiver';
-    end if;
-    if d.decision_code<>'DENIED' and coalesce(d.cash_entitlement,0)=0 and not exists
-        (select 1 from awarded_benefits b where b.decision_id=d.decision_id and b.benefit_kind='WAIVER')
-        and d.prior_decision_id is null then
-        raise exception 'Empty initial award';
     end if;
     if exists(select 1 from decision_checks x join benefit_checks c using(check_id)
        join claim_review_units e on e.review_unit_id=target where x.decision_id=d.decision_id
@@ -13115,7 +13809,9 @@ begin
     else
         did := new.decision_id;
     end if;
-    if exists(select 1 from decision_seals where decision_id=did) then
+    if tg_table_name in ('beneficiary_findings','awarded_benefits','period_rights','decision_offsets','decision_recoveries','recovery_releases','beneficiary_finding_evidence','premium_waivers','benefit_installments','installment_checks','installment_findings','installment_survival','benefit_allocations') then
+        if exists(select 1 from allocation_seals where decision_id=did) then raise exception 'Allocation sealed'; end if;
+    elsif exists(select 1 from decision_seals where decision_id=did) then
         raise exception 'Decision package sealed';
     end if;
     return new;
@@ -13217,6 +13913,10 @@ begin
         if (new.state_code='CLOSED')<>exists(select 1 from claim_calculations r join claim_decisions d using(run_id)
             join decision_seals s using(decision_id) where r.review_unit_id=eid and s.sealed_at<=new.occurred_at
               and not exists(select 1 from claim_decisions f where f.prior_decision_id=d.decision_id)
+              and ((d.decision_code='DENIED' and d.prior_decision_id is null) or exists(
+                select 1 from allocation_decisions a join allocation_seals z using(decision_id)
+                where a.award_id=d.decision_id and z.sealed_at<=new.occurred_at
+                and not exists(select 1 from allocation_decisions y where y.prior_decision_id=a.decision_id)))
               and not exists(select 1 from review_unit_events h where h.review_unit_id=eid and h.state_code='REOPENED'
               and h.event_no<new.event_no and h.occurred_at>d.decided_at and h.reopen_kind='REASSESS'))
             or (new.state_code='NOT_APPLICABLE' and exists(select 1 from v_active_links where review_unit_id=eid)) then
@@ -13224,12 +13924,15 @@ begin
         end if;
     end if;
     if exists(select 1 from claim_review_units e join claim_calculations r using(review_unit_id)
-       join claim_decisions d using(run_id) join awarded_benefits b using(decision_id) join benefit_installments i using(benefit_id)
+       join v_allocation_versions d using(run_id) join awarded_benefits b using(decision_id) join benefit_installments i using(benefit_id)
        join benefit_allocations a using(installment_id)
        where e.claim_id=cid and (eid is null or eid=e.review_unit_id)
        and not exists(select 1 from v_current_deadlines p join late_interest_calculations c using(deadline_id)
           join late_interest_decisions q using(calculation_id)
-          where p.review_unit_id=e.review_unit_id and p.purpose='PAYMENT' and c.allocation_id=a.allocation_id
+          where p.review_unit_id=e.review_unit_id and p.purpose='PAYMENT'
+          and (p.beneficiary_id=a.beneficiary_id or (p.beneficiary_id is null and not exists(
+          select 1 from completeness_assessments h where h.review_unit_id=e.review_unit_id and h.beneficiary_id=a.beneficiary_id)
+          and not exists(select 1 from document_requirements h where h.review_unit_id=e.review_unit_id and h.beneficiary_id=a.beneficiary_id))) and c.allocation_id=a.allocation_id
           and q.decided_at<=new.occurred_at and q.decided_at>=p.assessed_at
           and not exists(select 1 from late_interest_calculations w where w.allocation_id=a.allocation_id and w.calculated_at>c.calculated_at
              and w.calculated_at<=new.occurred_at)
@@ -13243,7 +13946,7 @@ begin
           where e.claim_id=cid and (eid is null or e.review_unit_id=eid)
           and not exists(select 1 from review_outcomes y where y.review_id=x.review_id))
        or exists(select 1 from claim_review_units e join claim_calculations r using(review_unit_id)
-          join claim_decisions d using(run_id) join awarded_benefits b using(decision_id)
+          join v_allocation_versions d using(run_id) join awarded_benefits b using(decision_id)
           join benefit_installments i using(benefit_id) join benefit_allocations a using(installment_id)
           join v_allocation_balance v using(allocation_id)
           where e.claim_id=cid and (eid is null or e.review_unit_id=eid)
@@ -13267,7 +13970,7 @@ begin
     elsif tg_table_name='payout_reversals' then
         if exists(select 1 from payout_lines p join benefit_allocations a using(allocation_id)
            join benefit_installments i using(installment_id) join awarded_benefits b using(benefit_id)
-           join claim_decisions d using(decision_id) join claim_calculations r using(run_id)
+           join v_allocation_versions d using(decision_id) join claim_calculations r using(run_id)
            where p.payment_ref=new.payment_ref and
              (select state_code from review_unit_events where review_unit_id=r.review_unit_id order by event_no desc limit 1)
              in ('CLOSED','NOT_APPLICABLE')) then raise exception 'Reopen before reversal'; end if;
@@ -13279,7 +13982,7 @@ begin
         select review_unit_id into strict eid from claim_reserve_lines where reserve_line_id=new.reserve_line_id;
     else
         select r.review_unit_id into strict eid from benefit_allocations a join benefit_installments i using(installment_id)
-        join awarded_benefits b using(benefit_id) join claim_decisions d using(decision_id) join claim_calculations r using(run_id)
+        join awarded_benefits b using(benefit_id) join v_allocation_versions d using(decision_id) join claim_calculations r using(run_id)
         where a.allocation_id=new.allocation_id;
     end if;
     if (select state_code from review_unit_events where review_unit_id=eid order by event_no desc limit 1)
@@ -13565,7 +14268,7 @@ for each row execute function gate_followup();
 create function fixed_allocation_context() returns trigger language plpgsql as $$
 begin
     if tg_table_name='recovery_sources' then
-        if exists(select 1 from decision_recoveries x join decision_seals s using(decision_id)
+        if exists(select 1 from decision_recoveries x join allocation_seals s using(decision_id)
                   where x.recovery_id=new.recovery_id) then raise exception 'Recovery sealed'; end if;
     elsif tg_table_name='collection_authorities' then
         if exists(select 1 from payment_events where instruction_id=new.instruction_id)
@@ -13711,7 +14414,7 @@ create function installment_payable(iid uuid) returns boolean language sql stabl
                       and p.state_code<>'SUSPENDED' and daterange(p.valid_from,p.valid_until,'[)') @> i.entitlement_on))
        and latest.decision_code<>'DENIED'
     from benefit_installments i join awarded_benefits b using(benefit_id)
-    join claim_decisions d using(decision_id) join claim_calculations r using(run_id)
+    join v_allocation_versions d using(decision_id) join claim_calculations r using(run_id)
     cross join lateral (select x.run_id,x.decision_code from claim_calculations j join claim_decisions x using(run_id)
          where j.review_unit_id=r.review_unit_id order by x.decided_at desc limit 1) latest
     where i.installment_id=iid
@@ -13747,7 +14450,7 @@ begin
     else
         if exists(select 1 from payment_instructions q join instruction_lines l using(instruction_id)
           join benefit_allocations a using(allocation_id) join benefit_installments i using(installment_id)
-          join awarded_benefits b using(benefit_id) join claim_decisions d using(decision_id) join claim_calculations r using(run_id)
+          join awarded_benefits b using(benefit_id) join v_allocation_versions d using(decision_id) join claim_calculations r using(run_id)
           join claim_review_units e using(review_unit_id) join policy_claims c using(claim_id)
           left join fx_confirmations f on f.instruction_id=q.instruction_id
           where q.instruction_id=new.instruction_id
@@ -13766,10 +14469,10 @@ create function check_direction() returns trigger language plpgsql as $$
 declare
     target uuid;
 begin
-    select review_unit_id into strict target from v_decision_delta where decision_id=new.decision_id;
+    select review_unit_id into strict target from v_allocation_delta where decision_id=new.decision_id;
     if exists(select 1 from benefit_allocations a join v_allocation_balance x using(allocation_id)
        join benefit_installments i using(installment_id) join awarded_benefits b using(benefit_id)
-       join claim_decisions d using(decision_id) join claim_calculations r using(run_id)
+       join v_allocation_versions d using(decision_id) join claim_calculations r using(run_id)
        where r.review_unit_id=target and x.principal_pending>0 and installment_payable(i.installment_id) is not true) then
         raise exception 'Resolve pending transfers before suspending an obligation';
     end if;
@@ -13781,7 +14484,7 @@ begin
        and coalesce(f.right_amount,0)<>coalesce((select sum(p.amount) from period_rights p where p.decision_id=f.decision_id and p.beneficiary_id=f.beneficiary_id),0))
     or exists(with expected as (
        select p.beneficiary_id,p.obligation_id,sum(case when p.decision_id=new.decision_id then p.amount else -p.amount end) as qty
-       from period_rights p join claim_decisions d on d.decision_id=new.decision_id
+       from period_rights p join v_allocation_versions d on d.decision_id=new.decision_id
        where p.decision_id in (d.decision_id,d.prior_decision_id) group by p.beneficiary_id,p.obligation_id)
        select 1 from expected f full join (select * from v_period_postings where decision_id=new.decision_id) x using(beneficiary_id,obligation_id)
        where coalesce(f.qty,0)<>coalesce(x.booked,0) or coalesce(x.increases,0)<>greatest(coalesce(f.qty,0),0))
@@ -13855,7 +14558,7 @@ begin
              not exists(select 1 from decision_notices n join evidence_records z using(evidence_id)
                          where n.decision_id=d.decision_id and z.received_at between d.decided_at and new.occurred_at)
              or exists(select 1 from awarded_benefits b join premium_waivers w using(benefit_id)
-                where b.decision_id=d.decision_id and not exists(select 1 from waiver_events v
+                where b.decision_id in (select decision_id from allocation_decisions where award_id=d.decision_id) and not exists(select 1 from waiver_events v
                 where v.benefit_id=w.benefit_id and v.premium_ref=w.premium_ref and v.starts_on=w.starts_on)))) then
             raise exception 'Missing notification or waiver implementation';
         end if;
@@ -13978,7 +14681,7 @@ for each row execute function protect_payment();
 create constraint trigger v6_protect_payment_reserve_movements after insert on reserve_movements deferrable initially deferred
 for each row execute function protect_payment();
 
-create trigger v6_check_direction_decision_seals before insert on decision_seals
+create trigger direction14 before insert on allocation_seals
 for each row execute function check_direction();
 
 create trigger iso_decision_notices before insert on decision_notices
@@ -14071,7 +14774,7 @@ begin
            or (new.event_no=1 and new.state_code='RELEASED') then raise exception 'Invalid payment hold change'; end if;
     elsif tg_table_name='benefit_eligibility_periods' then
         if new.state_code='SUSPENDED' and exists(select 1 from claim_calculations r join claim_calculations earlier
-            on earlier.review_unit_id=r.review_unit_id join claim_decisions d on d.run_id=earlier.run_id
+            on earlier.review_unit_id=r.review_unit_id join v_allocation_versions d on d.run_id=earlier.run_id
             join awarded_benefits b using(decision_id) join benefit_installments i using(benefit_id)
             join benefit_allocations a using(installment_id) join v_allocation_balance v using(allocation_id)
             where r.run_id=new.run_id and v.principal_pending>0
@@ -14118,7 +14821,7 @@ begin
  elsif tg_table_name='decision_exceptions' then
   if exists(select 1 from claim_decisions where run_id=new.run_id) then raise exception 'Already decided'; end if;
  elsif tg_table_name='document_requirements' then
-  if exists(select 1 from completeness_assessments c where c.review_unit_id=new.review_unit_id and c.assessed_at>=new.requested_at)
+  if exists(select 1 from completeness_assessments c where c.review_unit_id=new.review_unit_id and (new.beneficiary_id is null or c.beneficiary_id=new.beneficiary_id) and c.assessed_at>=new.requested_at)
   then raise exception 'Backdated document request'; end if;
  elsif tg_table_name='requirement_assessments' then
   if not exists(select 1 from document_requirements d where d.requirement_id=new.requirement_id and d.requested_at<=new.assessed_at
@@ -14130,11 +14833,11 @@ begin
    and not exists(select 1 from completeness_assessments c where c.review_unit_id=d.review_unit_id and c.assessed_at>=f.assessed_at))
   then raise exception 'Invalid document evidence time'; end if;
  elsif tg_table_name='completeness_assessments' then
-  if exists(select 1 from completeness_assessments where review_unit_id=new.review_unit_id and assessed_at>=new.assessed_at)
+  if exists(select 1 from completeness_assessments where review_unit_id=new.review_unit_id and beneficiary_id is not distinct from new.beneficiary_id and assessed_at>=new.assessed_at)
    or (new.complete_on is not null and exists(select 1 from document_requirements d
    left join lateral (select * from requirement_assessments x where x.requirement_id=d.requirement_id and x.assessed_at<=new.assessed_at
      order by x.assessed_at desc limit 1) h on true
-   where d.review_unit_id=new.review_unit_id and d.requested_at<=new.assessed_at and
+   where d.review_unit_id=new.review_unit_id and (d.beneficiary_id is null or d.beneficiary_id=new.beneficiary_id) and d.requested_at<=new.assessed_at and
     (coalesce(h.result_code,'MISSING')='MISSING' or not exists(select 1 from requirement_evidence z where z.finding_id=h.finding_id))))
   then raise exception 'Unresolved requirement or stale completeness'; end if;
  elsif tg_table_name='claim_deadlines' then
@@ -14566,11 +15269,14 @@ begin
  then raise exception 'Missing election or conflicting award'; end if;
  if exists(select 1 from run_other_payments x join other_insurance_payments p using(payment_id)
     join other_insurance_coverages o using(other_id)
-    where x.run_id=r.run_id and (greatest(p.recorded_at,o.recorded_at)>r.knowledge_at or p.paid_amount=0
+    where x.run_id=r.run_id and (greatest(p.recorded_at,o.recorded_at)>r.knowledge_at or (p.paid_amount=0 and x.recognized<>0)
+    or (o.currency_code=(select currency_code from policy_claims where claim_id=u.claim_id) and x.recognized>p.paid_amount)
+    or (o.currency_code<>(select currency_code from policy_claims where claim_id=u.claim_id) and x.recognized>0
+        and not exists(select 1 from evidence_records where evidence_id=x.exchange_evidence_id and received_at<=r.knowledge_at))
     or not exists(select 1 from other_payment_evidence where payment_id=p.payment_id)
     or exists(select 1 from other_payment_evidence b join evidence_records f using(evidence_id)
              where b.payment_id=p.payment_id and f.received_at>r.knowledge_at)
-    or exists(select 1 from other_insurance_payments z where z.other_id=p.other_id and z.source_ref=p.source_ref
+    or exists(select 1 from other_insurance_payments z where z.external_event_id=p.external_event_id
         and z.recorded_at>p.recorded_at and z.recorded_at<=r.knowledge_at)))
  or exists(select 1 from coordination_shares s join other_insurance_coverages o using(other_id)
     where s.run_id=r.run_id and o.recorded_at>r.knowledge_at)
@@ -14744,7 +15450,7 @@ create function verify_effect13() returns trigger language plpgsql as $$
 declare k uuid;
 begin
  if tg_table_name='payout_effects' then
-  select b.decision_id into strict k from payout_lines l join payouts p using(payment_ref)
+  select (select award_id from allocation_decisions where decision_id=b.decision_id) into strict k from payout_lines l join payouts p using(payment_ref)
   join benefit_allocations a using(allocation_id) join benefit_installments i using(installment_id)
   join awarded_benefits b using(benefit_id)
   where l.payment_ref=new.payment_ref and l.allocation_id=new.allocation_id
@@ -14761,4 +15467,191 @@ end;
 $$;
 create trigger effect13 before insert on payout_effects for each row execute function verify_effect13();
 create trigger effect13 before insert on decision_effects for each row execute function verify_effect13();
+
+create unique index uq_distribution_next on allocation_decisions(prior_decision_id) where prior_decision_id is not null;
+create index ix_distribution_award on allocation_decisions(award_id);
+create index ix_debt_use on offset_applications(debt_id);
+create index ix_settlement_source on settlement_items(allocation_id);
+create function distribution14() returns trigger language plpgsql as $$
+declare d v_allocation_versions%rowtype; prev uuid;
+begin
+ if tg_table_name='allocation_decisions' then
+   if not exists(select 1 from allocation_seals where decision_id=new.decision_id) then raise exception 'Missing distribution seal'; end if;
+   return null;
+ elsif tg_table_name='allocation_evidence' then
+   if exists(select 1 from allocation_seals where decision_id=new.decision_id) then raise exception 'Frozen allocation'; end if;
+   return new;
+ end if;
+ select * into strict d from v_allocation_versions where decision_id=new.decision_id;
+ select a.decision_id into prev from v_allocation_versions a join allocation_seals s using(decision_id)
+ join claim_calculations x on x.run_id=a.run_id join claim_calculations y using(review_unit_id)
+ where y.run_id=d.run_id order by a.decided_at desc limit 1;
+ if (select h.state_code from review_unit_events h join claim_calculations c using(review_unit_id)
+ where c.run_id=d.run_id order by h.event_no desc limit 1) in ('CLOSED','NOT_APPLICABLE')
+ or new.sealed_at<d.decided_at or prev is distinct from d.prior_decision_id
+ or exists(select 1 from v_allocation_versions a join allocation_seals s using(decision_id)
+    where a.decision_id=prev and (s.sealed_at>d.decided_at or a.decided_at>=d.decided_at))
+ or not exists(select 1 from decision_seals where decision_id=d.award_id and sealed_at<=d.decided_at)
+ or exists(select 1 from claim_decisions where prior_decision_id=d.award_id)
+ or not exists(select 1 from allocation_evidence where decision_id=d.decision_id)
+ or exists(select 1 from allocation_evidence e join evidence_records f using(evidence_id)
+    where e.decision_id=d.decision_id and f.received_at>d.decided_at)
+ then raise exception 'Invalid distribution sequence or basis'; end if;
+    if coalesce((select sum(right_amount) from beneficiary_findings where decision_id=d.decision_id),0)
+       <> coalesce(d.cash_entitlement,0) or exists(select 1 from v_right_changes
+          where decision_id=d.decision_id and right_delta<>booked_delta) then
+        raise exception 'Beneficiary rights and postings disagree';
+    end if;
+    if exists(select 1 from decision_recoveries x join claim_recoveries y using(recovery_id)
+        where x.decision_id=d.decision_id and y.expected_amount is distinct from
+           (select sum(s.amount) from recovery_sources s where s.recovery_id=y.recovery_id)) then
+        raise exception 'Attach paid sources before sealing';
+    end if;
+    if exists(select 1 from awarded_benefits b where b.decision_id=d.decision_id and b.benefit_kind='WAIVER'
+          and not exists(select 1 from premium_waivers w where w.benefit_id=b.benefit_id)) then
+        raise exception 'Missing waiver';
+    end if;
+    if d.decision_code<>'DENIED' and coalesce(d.cash_entitlement,0)=0 and not exists
+        (select 1 from awarded_benefits b where b.decision_id=d.decision_id and b.benefit_kind='WAIVER')
+        and d.prior_decision_id is null then
+        raise exception 'Empty initial award';
+    end if;
+
+ if d.reason_code in ('TRANSFER','DISQUALIFICATION') and (
+    d.award_id is distinct from (select award_id from allocation_decisions where decision_id=prev)
+    or not exists(select 1 from decision_offsets where decision_id=d.decision_id)
+    or exists(select 1 from decision_offsets o join settlement_adjustments j using(allocation_id,adjustment_ref)
+      where o.decision_id=d.decision_id and -j.amount<>coalesce((select sum(t.amount) from entitlement_transfers t
+        where t.allocation_id=o.allocation_id and t.adjustment_ref=o.adjustment_ref),0))
+    or exists(select 1 from awarded_benefits b join benefit_installments i using(benefit_id)
+      join benefit_allocations a using(installment_id) where b.decision_id=d.decision_id
+      and a.principal<>coalesce((select sum(t.amount) from entitlement_transfers t where t.destination_id=a.allocation_id),0))
+    or exists(select 1 from decision_recoveries where decision_id=d.decision_id)
+    or exists(select 1 from recovery_releases where decision_id=d.decision_id))
+ then raise exception 'Transfer must pair all unpaid amounts'; end if;
+ return new;
+end;
+$$;
+create constraint trigger must_distribute14 after insert on allocation_decisions deferrable initially deferred for each row execute function distribution14();
+create trigger seal14 before insert on allocation_seals for each row execute function distribution14();
+create trigger proof14 before insert on allocation_evidence for each row execute function distribution14();
+
+create function transfer14() returns trigger language plpgsql as $$
+begin
+ if not exists(select 1 from decision_offsets o join allocation_decisions d using(decision_id)
+   join benefit_allocations a using(allocation_id) join benefit_installments i using(installment_id)
+   join benefit_allocations z on z.allocation_id=new.destination_id
+   join benefit_installments j on j.installment_id=z.installment_id join awarded_benefits b on b.benefit_id=j.benefit_id
+   where o.allocation_id=new.allocation_id and o.adjustment_ref=new.adjustment_ref
+   and d.reason_code in ('TRANSFER','DISQUALIFICATION') and b.decision_id=d.decision_id
+   and i.obligation_id=j.obligation_id and a.beneficiary_id<>z.beneficiary_id
+   and not exists(select 1 from allocation_seals where decision_id=d.decision_id))
+ then raise exception 'Invalid transfer'; end if;
+ return new;
+end;
+$$;
+create trigger transfer14 before insert on entitlement_transfers for each row execute function transfer14();
+
+create function check_settlement14() returns trigger language plpgsql as $$
+begin
+ if tg_table_name='settlement_adjustments' then
+   if new.adjustment_code='OFFSET' and not exists(select 1 from offset_applications
+      where allocation_id=new.allocation_id and adjustment_ref=new.adjustment_ref)
+   then raise exception 'Debt required'; end if;
+   return null;
+ elsif tg_table_name='offset_applications' then
+   if not exists(select 1 from settlement_adjustments j join benefit_allocations a using(allocation_id)
+     join benefit_installments i using(installment_id) join awarded_benefits b using(benefit_id)
+     join v_allocation_versions d using(decision_id) join claim_calculations r using(run_id)
+     join claim_review_units u using(review_unit_id) join policy_claims p using(claim_id)
+     join offset_debts t on t.debt_id=new.debt_id
+     where j.allocation_id=new.allocation_id and j.adjustment_ref=new.adjustment_ref
+       and j.adjustment_code='OFFSET' and j.amount<0 and t.currency_code=p.currency_code
+       and t.amount>=(select -sum(x.amount) from offset_applications w join settlement_adjustments x using(allocation_id,adjustment_ref)
+       where w.debt_id=new.debt_id))
+   then raise exception 'Invalid offset or debt exhausted'; end if;
+   return null;
+ elsif tg_table_name='settlements' then
+   if not exists(select 1 from settlement_items where settlement_id=new.settlement_id)
+   then raise exception 'No settlement details'; end if;
+   return null;
+ end if;
+ if not exists(select 1 from settlements s join v_allocation_balance v on v.allocation_id=new.allocation_id
+    join benefit_allocations a using(allocation_id) join benefit_installments i using(installment_id)
+    join awarded_benefits b using(benefit_id) join v_allocation_versions d using(decision_id)
+    join claim_calculations r using(run_id)
+    join v_allocation_versions latest on exists(select 1 from claim_calculations c where c.run_id=latest.run_id and c.review_unit_id=r.review_unit_id)
+    join allocation_seals f on f.decision_id=latest.decision_id
+    where s.settlement_id=new.settlement_id and f.sealed_at<=s.approved_at
+      and not exists(select 1 from allocation_decisions k where k.prior_decision_id=latest.decision_id)
+      and not exists(select 1 from claim_decisions k where k.prior_decision_id=latest.award_id)
+      and not exists(select 1 from settlement_items h join settlements y using(settlement_id)
+        where h.allocation_id=a.allocation_id and y.approved_at>=s.approved_at and h.settlement_id<>s.settlement_id))
+ then raise exception 'Latest sealed distribution and settlement required'; end if;
+ if tg_table_name='settlement_items' then
+   if not exists(select 1 from v_allocation_balance x where x.allocation_id=new.allocation_id and x.in_transit=0
+      and x.principal_open=new.principal_open and x.interest_open=new.interest_open)
+      or exists(select 1 from instruction_lines where settlement_id=new.settlement_id)
+   then raise exception 'Balance changed or batch in use'; end if;
+ elsif not exists(select 1 from settlement_items i join v_allocation_balance v using(allocation_id)
+    where i.settlement_id=new.settlement_id and i.allocation_id=new.allocation_id
+    and i.principal_open=v.principal_open and i.interest_open=v.interest_open)
+ then raise exception 'Settle changed balances again'; end if;
+ return new;
+end;
+$$;
+create constraint trigger debt14 after insert on settlement_adjustments deferrable initially deferred for each row execute function check_settlement14();
+create constraint trigger offset14 after insert on offset_applications deferrable initially deferred for each row execute function check_settlement14();
+create constraint trigger batch14 after insert on settlements deferrable initially deferred for each row execute function check_settlement14();
+create trigger balance14 before insert on settlement_items for each row execute function check_settlement14();
+create trigger payment14 before insert on instruction_lines for each row execute function check_settlement14();
+
+create function segment14() returns trigger language plpgsql as $$
+begin
+ if not exists(select 1 from claim_calculations r join claim_review_units u using(review_unit_id)
+   join coverage_terms t using(coverage_id) join evidence_records e on e.evidence_id=t.evidence_id
+   where r.run_id=new.run_id and t.coverage_term_id=new.coverage_term_id
+   and (t.party_id is null or t.party_id=u.party_id) and (t.benefit_ref is null or t.benefit_ref=u.benefit_ref)
+   and greatest(e.received_at,t.recorded_at)<=r.knowledge_at)
+ then raise exception 'Term outside run'; end if;
+ if tg_table_name='calculation_segments' then
+   if not exists(select 1 from coverage_periods p join coverage_terms t using(coverage_id)
+     join claim_calculations r on r.run_id=new.run_id join evidence_records e on e.evidence_id=p.evidence_id
+     where t.coverage_term_id=new.coverage_term_id and p.span_id=new.span_id
+     and daterange(new.from_on,new.until_on) <@ daterange(p.valid_from,p.valid_until)
+     and daterange(new.from_on,new.until_on) <@ daterange(t.valid_from,t.valid_until)
+     and greatest(p.recorded_at,e.received_at)<=r.knowledge_at)
+   then raise exception 'Split at contract boundary'; end if;
+ elsif not exists(select 1 from evidence_records e join claim_calculations r on r.run_id=new.run_id
+   where e.evidence_id=new.evidence_id and e.received_at<=r.knowledge_at)
+ then raise exception 'Unknown correction'; end if;
+ return new;
+end;
+$$;
+create trigger segment14 before insert on calculation_segments for each row execute function segment14();
+create trigger correction14 before insert on run_corrections for each row execute function segment14();
+create trigger append14 before update or delete on allocation_decisions for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso14 before insert on allocation_decisions for each row execute function require_serializable();
+create trigger append14 before update or delete on allocation_evidence for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso14 before insert on allocation_evidence for each row execute function require_serializable();
+create trigger append14 before update or delete on allocation_seals for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso14 before insert on allocation_seals for each row execute function require_serializable();
+create trigger append14 before update or delete on offset_debts for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso14 before insert on offset_debts for each row execute function require_serializable();
+create trigger append14 before update or delete on offset_applications for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso14 before insert on offset_applications for each row execute function require_serializable();
+create trigger append14 before update or delete on settlements for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso14 before insert on settlements for each row execute function require_serializable();
+create trigger append14 before update or delete on settlement_items for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso14 before insert on settlement_items for each row execute function require_serializable();
+create trigger append14 before update or delete on calculation_segments for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso14 before insert on calculation_segments for each row execute function require_serializable();
+create trigger run14 before insert on calculation_segments for each row execute function guard_run();
+create trigger append14 before update or delete on run_corrections for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso14 before insert on run_corrections for each row execute function require_serializable();
+create trigger run14 before insert on run_corrections for each row execute function guard_run();
+create trigger append14 before update or delete on external_payment_events for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso14 before insert on external_payment_events for each row execute function require_serializable();
+create trigger append14 before update or delete on entitlement_transfers for each row execute function enforce_row_write_mode('APPEND');
+create trigger iso14 before insert on entitlement_transfers for each row execute function require_serializable();
 ```
