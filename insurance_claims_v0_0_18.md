@@ -1,8 +1,8 @@
-# 通用人身保險、財產保險與責任保險理賠模型 v0.0.17
+# 通用人身保險、財產保險與責任保險理賠模型 v0.0.18
 
-PostgreSQL 16 · 260 張表 · 1051 個實體欄位 · 140 個明建索引 · 77 個檢視表
+PostgreSQL 16 · 275 張表 · 1103 個實體欄位 · 147 個明建索引 · 78 個檢視表
 
-[領域與選配](#domains17) · [最小化推導](#minimal16) · [收斂與反證](#audit15) · [理算、分配與付款](#money14) · [實際條款反推](#corpus13) · [保單、條款與保額](#contract12) · [多次認定與差額給付](#history11) · [保險專業詞彙](#terms) · [通用更新鎖](#locking) · [憑據串接](#evidence) · [保險標的](#subjects) · [給付範圍](#rules) · [組織與團險](#org) · [中英表名對照](#table-index) · [關係圖](#erd) · [逐欄字典](#fields) · [正規化](#fd) · [驗收案例](#checks) · [完整 DDL](#ddl)
+[本版修正與反證](#pc18) · [領域與選配](#domains17) · [最小化推導](#minimal16) · [收斂與反證](#audit15) · [理算、分配與付款](#money14) · [實際條款反推](#corpus13) · [保單、條款與保額](#contract12) · [多次認定與差額給付](#history11) · [保險專業詞彙](#terms) · [通用更新鎖](#locking) · [憑據串接](#evidence) · [保險標的](#subjects) · [給付範圍](#rules) · [組織與團險](#org) · [中英表名對照](#table-index) · [關係圖](#erd) · [逐欄字典](#fields) · [正規化](#fd) · [驗收案例](#checks) · [完整 DDL](#ddl)
 
 <a id="terms"></a>
 
@@ -10,7 +10,7 @@ PostgreSQL 16 · 260 張表 · 1051 個實體欄位 · 140 個明建索引 · 77
 
 **圖表導覽**　[流程總覽](#overview) · [契約與給付項目](#contract-map) · [分圖索引](#erd) · [欄位字典](#fields)
 
-**詞彙基準 0.0.9，設計版 0.0.17**　兩版共用下表。讀取時先確定保險契約約定、法域與險種，再選對應概念。「模型」表示本系統為區分業務階段所採的名稱。詞典提供概念，資料表名稱及鍵由本模型定義。中文以台灣保險實務為主要讀者，個別法域規則不寫死在通用 DDL。
+**詞彙基準 0.0.9，設計版 0.0.18**　兩版共用下表。讀取時先確定保險契約約定、法域與險種，再選對應概念。「模型」表示本系統為區分業務階段所採的名稱。詞典提供概念，資料表名稱及鍵由本模型定義。中文以台灣保險實務為主要讀者，個別法域規則不寫死在通用 DDL。
 
 ### 查證來源
 
@@ -149,6 +149,48 @@ PostgreSQL 16 · 260 張表 · 1051 個實體欄位 · 140 個明建索引 · 77
 
 B2 申訴改判時，新增 B2 認定與理算，沿用 B1，透過 prior_decision_id 串接原理賠決定。診斷 D1、A 和 C 全部維持原樣。待補件時保留未核定審理單元，不用拒賠代替。已確認的事實若更正，另存新來源版本並保留當時快照。
 
+<a id="pc18"></a>
+## v0.0.18　共用自負額與歷史重現
+
+**BR-37　約定、理算、封存。** 先依契約建立[帳戶與適用範圍](#fig-6d)，再將每筆共用金額自負額以負數 `SHARED_DEDUCTIBLE` 寫入 calculation_items，於覆核前建立[扣抵行](#fig-20d)。核定時須屬同保單、幣別、適用日、承保項次及採用條件。拒賠不列扣抵，明列零元核給且有共用扣抵時仍可累計及封存空分配，不能產生虛構付款。舊單次自負額不自動轉成共用扣抵。
+
+以 SERIALIZABLE 同交易封存並核對帳戶上限，序列化失敗整筆重試。`claim.v_deductible_history` 依封存時間查 `sealed_at <= T AND (replaced_at IS NULL OR T < replaced_at)`。重審採完整重算，原核定僅在新核定封存後退出。新核定無扣抵即全額沖回。付款失敗並不改變已核扣抵。需同步重分的案件在同一交易封存，延遲檢查保留至提交。
+
+**責任邊界。** 帳戶的 scope_key 是外部穩定識別，按約定版本及實際範圍唯一發號。服務驗證事故、年度、對象、比例與先後次序，確定原始約定上限及匯入一致性。資料庫核對已標記行的歸屬與合計，不能發現規則漏列扣抵或為同一範圍另發第二個鍵。限額與自負額分帳。時間自負及等待期依既有期間規則認定，不能折成金額寫入。
+
+**BR-38　[標的與巨災](#fig-9p)。** 每個 pc_facts 鍵同交易恰有一個子型及至少一份來源。物件的位置與直接組成各自按有效時點分流，單一時點各取一筆。先限 recorded_at 不晚於查詢知識時間及 effective_at 不晚於事故時間，再按 effective_at、recorded_at、fact_id 降序取首列。空上層或地點代表解除。地點版本由外部地理主檔供應。資料庫在目前已知的變動時點查循環，服務須控管真實登錄順序，禁止倒填知識時間。巨災可有公司及業界不同編號，同一災害與事故依 recorded_at、fact_id 取最新歸屬。撤銷保留舊證據。條款的事故合併仍用 benefit_event_groups，不能由巨災鍵直接決定。
+
+**BR-39　[索賠提出與法律程序](#fig-10p)。** 依採用的 coverage_terms 分別記 ENTRY、RETROACTIVE、EXTENDED_FROM 及 EXTENDED_UNTIL。契約時區換算後採左閉右開，服務驗證成對界線與順序。求償提出 DEMAND、通知 NOTICE、收件 RECEIPT 分列，首次提出依指定請求的可採信行為取最早時點，不以事故或收件日替代。多程序可關聯同一案。OFFER、COUNTER、ACCEPT、REJECT、WITHDRAW、SETTLEMENT、AWARD、JUDGMENT 各自保存行為及來源。回應限同一程序較早的行為，反要約或接受、拒絕須由原收受方作成。條件原文沿多份憑據查閱，服務核對代理權、期限與互斥終局結果。判決不直接產生付款。
+
+**BR-40　[理算引用](#fig-19p)。** 先寫 run_evidence、run_incidents，再於覆核前寫 run_pc_facts。觸發器核對知識時間、全份來源及關聯案件、已採事故或直接承保與受損物件。跨層位置由服務沿同時點組成鏈驗證並存理算快照。服務核對應採集合完整、撤銷、更正與適用時窗。停用 loss 時連同本節專屬表與函式移除，相關規則不得列入精簡版核准清單。
+
+**轉換與驗收。** 本版為空庫 DDL。移轉須對照原始約定與已封存明細，按歷史版本回放，缺來源時停止轉換。下列 Python 是業務條件示例，僅驗算預期值，不連線資料庫。
+
+```python
+def consumption(entries, at):
+    return sum(v for start,end,v in entries if start<=at and (end is None or at<end))
+# 同事故兩保障各損失 8、7 萬，共扣 10 萬。重審第一筆由 8 改 6，第二筆不變。
+ledger=[(1,3,8),(2,None,2),(3,4,6)]
+assert [consumption(ledger,t) for t in (2,3,4)]==[10,8,2]
+assert 8+7-consumption(ledger,2)==5 and consumption(ledger,2)+1>10
+from datetime import date
+until=date(2026,2,1)
+received=date(2026,2,2)
+assert [(made<until,received<until) for made in (date(2026,1,30),date(2026,2,1))]==[(True,False),(False,False)]
+def place(day,known):
+    return max(x for x in [(1,1,'甲'),(4,5,'乙')] if x[0]<=day and x[1]<=known)[2]
+assert [place(3,5),place(4,4),place(4,5)]==['甲','甲','乙']
+def groups(hours,width):
+    anchors=[]
+    for h in sorted(hours):
+        if not anchors or h>=anchors[-1]+width: anchors.append(h)
+    return len(anchors)
+assert [groups([0,80],width) for width in [72,168]]==[2,1]
+assert groups([0,72],72)==2 and groups([0,80,150],72)==2
+demand,offer,counter,judgment,limit,paid=500,200,400,350,280,0
+assert min(judgment,limit)==280 and paid==0
+```
+
 <a id="domains17"></a>
 ## BR-36　商品規則、契約與部署邊界
 
@@ -212,6 +254,9 @@ def build_profile(ddl, disabled=(), approved_rules=()):
         extra=next(m for m in blocks.finditer(ddl) if m[3]=='other_payment_expenses')
         gone[extra[3]]=extra[4]
     sql=blocks.sub(lambda m:'' if m[3] in gone else m[0],ddl)
+    if 'loss' in off:
+        sql=re.sub(r'(?m)^-- (?:9p|10p|19p) .*\n','',sql)
+        sql=re.sub(r'(?ms)^-- BEGIN LOSS18.*?^-- END LOSS18\n','',sql)
     def adapter(m):
         if m[1] not in gone: return m[0]
         fields=re.findall(r'^ +(\w+) +(uuid|text|integer|bigint|boolean|timestamptz|date|time|numeric\(\d+, *\d+\))(?= |,|\n|$)',gone[m[1]],re.M)
@@ -334,7 +379,7 @@ assert earlier(2,1) and not earlier(2,2) and not earlier(2,3)
 |結算|先配置批次 UUID，在同一交易寫入所有明細，明細對主檔的外鍵延至提交檢查。再用獨立的 INSERT 寫入核准主檔，此時逐行重讀餘額，確認無在途款、分配最新且已封存。空批次、缺主檔或核准後補行均拒絕。之後另發指令，付款再驗最新批次與餘額。|
 |外鍵|移除 8 條已由非空複合鍵保障的直接引用，涉及審理單元、量表觀察、候選手術結果、逐期權利、付款指令行及追收釋放。候選手術一旦指派，須當下符合相同案件與給付項次。|
 
-**部署責任**　DDL 末尾的 manifest 逐表列出 K 核心 133、S 共用憑證 3、E 外部權威的本地投影 58、O 依商品啟用 66。保單、主體、規則及總帳的歷史鍵留在本地，團險保留組織與單位。預設建置完整模型，精簡部署依 BR-36 產出新建腳本。寫入鎖與單純新增時的隔離檢查共用清單產生，特殊事件另列。新建請在空白資料庫 依序完整執行，既有資料庫另需遷移。
+**部署責任**　DDL 末尾的 manifest 逐表列出 K 核心 136、S 共用憑證 3、E 外部權威的本地投影 58、O 依商品啟用 78。保單、主體、規則及總帳的歷史鍵留在本地，團險保留組織與單位。預設建置完整模型，精簡部署依 BR-36 產出新建腳本。寫入鎖與單純新增時的隔離檢查共用清單產生，特殊事件另列。新建請在空白資料庫 依序完整執行，既有資料庫另需遷移。
 
 **反證範圍**　下方 Python 3 範例對應[原條款案例](#accept13)，共 15 組及四個移轉、抵銷與更正情境。固定樣例核對公式與邊界，詳見各案例的原文、假設及人工判斷。條款服務仍須驗證適用對象、等待期、憑據、除外與時序。靜態驗算未連線資料庫，不能證明併發、觸發器執行或服務整合通過。
 
@@ -526,7 +571,7 @@ flowchart TD
 4. 核定前將兩個適用檢視表對應的鍵分別寫入兩張採用表。資料庫比對完整集合，包含拒賠。核給另須有主給付條文、適用承保條件及每項採用批單的有效條文。未生效或已終止時可按事證拒賠。服務依條款選定各範圍的適用數值，將結果與憑據列入理算輸入。同一金額類別同時有共用值和特約值時禁止直接加總，優先序不明時停止核給。金額完整性、增額等待期、分層給付及匯率由規則服務核對。
 5. 團險按成員及給付項次維護個別約定，搭配加保資格與單位方案。採用批單的金額以該批單的共用、條款或標的層級保存。專屬某給付的改額登錄於被修改的承保項目。相同保單的跨項扣抵沿用穩定事由及承保對象，仍須驗證來源決定、幣別與條款。不同保單的責任與已付金額走 BR-32 的他保查證。
 
-**資料轉換**　0.0.17 是新建腳本。移轉舊資料時先按發號範圍核對保單號碼，再建立保單 UUID 與原各版的對照。依原始投保及批改明細確認承保項次與條款沿革，再補登效期、保額、憑據及歷史理算引用。舊資料只有約定參照時不能推算保額，缺失部分須回查原件。舊理算結果以當時採用的內容為準。
+**資料轉換**　0.0.18 是新建腳本。移轉舊資料時先按發號範圍核對保單號碼，再建立保單 UUID 與原各版的對照。依原始投保及批改明細確認承保項次與條款沿革，再補登效期、保額、憑據及歷史理算引用。舊資料只有約定參照時不能推算保額，缺失部分須回查原件。舊理算結果以當時採用的內容為準。
 
 **設計參考**　[Oracle OIPA 保單](https://docs.oracle.com/cd/F57435_01/service_layer/rest_api_doc/service_layer/op-policies-get.html) 與 [保單下的承保明細](https://docs.oracle.com/cd/F57435_01/service_layer/rest_api_doc/service_layer/op-policies-policyid-segments-get.html) 展示識別與明細間的關係。[Guidewire PolicyCenter](https://docs.guidewire.com/cloud/pc/202411/cloudapibf/cloudAPI/topics/121-PCaccts/03-managing-bound-policies/c_querying_for_policies.html) 區分保單及期間資料。[台灣保險法第 43、55 條](https://law.fsc.gov.tw/LawContent.aspx?id=FL006746) 涉及契約文件、保險期間與金額。資料表拆分及唯一鍵由本模型決定。
 
@@ -581,7 +626,7 @@ flowchart TD
 - DIFFERENCE 按來源核定本金合計扣抵，上限為本次扣前額。HIGHEST 支援一筆前項與本次擇高，超過一筆前項時停止核定。每個來源只引用一次，有扣抵才連到一筆負額 PRIOR_AWARD 行。前項較高時本次增額為零。EXCLUSIVE 與 TERMINATED 遇符合來源的正額給付須拒賠，均不產生扣抵行。
 - 條款服務負責確認扣前額、終止範圍、先後次序及禁止循環設定。此處限以核定本金為基準。跨保單與實付扣抵依 BR-32 取得憑據及分攤，服務另驗算多人共用上限與多項擇高。前項改判或晚到時由服務反查依賴項目並重新理算，封存紀錄仍按原時點查閱。
 
-**版本銜接**　0.0.17 提供空白資料庫建置 DDL。舊版轉換須逐筆核實標的、適用日、採用角色及取代原因。原時間戳無法推斷病況何時加重。圖、欄位字典與相依表依業務順序編排，壽險版略過財損專章並保留圖號。DDL 優先滿足外鍵相依。
+**版本銜接**　0.0.18 提供空白資料庫建置 DDL。舊版轉換須逐筆核實標的、適用日、採用角色及取代原因。原時間戳無法推斷病況何時加重。圖、欄位字典與相依表依業務順序編排，壽險版略過財損專章並保留圖號。DDL 優先滿足外鍵相依。
 
 ### BR-28　事實共用，認定逐項保存
 
@@ -913,7 +958,7 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 |clause_versions.version_code|條款版次|條文修訂建新版，保額變動另記承保條件|
 |assessment_metrics.version_code|量表計分標準版次|量表規則改版時登錄新版指標|
 
-**按寫入方式配置。** 以下列出可更新表。完整 260 張表各自的寫入規則見第 3 節。
+**按寫入方式配置。** 以下列出可更新表。完整 275 張表各自的寫入規則見第 3 節。
 
 |方式|適用對象|資料庫與寫入端的責任|
 |---|---|---|
@@ -1022,10 +1067,13 @@ returning lock_version;
 |[4c　計畫版本與投保選擇](#fig-4c)|[逐欄說明](#dict-4c)|[候選鍵](#nf-4c)|
 |[5　團險與方案](#fig-5)|[逐欄說明](#dict-5)|[候選鍵](#nf-5)|
 |[6　給付規則與判準](#fig-6)|[逐欄說明](#dict-6)|[候選鍵](#nf-6)|
+|[6d　自負額約定與共用範圍](#fig-6d)|[逐欄說明](#dict-6d)|[候選鍵](#nf-6d)|
 |[7　限額設定](#fig-7)|[逐欄說明](#dict-7)|[候選鍵](#nf-7)|
 |[8　受理與分案](#fig-8)|[逐欄說明](#dict-8)|[候選鍵](#nf-8)|
 |[9　事故與成因](#fig-9)|[逐欄說明](#dict-9)|[候選鍵](#nf-9)|
+|[9p　產險事實、標的與巨災](#fig-9p)|[逐欄說明](#dict-9p)|[候選鍵](#nf-9p)|
 |[10　審理單元與派案](#fig-10)|[逐欄說明](#dict-10)|[候選鍵](#nf-10)|
+|[10p　索賠提出與法律程序](#fig-10p)|[逐欄說明](#dict-10p)|[候選鍵](#nf-10p)|
 |[11　承保效力與資格](#fig-11)|[逐欄說明](#dict-11)|[候選鍵](#nf-11)|
 |[12　補件與給付期限](#fig-12)|[逐欄說明](#dict-12)|[候選鍵](#nf-12)|
 |[13　準備金](#fig-13)|[逐欄說明](#dict-13)|[候選鍵](#nf-13)|
@@ -1041,9 +1089,11 @@ returning lock_version;
 |[18d　他保付款事件](#fig-18d)|[逐欄說明](#dict-18d)|[候選鍵](#nf-18d)|
 |[19　理算基準與採信](#fig-19)|[逐欄說明](#dict-19)|[候選鍵](#nf-19)|
 |[19a　理算採用的契約與事件依據](#fig-19a)|[逐欄說明](#dict-19a)|[候選鍵](#nf-19a)|
+|[19p　理算採用產險事實](#fig-19p)|[逐欄說明](#dict-19p)|[候選鍵](#nf-19p)|
 |[20　理算與前項給付](#fig-20)|[逐欄說明](#dict-20)|[候選鍵](#nf-20)|
 |[20a　分攤與理算步驟](#fig-20a)|[逐欄說明](#dict-20a)|[候選鍵](#nf-20a)|
 |[20b　分段理算與契約更正](#fig-20b)|[逐欄說明](#dict-20b)|[候選鍵](#nf-20b)|
+|[20d　自負額扣抵](#fig-20d)|[逐欄說明](#dict-20d)|[候選鍵](#nf-20d)|
 |[21　覆核與例外](#fig-21)|[逐欄說明](#dict-21)|[候選鍵](#nf-21)|
 |[22　核賠與通知](#fig-22)|[逐欄說明](#dict-22)|[候選鍵](#nf-22)|
 |[22a　額度保留、履行與承保異動](#fig-22a)|[逐欄說明](#dict-22a)|[候選鍵](#nf-22a)|
@@ -1670,6 +1720,36 @@ erDiagram
 表名與欄位見[中英索引](#table-index)。
 
 
+<a id="fig-6d"></a>
+
+### 6d　自負額約定與共用範圍
+
+BR-37　按保單、約定及實際累計範圍建立一個金額帳戶。 [欄位](#dict-6d) · [相依](#nf-6d)
+
+```mermaid
+erDiagram
+  direction TB
+  coverage_terms["coverage_terms　承保條件歷程"]
+  policies["policies　保單"]
+  deductible_accounts["deductible_accounts　自負額帳戶"] {
+    uuid deductible_id PK "帳戶鍵供跨案件共用"
+    uuid policy_id UK,FK "限制同一保單"
+    text scope_key UK "約定版本與適用對象及期間的穩定來源鍵"
+    text basis_code  "識別每事故或年度等適用基礎"
+    date valid_from  "起日含"
+    date valid_until  "迄日不含"
+    text currency_code  "扣抵幣別"
+    numeric ceiling  "本範圍最高自負金額"
+  }
+  deductible_terms["deductible_terms　共用自負額適用約定"] {
+    uuid deductible_id PK,FK "指定累計帳戶"
+    uuid coverage_term_id PK,FK "辨認條款適用範圍及憑據"
+  }
+  policies ||..o{ deductible_accounts : "限制同一保單"
+  deductible_accounts ||--o{ deductible_terms : "指定累計帳戶"
+  coverage_terms ||--o{ deductible_terms : "辨認條款適用範圍及憑據"
+```
+
 <a id="fig-7"></a>
 
 ### 7　限額設定
@@ -1884,6 +1964,65 @@ erDiagram
 表名與欄位見[中英索引](#table-index)。
 
 
+<a id="fig-9p"></a>
+
+### 9p　產險事實、標的與巨災
+
+BR-38　憑據可支持多項事實。關係異動依生效時點及當時已知版本還原。 [欄位](#dict-9p) · [相依](#nf-9p)
+
+```mermaid
+erDiagram
+  direction TB
+  evidence_records["evidence_records　來源憑據"]
+  incidents["incidents　申報事故"]
+  risk_objects["risk_objects　實體財物"]
+  pc_facts["pc_facts　產險事實紀錄"] {
+    uuid fact_id PK "不可重用的事實鍵"
+    timestamptz recorded_at  "本次取得時間供歷史回放"
+  }
+  pc_fact_evidence["pc_fact_evidence　產險事實憑據"] {
+    uuid fact_id PK,FK "被證明事實"
+    uuid evidence_id PK,FK "指定原件版本"
+  }
+  object_positions["object_positions　標的所在位置沿革"] {
+    uuid fact_id PK,FK "異動與來源"
+    uuid object_id FK "移動的物件"
+    timestamptz effective_at  "實際生效時點"
+    text location_ref  "外部地點版本鍵，空值表示解除位置"
+  }
+  object_components["object_components　標的組成沿革"] {
+    uuid fact_id PK,FK "組成異動"
+    uuid object_id FK "組件鍵"
+    timestamptz effective_at  "組合生效時點"
+    uuid parent_id FK "上層物件，空值表示拆離"
+  }
+  catastrophes["catastrophes　巨災"] {
+    uuid catastrophe_id PK "跨事故共同識別"
+  }
+  catastrophe_codes["catastrophe_codes　巨災外部識別"] {
+    text scheme_code PK "發號機構與編碼範圍"
+    text disaster_ref PK "來源災害編號"
+    uuid catastrophe_id FK "同一災害歸戶"
+  }
+  catastrophe_links["catastrophe_links　巨災事故歸屬"] {
+    uuid fact_id PK,FK "歸屬及憑證"
+    uuid catastrophe_id FK "災害鍵"
+    uuid incident_id FK "事故鍵"
+    boolean included  "是否仍歸入"
+  }
+  pc_facts ||--o{ pc_fact_evidence : "被證明事實"
+  evidence_records ||--o{ pc_fact_evidence : "指定原件版本"
+  pc_facts ||--o| object_positions : "異動與來源"
+  risk_objects ||..o{ object_positions : "移動的物件"
+  pc_facts ||--o| object_components : "組成異動"
+  risk_objects ||..o{ object_components : "組件鍵"
+  risk_objects |o..o{ object_components : "上層物件，空值表示拆離"
+  catastrophes ||..o{ catastrophe_codes : "同一災害歸戶"
+  pc_facts ||--o| catastrophe_links : "歸屬及憑證"
+  catastrophes ||..o{ catastrophe_links : "災害鍵"
+  incidents ||..o{ catastrophe_links : "事故鍵"
+```
+
 <a id="fig-10"></a>
 
 ### 10　審理單元與派案
@@ -1989,6 +2128,54 @@ erDiagram
 
 表名與欄位見[中英索引](#table-index)。
 
+
+<a id="fig-10p"></a>
+
+### 10p　索賠提出與法律程序
+
+BR-39　契約時窗、請求、協商及司法行為各自留存。 [欄位](#dict-10p) · [相依](#nf-10p)
+
+```mermaid
+erDiagram
+  direction TB
+  coverage_terms["coverage_terms　承保條件歷程"]
+  parties["parties　主體"]
+  pc_facts["pc_facts　產險事實紀錄"]
+  policy_claims["policy_claims　理賠案件"]
+  claims_made_terms["claims_made_terms　索賠提出制條件"] {
+    uuid coverage_term_id PK,FK "取效期及版本憑據"
+    text boundary_code PK "加入、追溯或延長通報起迄"
+    timestamptz boundary_at  "已按契約時區換算的界線"
+  }
+  legal_matters["legal_matters　求償與法律程序"] {
+    uuid matter_id PK "程序鍵"
+    text matter_kind UK "辨認程序類別"
+    text matter_ref UK "含管轄或內部發號範圍的案號"
+  }
+  matter_claims["matter_claims　程序關聯理賠案件"] {
+    uuid matter_id PK,FK "程序鍵"
+    uuid claim_id PK,FK "受影響的案件"
+  }
+  legal_acts["legal_acts　求償與法律行為"] {
+    uuid fact_id PK,FK "事實與條件原文"
+    uuid matter_id FK "所屬程序"
+    text act_code  "行為類別"
+    timestamptz occurred_at  "行為發生時間"
+    uuid actor_id FK "提出人或裁判機關"
+    uuid recipient_id FK "有特定相對人時記錄"
+    uuid responds_to FK "回應的原行為"
+    numeric amount  "有金額時逐筆留存"
+    text currency_code  "有金額必填幣別"
+  }
+  coverage_terms ||--o{ claims_made_terms : "取效期及版本憑據"
+  legal_matters ||--o{ matter_claims : "程序鍵"
+  policy_claims ||--o{ matter_claims : "受影響的案件"
+  pc_facts ||--o| legal_acts : "事實與條件原文"
+  legal_matters ||..o{ legal_acts : "所屬程序"
+  parties ||..o{ legal_acts : "提出人或裁判機關"
+  parties |o..o{ legal_acts : "有特定相對人時記錄"
+  legal_acts |o..o{ legal_acts : "回應的原行為"
+```
 
 <a id="fig-11"></a>
 
@@ -2869,6 +3056,25 @@ erDiagram
 表名與欄位見[中英索引](#table-index)。
 
 
+<a id="fig-19p"></a>
+
+### 19p　理算採用產險事實
+
+BR-40　保留每次理算實際使用的事實版本。 [欄位](#dict-19p) · [相依](#nf-19p)
+
+```mermaid
+erDiagram
+  direction TB
+  claim_calculations["claim_calculations　理賠理算"]
+  pc_facts["pc_facts　產險事實紀錄"]
+  run_pc_facts["run_pc_facts　理算採用產險事實"] {
+    uuid run_id PK,FK "重現指定理算"
+    uuid fact_id PK,FK "鎖定採用版本"
+  }
+  claim_calculations ||--o{ run_pc_facts : "重現指定理算"
+  pc_facts ||--o{ run_pc_facts : "鎖定採用版本"
+```
+
 <a id="fig-20"></a>
 
 ### 20　理算與前項給付
@@ -3063,6 +3269,26 @@ erDiagram
 
 表名與欄位見[中英索引](#table-index)。
 
+
+<a id="fig-20d"></a>
+
+### 20d　自負額扣抵
+
+BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。 [欄位](#dict-20d) · [相依](#nf-20d)
+
+```mermaid
+erDiagram
+  direction TB
+  calculation_items["calculation_items　理算明細"]
+  deductible_accounts["deductible_accounts　自負額帳戶"]
+  run_deductibles["run_deductibles　自負額理算行"] {
+    uuid run_id PK,FK "與行號共同識別理算"
+    integer line_no PK,FK "取原明細的負金額"
+    uuid deductible_id FK "計入的帳戶"
+  }
+  deductible_accounts ||..o{ run_deductibles : "計入的帳戶"
+  calculation_items ||--o| run_deductibles : "與行號共同識別理算"
+```
 
 <a id="fig-21"></a>
 
@@ -3987,6 +4213,8 @@ erDiagram
 |[`benefit_dependencies`](#tbl-benefit_dependencies)|給付項目間的扣抵與互斥|[圖 6](#fig-6)|[3NF](#nf-6)|E|關聯|改判|輕重度差額與獨立給付分流|policy|
 |[`benefit_deadline_rules`](#tbl-benefit_deadline_rules)|給付期限規則|[圖 6](#fig-6)|[3NF](#nf-6)|E|關聯|利息|個別齊備日決定給付期限|policy|
 |[`required_reviews`](#tbl-required_reviews)|必要覆核|[圖 6](#fig-6)|[3NF](#nf-6)|E|關聯|覆核|保留要件、例外與授權軌跡|product|
+|[`deductible_accounts`](#tbl-deductible_accounts)|自負額帳戶|[圖 6d](#fig-6d)|[3NF](#nf-6d)|K|關聯|[反證](#pc18)|每一累計範圍一列，避免同一約定重複扣抵。|adjudication|
+|[`deductible_terms`](#tbl-deductible_terms)|共用自負額適用約定|[圖 6d](#fig-6d)|[3NF](#nf-6d)|K|關聯|[反證](#pc18)|每個帳戶和適用的承保條件一列，允許多保障共用。|adjudication|
 |[`limit_programs`](#tbl-limit_programs)|限額制度|[圖 7](#fig-7)|[3NF](#nf-7)|E|關聯|09|同年度不同人各有可用額度|product|
 |[`limit_scopes`](#tbl-limit_scopes)|限額歸屬範圍|[圖 7](#fig-7)|[3NF](#nf-7)|K|關聯|09|同年度不同人各有可用額度|adjudication|
 |[`limit_accounts`](#tbl-limit_accounts)|限額帳戶|[圖 7](#fig-7)|[3NF](#nf-7)|K|關聯|09|同年度不同人各有可用額度|adjudication|
@@ -4011,6 +4239,13 @@ erDiagram
 |[`incident_revisions`](#tbl-incident_revisions)|事故版本|[圖 9](#fig-9)|[3NF](#nf-9)|K|關聯|事故|改判後可還原原事故事實|claim|
 |[`revision_causes`](#tbl-revision_causes)|事故版本原因|[圖 9](#fig-9)|[3NF](#nf-9)|K|關聯|事故|改判後可還原原事故事實|claim|
 |[`revision_evidence`](#tbl-revision_evidence)|事故版本憑據|[圖 9](#fig-9)|[3NF](#nf-9)|K|關聯|事故|改判後可還原原事故事實|claim|
+|[`pc_facts`](#tbl-pc_facts)|產險事實紀錄|[圖 9p](#fig-9p)|[3NF](#nf-9p)|O|關聯|[反證](#pc18)|每次採集或更正一列，供多份憑據與理算共同引用。|property / loss|
+|[`pc_fact_evidence`](#tbl-pc_fact_evidence)|產險事實憑據|[圖 9p](#fig-9p)|[3NF](#nf-9p)|O|關聯|[反證](#pc18)|每份支持事實的來源一列。|property / loss|
+|[`object_positions`](#tbl-object_positions)|標的所在位置沿革|[圖 9p](#fig-9p)|[3NF](#nf-9p)|O|關聯|[反證](#pc18)|每次位置變動或補正一列。|property / loss|
+|[`object_components`](#tbl-object_components)|標的組成沿革|[圖 9p](#fig-9p)|[3NF](#nf-9p)|O|關聯|[反證](#pc18)|每次變更直接上層物件一列。|property / loss|
+|[`catastrophes`](#tbl-catastrophes)|巨災|[圖 9p](#fig-9p)|[3NF](#nf-9p)|O|關聯|[反證](#pc18)|每個跨案件災害一列，與條款歸併分開。|property / loss|
+|[`catastrophe_codes`](#tbl-catastrophe_codes)|巨災外部識別|[圖 9p](#fig-9p)|[3NF](#nf-9p)|O|關聯|[反證](#pc18)|各來源對巨災的識別各一列。|property / loss|
+|[`catastrophe_links`](#tbl-catastrophe_links)|巨災事故歸屬|[圖 9p](#fig-9p)|[3NF](#nf-9p)|O|關聯|[反證](#pc18)|同一巨災與事故每次歸入或撤銷一列。|property / loss|
 |[`benefit_occurrences`](#tbl-benefit_occurrences)|給付審理事由|[圖 10](#fig-10)|[3NF](#nf-10)|K|前置|審理|反查漏審、主張人及期次|claim|
 |[`claim_review_units`](#tbl-claim_review_units)|理賠審理單元|[圖 10](#fig-10)|[3NF](#nf-10)|K|起點|審理|反查漏審、主張人及期次|claim|
 |[`item_review_units`](#tbl-item_review_units)|請求與審理單元|[圖 10](#fig-10)|[3NF](#nf-10)|K|關聯|受理|一次申請多項、拆案及併案|claim|
@@ -4021,6 +4256,10 @@ erDiagram
 |[`claim_unit_assignments`](#tbl-claim_unit_assignments)|案件承辦單位|[圖 10](#fig-10)|[3NF](#nf-10)|K|端點|派案|還原各職務承辦單位|claim|
 |[`review_unit_events`](#tbl-review_unit_events)|審理單元狀態異動|[圖 10](#fig-10)|[3NF](#nf-10)|K|關聯|結案|分清案件與單項重開|claim|
 |[`review_unit_scopes`](#tbl-review_unit_scopes)|審理單元限額歸屬|[圖 10](#fig-10)|[3NF](#nf-10)|K|關聯|09|同年度不同人各有可用額度|claim|
+|[`claims_made_terms`](#tbl-claims_made_terms)|索賠提出制條件|[圖 10p](#fig-10p)|[3NF](#nf-10p)|O|關聯|[反證](#pc18)|每一適用承保條件的一項時間界線一列。|liability / loss|
+|[`legal_matters`](#tbl-legal_matters)|求償與法律程序|[圖 10p](#fig-10p)|[3NF](#nf-10p)|O|關聯|[反證](#pc18)|每個求償、協商、仲裁或訴訟程序一列，可跨案。|liability / loss|
+|[`matter_claims`](#tbl-matter_claims)|程序關聯理賠案件|[圖 10p](#fig-10p)|[3NF](#nf-10p)|O|關聯|[反證](#pc18)|每個程序對應的案件一列。|liability / loss|
+|[`legal_acts`](#tbl-legal_acts)|求償與法律行為|[圖 10p](#fig-10p)|[3NF](#nf-10p)|O|關聯|[反證](#pc18)|每次提出、通知、要約、回應或裁判一列。|liability / loss|
 |[`coverage_assessments`](#tbl-coverage_assessments)|承保比對結果|[圖 11](#fig-11)|[3NF](#nf-11)|K|關聯|受理|一次申請多項、拆案及併案|claim|
 |[`member_eligibility`](#tbl-member_eligibility)|成員承保資格|[圖 11](#fig-11)|[3NF](#nf-11)|O|關聯|標的|核實第三人及事故日成員資格|claim / extensions|
 |[`member_eligibility_evidence`](#tbl-member_eligibility_evidence)|成員資格憑據|[圖 11](#fig-11)|[3NF](#nf-11)|O|端點|標的|核實第三人及事故日成員資格|claim / extensions|
@@ -4101,6 +4340,7 @@ erDiagram
 |[`run_event_groups`](#tbl-run_event_groups)|理算事件分組|[圖 19a](#fig-19a)|[3NF](#nf-19a)|K|關聯|05|多段住院依不同時間窗分組|adjudication|
 |[`run_qualifications`](#tbl-run_qualifications)|理算持續資格|[圖 19a](#fig-19a)|[3NF](#nf-19a)|K|關聯|10|資格中斷重算與屆滿生存|adjudication|
 |[`run_elections`](#tbl-run_elections)|理算給付選擇|[圖 19a](#fig-19a)|[3NF](#nf-19a)|O|關聯|06|撤回選擇後仍可重播前判|adjudication / coordination|
+|[`run_pc_facts`](#tbl-run_pc_facts)|理算採用產險事實|[圖 19p](#fig-19p)|[3NF](#nf-19p)|O|關聯|[反證](#pc18)|每次理算採用的事實各一列。|property / loss|
 |[`calculation_inputs`](#tbl-calculation_inputs)|理算輸入|[圖 20](#fig-20)|[3NF](#nf-20)|K|關聯|重算|保留原輸入、知識截點及調整|adjudication|
 |[`input_evidence`](#tbl-input_evidence)|理算輸入憑據|[圖 20](#fig-20)|[3NF](#nf-20)|K|關聯|重算|保留原輸入、知識截點及調整|adjudication|
 |[`calculation_items`](#tbl-calculation_items)|理算明細|[圖 20](#fig-20)|[3NF](#nf-20)|K|關聯|重算|保留原輸入、知識截點及調整|adjudication|
@@ -4116,6 +4356,7 @@ erDiagram
 |[`step_operands`](#tbl-step_operands)|理算運算元|[圖 20a](#fig-20a)|[3NF](#nf-20a)|K|端點|13|同一位置可能需原值或前步結果|adjudication|
 |[`calculation_segments`](#tbl-calculation_segments)|理算期間明細|[圖 20b](#fig-20b)|[3NF](#nf-20b)|K|關聯|跨年|同次理算分段取不同條件|adjudication|
 |[`run_corrections`](#tbl-run_corrections)|理算採用更正|[圖 20b](#fig-20b)|[3NF](#nf-20b)|K|端點|年齡|同份更正對不同險種影響不同|adjudication|
+|[`run_deductibles`](#tbl-run_deductibles)|自負額理算行|[圖 20d](#fig-20d)|[3NF](#nf-20d)|K|關聯|[反證](#pc18)|每筆共用自負額扣減明細對應一個帳戶。|adjudication|
 |[`review_candidates`](#tbl-review_candidates)|候選手術|[圖 21](#fig-21)|[3NF](#nf-21)|O|關聯|07|同場次同部位互斥與漏審|adjudication / medical|
 |[`candidate_results`](#tbl-candidate_results)|候選手術處理結果|[圖 21](#fig-21)|[3NF](#nf-21)|O|關聯|07|同場次同部位互斥與漏審|adjudication / medical|
 |[`run_reviews`](#tbl-run_reviews)|理算覆核|[圖 21](#fig-21)|[3NF](#nf-21)|K|關聯|覆核|保留要件、例外與授權軌跡|adjudication|
@@ -5259,6 +5500,40 @@ erDiagram
 
 - `(rule_version_id)` → `calculation_rule_versions(rule_version_id)`
 
+<a id="dict-6d"></a>
+
+### 6d　自負額約定與共用範圍
+
+BR-37　按保單、約定及實際累計範圍建立一個金額帳戶。
+
+<a id="tbl-deductible_accounts"></a>
+
+#### `deductible_accounts`　自負額帳戶
+
+每一累計範圍一列，避免同一約定重複扣抵。 僅新增。候選鍵 (deductible_id)、(policy_id, scope_key)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`deductible_id`|`uuid`|是|帳戶鍵供跨案件共用|—|
+|`policy_id`|`uuid`|是|限制同一保單|policies.policy_id|
+|`scope_key`|`text`|是|約定版本與適用對象及期間的穩定來源鍵|—|
+|`basis_code`|`text`|是|識別每事故或年度等適用基礎|—|
+|`valid_from`|`date`|是|起日含|—|
+|`valid_until`|`date`|是|迄日不含|—|
+|`currency_code`|`text`|是|扣抵幣別|—|
+|`ceiling`|`numeric(22,4)`|是|本範圍最高自負金額|—|
+
+<a id="tbl-deductible_terms"></a>
+
+#### `deductible_terms`　共用自負額適用約定
+
+每個帳戶和適用的承保條件一列，允許多保障共用。 僅新增。候選鍵 (deductible_id, coverage_term_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`deductible_id`|`uuid`|是|指定累計帳戶|deductible_accounts.deductible_id|
+|`coverage_term_id`|`uuid`|是|辨認條款適用範圍及憑據|coverage_terms.coverage_term_id|
+
 <a id="dict-7"></a>
 
 ### 7　限額設定
@@ -5668,6 +5943,95 @@ erDiagram
 - `(revision_id)` → `incident_revisions(revision_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
 
+<a id="dict-9p"></a>
+
+### 9p　產險事實、標的與巨災
+
+BR-38　憑據可支持多項事實。關係異動依生效時點及當時已知版本還原。
+
+<a id="tbl-pc_facts"></a>
+
+#### `pc_facts`　產險事實紀錄
+
+每次採集或更正一列，供多份憑據與理算共同引用。 僅新增。候選鍵 (fact_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`fact_id`|`uuid`|是|不可重用的事實鍵|—|
+|`recorded_at`|`timestamptz`|是|本次取得時間供歷史回放|—|
+
+<a id="tbl-pc_fact_evidence"></a>
+
+#### `pc_fact_evidence`　產險事實憑據
+
+每份支持事實的來源一列。 僅新增。候選鍵 (fact_id, evidence_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`fact_id`|`uuid`|是|被證明事實|pc_facts.fact_id|
+|`evidence_id`|`uuid`|是|指定原件版本|evidence_records.evidence_id|
+
+<a id="tbl-object_positions"></a>
+
+#### `object_positions`　標的所在位置沿革
+
+每次位置變動或補正一列。 僅新增。候選鍵 (fact_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`fact_id`|`uuid`|是|異動與來源|pc_facts.fact_id|
+|`object_id`|`uuid`|是|移動的物件|risk_objects.object_id|
+|`effective_at`|`timestamptz`|是|實際生效時點|—|
+|`location_ref`|`text`|否|外部地點版本鍵，空值表示解除位置|—|
+
+<a id="tbl-object_components"></a>
+
+#### `object_components`　標的組成沿革
+
+每次變更直接上層物件一列。 僅新增。候選鍵 (fact_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`fact_id`|`uuid`|是|組成異動|pc_facts.fact_id|
+|`object_id`|`uuid`|是|組件鍵|risk_objects.object_id|
+|`effective_at`|`timestamptz`|是|組合生效時點|—|
+|`parent_id`|`uuid`|否|上層物件，空值表示拆離|risk_objects.object_id|
+
+<a id="tbl-catastrophes"></a>
+
+#### `catastrophes`　巨災
+
+每個跨案件災害一列，與條款歸併分開。 僅新增。候選鍵 (catastrophe_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`catastrophe_id`|`uuid`|是|跨事故共同識別|—|
+
+<a id="tbl-catastrophe_codes"></a>
+
+#### `catastrophe_codes`　巨災外部識別
+
+各來源對巨災的識別各一列。 僅新增。候選鍵 (scheme_code, disaster_ref)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`scheme_code`|`text`|是|發號機構與編碼範圍|—|
+|`disaster_ref`|`text`|是|來源災害編號|—|
+|`catastrophe_id`|`uuid`|是|同一災害歸戶|catastrophes.catastrophe_id|
+
+<a id="tbl-catastrophe_links"></a>
+
+#### `catastrophe_links`　巨災事故歸屬
+
+同一巨災與事故每次歸入或撤銷一列。 僅新增。候選鍵 (fact_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`fact_id`|`uuid`|是|歸屬及憑證|pc_facts.fact_id|
+|`catastrophe_id`|`uuid`|是|災害鍵|catastrophes.catastrophe_id|
+|`incident_id`|`uuid`|是|事故鍵|incidents.incident_id|
+|`included`|`boolean`|是|是否仍歸入|—|
+
 <a id="dict-10"></a>
 
 ### 10　審理單元與派案
@@ -5848,6 +6212,65 @@ erDiagram
 - `(program_ref)` → `limit_programs(program_ref)`
 - `(scope_ref)` → `limit_scopes(scope_ref)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
+
+<a id="dict-10p"></a>
+
+### 10p　索賠提出與法律程序
+
+BR-39　契約時窗、請求、協商及司法行為各自留存。
+
+<a id="tbl-claims_made_terms"></a>
+
+#### `claims_made_terms`　索賠提出制條件
+
+每一適用承保條件的一項時間界線一列。 僅新增。候選鍵 (coverage_term_id, boundary_code)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`coverage_term_id`|`uuid`|是|取效期及版本憑據|coverage_terms.coverage_term_id|
+|`boundary_code`|`text`|是|加入、追溯或延長通報起迄|—|
+|`boundary_at`|`timestamptz`|是|已按契約時區換算的界線|—|
+
+<a id="tbl-legal_matters"></a>
+
+#### `legal_matters`　求償與法律程序
+
+每個求償、協商、仲裁或訴訟程序一列，可跨案。 僅新增。候選鍵 (matter_id)、(matter_kind, matter_ref)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`matter_id`|`uuid`|是|程序鍵|—|
+|`matter_kind`|`text`|是|辨認程序類別|—|
+|`matter_ref`|`text`|是|含管轄或內部發號範圍的案號|—|
+
+<a id="tbl-matter_claims"></a>
+
+#### `matter_claims`　程序關聯理賠案件
+
+每個程序對應的案件一列。 僅新增。候選鍵 (matter_id, claim_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`matter_id`|`uuid`|是|程序鍵|legal_matters.matter_id|
+|`claim_id`|`uuid`|是|受影響的案件|policy_claims.claim_id|
+
+<a id="tbl-legal_acts"></a>
+
+#### `legal_acts`　求償與法律行為
+
+每次提出、通知、要約、回應或裁判一列。 僅新增。候選鍵 (fact_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`fact_id`|`uuid`|是|事實與條件原文|pc_facts.fact_id|
+|`matter_id`|`uuid`|是|所屬程序|legal_matters.matter_id|
+|`act_code`|`text`|是|行為類別|—|
+|`occurred_at`|`timestamptz`|是|行為發生時間|—|
+|`actor_id`|`uuid`|是|提出人或裁判機關|parties.party_id|
+|`recipient_id`|`uuid`|否|有特定相對人時記錄|parties.party_id|
+|`responds_to`|`uuid`|否|回應的原行為|legal_acts.fact_id|
+|`amount`|`numeric(22,4)`|否|有金額時逐筆留存|—|
+|`currency_code`|`text`|否|有金額必填幣別|—|
 
 <a id="dict-11"></a>
 
@@ -7241,6 +7664,23 @@ erDiagram
 - `(run_id)` → [`claim_calculations` 理賠理算](#tbl-claim_calculations)
 - `(election_id)` → [`benefit_elections` 給付選擇歷程](#tbl-benefit_elections)
 
+<a id="dict-19p"></a>
+
+### 19p　理算採用產險事實
+
+BR-40　保留每次理算實際使用的事實版本。
+
+<a id="tbl-run_pc_facts"></a>
+
+#### `run_pc_facts`　理算採用產險事實
+
+每次理算採用的事實各一列。 僅新增。候選鍵 (run_id, fact_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`run_id`|`uuid`|是|重現指定理算|claim_calculations.run_id|
+|`fact_id`|`uuid`|是|鎖定採用版本|pc_facts.fact_id|
+
 <a id="dict-20"></a>
 
 ### 20　理算與前項給付
@@ -7522,6 +7962,24 @@ erDiagram
 - `(run_id)` → [`claim_calculations` 理賠理算](#tbl-claim_calculations)
 - `(coverage_term_id)` → [`coverage_terms` 承保條件歷程](#tbl-coverage_terms)
 - `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
+
+<a id="dict-20d"></a>
+
+### 20d　自負額扣抵
+
+BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
+
+<a id="tbl-run_deductibles"></a>
+
+#### `run_deductibles`　自負額理算行
+
+每筆共用自負額扣減明細對應一個帳戶。 僅新增。候選鍵 (run_id, line_no)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`run_id`|`uuid`|是|與行號共同識別理算|calculation_items.run_id|
+|`line_no`|`integer`|是|取原明細的負金額|calculation_items.line_no|
+|`deductible_id`|`uuid`|是|計入的帳戶|deductible_accounts.deductible_id|
 
 <a id="dict-21"></a>
 
@@ -8965,6 +9423,17 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |[`benefit_deadline_rules`](#tbl-benefit_deadline_rules)　給付期限規則|(coverage_id,benefit_ref,rule_ref)|全為主屬性|通過¹|
 |[`required_reviews`](#tbl-required_reviews)　必要覆核|(rule_version_id, stage_code)|全為主屬性|BR-20 條件成立時符合|
 
+<a id="nf-6d"></a>
+
+### 6d　自負額約定與共用範圍
+
+依照本節粒度，候選鍵各自決定所有非鍵欄，未假設其他非平凡決定項。只有鍵欄時無非主屬性。
+
+|表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
+|---|---|---|---|
+|[`deductible_accounts`](#tbl-deductible_accounts)　自負額帳戶|(deductible_id)、(policy_id, scope_key)|basis_code, valid_from, valid_until, currency_code, ceiling|上述相依下符合 3NF|
+|[`deductible_terms`](#tbl-deductible_terms)　共用自負額適用約定|(deductible_id, coverage_term_id)|無|上述相依下符合 3NF|
+
 <a id="nf-7"></a>
 
 ### 7　限額設定
@@ -9010,6 +9479,22 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |[`revision_causes`](#tbl-revision_causes)　事故版本原因|(revision_id, cause_code)|全為主屬性|BR-18 條件成立時符合|
 |[`revision_evidence`](#tbl-revision_evidence)　事故版本憑據|(revision_id, evidence_id)|全為主屬性|BR-18 條件成立時符合|
 
+<a id="nf-9p"></a>
+
+### 9p　產險事實、標的與巨災
+
+依照本節粒度，候選鍵各自決定所有非鍵欄，未假設其他非平凡決定項。只有鍵欄時無非主屬性。
+
+|表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
+|---|---|---|---|
+|[`pc_facts`](#tbl-pc_facts)　產險事實紀錄|(fact_id)|recorded_at|上述相依下符合 3NF|
+|[`pc_fact_evidence`](#tbl-pc_fact_evidence)　產險事實憑據|(fact_id, evidence_id)|無|上述相依下符合 3NF|
+|[`object_positions`](#tbl-object_positions)　標的所在位置沿革|(fact_id)|object_id, effective_at, location_ref|上述相依下符合 3NF|
+|[`object_components`](#tbl-object_components)　標的組成沿革|(fact_id)|object_id, effective_at, parent_id|上述相依下符合 3NF|
+|[`catastrophes`](#tbl-catastrophes)　巨災|(catastrophe_id)|無|上述相依下符合 3NF|
+|[`catastrophe_codes`](#tbl-catastrophe_codes)　巨災外部識別|(scheme_code, disaster_ref)|catastrophe_id|上述相依下符合 3NF|
+|[`catastrophe_links`](#tbl-catastrophe_links)　巨災事故歸屬|(fact_id)|catastrophe_id, incident_id, included|上述相依下符合 3NF|
+
 <a id="nf-10"></a>
 
 ### 10　審理單元與派案
@@ -9026,6 +9511,19 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |[`claim_unit_assignments`](#tbl-claim_unit_assignments)　案件承辦單位|(claim_id, duty_code, effective_at, recorded_at)|unit_id|BR-16 條件成立時符合|
 |[`review_unit_events`](#tbl-review_unit_events)　審理單元狀態異動|(review_unit_id, event_no)|state_code, occurred_at, actor_ref, reason, reopen_kind|BR-12 條件成立時符合|
 |[`review_unit_scopes`](#tbl-review_unit_scopes)　審理單元限額歸屬|(review_unit_id, program_ref)|scope_ref, evidence_id|BR-22 條件成立時符合|
+
+<a id="nf-10p"></a>
+
+### 10p　索賠提出與法律程序
+
+依照本節粒度，候選鍵各自決定所有非鍵欄，未假設其他非平凡決定項。只有鍵欄時無非主屬性。
+
+|表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
+|---|---|---|---|
+|[`claims_made_terms`](#tbl-claims_made_terms)　索賠提出制條件|(coverage_term_id, boundary_code)|boundary_at|上述相依下符合 3NF|
+|[`legal_matters`](#tbl-legal_matters)　求償與法律程序|(matter_id)、(matter_kind, matter_ref)|無|上述相依下符合 3NF|
+|[`matter_claims`](#tbl-matter_claims)　程序關聯理賠案件|(matter_id, claim_id)|無|上述相依下符合 3NF|
+|[`legal_acts`](#tbl-legal_acts)　求償與法律行為|(fact_id)|matter_id, act_code, occurred_at, actor_id, recipient_id, responds_to, amount, currency_code|上述相依下符合 3NF|
 
 <a id="nf-11"></a>
 
@@ -9212,6 +9710,16 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |[`run_qualifications`](#tbl-run_qualifications)　理算持續資格|(run_id, interval_id)|全為主屬性|BR-32 條件成立時符合|
 |[`run_elections`](#tbl-run_elections)　理算給付選擇|(run_id, election_id)|全為主屬性|BR-32 條件成立時符合|
 
+<a id="nf-19p"></a>
+
+### 19p　理算採用產險事實
+
+依照本節粒度，候選鍵各自決定所有非鍵欄，未假設其他非平凡決定項。只有鍵欄時無非主屬性。
+
+|表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
+|---|---|---|---|
+|[`run_pc_facts`](#tbl-run_pc_facts)　理算採用產險事實|(run_id, fact_id)|無|上述相依下符合 3NF|
+
 <a id="nf-20"></a>
 
 ### 20　理算與前項給付
@@ -9247,6 +9755,16 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |---|---|---|---|
 |[`calculation_segments`](#tbl-calculation_segments)　理算期間明細|(run_id, step_no)|span_id, coverage_term_id, from_on, until_on|BR-33 條件成立時符合|
 |[`run_corrections`](#tbl-run_corrections)　理算採用更正|(run_id, coverage_term_id, evidence_id)|impact_code|BR-33 條件成立時符合|
+
+<a id="nf-20d"></a>
+
+### 20d　自負額扣抵
+
+依照本節粒度，候選鍵各自決定所有非鍵欄，未假設其他非平凡決定項。只有鍵欄時無非主屬性。
+
+|表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
+|---|---|---|---|
+|[`run_deductibles`](#tbl-run_deductibles)　自負額理算行|(run_id, line_no)|deductible_id|上述相依下符合 3NF|
 
 <a id="nf-21"></a>
 
@@ -12887,6 +13405,184 @@ create table claim.review_outcomes (
   check (btrim(result_code) <> '')
 );
 
+-- 6d 自負額約定與共用範圍 · deductible_accounts　自負額帳戶
+create table adjudication.deductible_accounts (
+  deductible_id uuid not null,
+  policy_id uuid not null,
+  scope_key text not null check (btrim(scope_key)<>''),
+  basis_code text not null check (btrim(basis_code)<>''),
+  valid_from date not null,
+  valid_until date not null,
+  currency_code text not null check (btrim(currency_code)<>''),
+  ceiling numeric(22,4) not null,
+  primary key (deductible_id),
+  unique (policy_id, scope_key),
+  foreign key (policy_id) references policies (policy_id) on delete restrict,
+  check (valid_from<valid_until),
+  check (ceiling>0 and ceiling<'NaN'::numeric)
+);
+
+-- 6d 自負額約定與共用範圍 · deductible_terms　共用自負額適用約定
+create table adjudication.deductible_terms (
+  deductible_id uuid not null,
+  coverage_term_id uuid not null,
+  primary key (deductible_id, coverage_term_id),
+  foreign key (deductible_id) references deductible_accounts (deductible_id) on delete restrict,
+  foreign key (coverage_term_id) references coverage_terms (coverage_term_id) on delete restrict
+);
+
+-- 9p 產險事實、標的與巨災 · pc_facts　產險事實紀錄
+-- @module loss
+create table property.pc_facts (
+  fact_id uuid not null,
+  recorded_at timestamptz not null,
+  primary key (fact_id)
+);
+
+-- 9p 產險事實、標的與巨災 · pc_fact_evidence　產險事實憑據
+-- @module loss
+create table property.pc_fact_evidence (
+  fact_id uuid not null,
+  evidence_id uuid not null,
+  primary key (fact_id, evidence_id),
+  foreign key (fact_id) references pc_facts (fact_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+);
+
+-- 9p 產險事實、標的與巨災 · object_positions　標的所在位置沿革
+-- @module loss
+create table property.object_positions (
+  fact_id uuid not null,
+  object_id uuid not null,
+  effective_at timestamptz not null,
+  location_ref text check (btrim(location_ref)<>''),
+  primary key (fact_id),
+  foreign key (fact_id) references pc_facts (fact_id) on delete restrict,
+  foreign key (object_id) references risk_objects (object_id) on delete restrict
+);
+
+-- 9p 產險事實、標的與巨災 · object_components　標的組成沿革
+-- @module loss
+create table property.object_components (
+  fact_id uuid not null,
+  object_id uuid not null,
+  effective_at timestamptz not null,
+  parent_id uuid,
+  primary key (fact_id),
+  foreign key (fact_id) references pc_facts (fact_id) on delete restrict,
+  foreign key (object_id) references risk_objects (object_id) on delete restrict,
+  foreign key (parent_id) references risk_objects (object_id) on delete restrict,
+  check (parent_id<>object_id)
+);
+
+-- 9p 產險事實、標的與巨災 · catastrophes　巨災
+-- @module loss
+create table property.catastrophes (
+  catastrophe_id uuid not null,
+  primary key (catastrophe_id)
+);
+
+-- 9p 產險事實、標的與巨災 · catastrophe_codes　巨災外部識別
+-- @module loss
+create table property.catastrophe_codes (
+  scheme_code text not null check (btrim(scheme_code)<>''),
+  disaster_ref text not null check (btrim(disaster_ref)<>''),
+  catastrophe_id uuid not null,
+  primary key (scheme_code, disaster_ref),
+  foreign key (catastrophe_id) references catastrophes (catastrophe_id) on delete restrict
+);
+
+-- 9p 產險事實、標的與巨災 · catastrophe_links　巨災事故歸屬
+-- @module loss
+create table property.catastrophe_links (
+  fact_id uuid not null,
+  catastrophe_id uuid not null,
+  incident_id uuid not null,
+  included boolean not null,
+  primary key (fact_id),
+  foreign key (fact_id) references pc_facts (fact_id) on delete restrict,
+  foreign key (catastrophe_id) references catastrophes (catastrophe_id) on delete restrict,
+  foreign key (incident_id) references incidents (incident_id) on delete restrict
+);
+
+-- 10p 索賠提出與法律程序 · claims_made_terms　索賠提出制條件
+-- @module loss
+create table liability.claims_made_terms (
+  coverage_term_id uuid not null,
+  boundary_code text not null check (btrim(boundary_code)<>''),
+  boundary_at timestamptz not null,
+  primary key (coverage_term_id, boundary_code),
+  foreign key (coverage_term_id) references coverage_terms (coverage_term_id) on delete restrict,
+  check (boundary_code in ('ENTRY','RETROACTIVE','EXTENDED_FROM','EXTENDED_UNTIL'))
+);
+
+-- 10p 索賠提出與法律程序 · legal_matters　求償與法律程序
+-- @module loss
+create table liability.legal_matters (
+  matter_id uuid not null,
+  matter_kind text not null check (btrim(matter_kind)<>''),
+  matter_ref text not null check (btrim(matter_ref)<>''),
+  primary key (matter_id),
+  unique (matter_kind, matter_ref),
+  check (matter_kind in ('DEMAND','NEGOTIATION','ARBITRATION','LITIGATION'))
+);
+
+-- 10p 索賠提出與法律程序 · matter_claims　程序關聯理賠案件
+-- @module loss
+create table liability.matter_claims (
+  matter_id uuid not null,
+  claim_id uuid not null,
+  primary key (matter_id, claim_id),
+  foreign key (matter_id) references legal_matters (matter_id) on delete restrict,
+  foreign key (claim_id) references policy_claims (claim_id) on delete restrict
+);
+
+-- 10p 索賠提出與法律程序 · legal_acts　求償與法律行為
+-- @module loss
+create table liability.legal_acts (
+  fact_id uuid not null,
+  matter_id uuid not null,
+  act_code text not null check (btrim(act_code)<>''),
+  occurred_at timestamptz not null,
+  actor_id uuid not null,
+  recipient_id uuid,
+  responds_to uuid,
+  amount numeric(22,4),
+  currency_code text check (btrim(currency_code)<>''),
+  primary key (fact_id),
+  foreign key (fact_id) references pc_facts (fact_id) on delete restrict,
+  foreign key (matter_id) references legal_matters (matter_id) on delete restrict,
+  foreign key (actor_id) references parties (party_id) on delete restrict,
+  foreign key (recipient_id) references parties (party_id) on delete restrict,
+  foreign key (responds_to) references legal_acts (fact_id) on delete restrict,
+  check (act_code in ('DEMAND','NOTICE','RECEIPT','OFFER','COUNTER','ACCEPT','REJECT','SETTLEMENT','AWARD','JUDGMENT','WITHDRAW')),
+  check ((amount is null)=(currency_code is null)),
+  check (amount>=0 and amount<'NaN'::numeric),
+  check (act_code not in ('COUNTER','ACCEPT','REJECT','WITHDRAW') or responds_to is not null),
+  check (act_code not in ('OFFER','COUNTER') or (amount is not null and recipient_id is not null)),
+  check (responds_to<>fact_id)
+);
+
+-- 19p 理算採用產險事實 · run_pc_facts　理算採用產險事實
+-- @module loss
+create table property.run_pc_facts (
+  run_id uuid not null,
+  fact_id uuid not null,
+  primary key (run_id, fact_id),
+  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+  foreign key (fact_id) references pc_facts (fact_id) on delete restrict
+);
+
+-- 20d 自負額扣抵 · run_deductibles　自負額理算行
+create table adjudication.run_deductibles (
+  run_id uuid not null,
+  line_no integer not null,
+  deductible_id uuid not null,
+  primary key (run_id, line_no),
+  foreign key (deductible_id) references deductible_accounts (deductible_id) on delete restrict,
+  foreign key (run_id, line_no) references calculation_items (run_id, line_no) on delete restrict
+);
+
 create index ix_identity_reviews_party_id on identity_reviews (party_id);
 create index ix_submission_items_submission_id on submission_items (submission_id);
 create index ix_item_parties_party_id on item_parties (party_id);
@@ -15972,8 +16668,9 @@ begin
   end if;
   if d.decision_code<>'DENIED' and coalesce(d.cash_entitlement,0)=0 and not exists
     (select 1 from awarded_benefits b where b.allocation_decision_id=d.allocation_decision_id and b.benefit_kind='WAIVER')
-    and d.prior_allocation_decision_id is null then
-    raise exception 'Empty initial award';
+    and d.prior_allocation_decision_id is null
+        and not exists(select 1 from run_deductibles x where x.run_id=d.run_id and d.cash_entitlement=0) then
+        raise exception 'Empty initial award';
   end if;
   if (prev is null) <> (d.reason_code='INITIAL')
  or (prev is not null and (d.reason_code='REASSESSMENT') <>
@@ -16103,6 +16800,128 @@ create trigger run14 before insert on run_corrections for each row execute funct
 
 -- K 理賠、E 外部投影、S 共用憑證、O 選配。
 -- 每列指定表名、責任、寫入模式、保護觸發器名稱、序列化觸發器名稱。
+create index ix_deductible_run on run_deductibles (deductible_id,run_id);
+create index ix_deductible_term on deductible_terms (coverage_term_id);
+create view v_deductible_history as
+select x.deductible_id,d.decision_id,x.run_id,x.line_no,-i.amount as consumed,s.sealed_at,
+ (select f.sealed_at from claim_decisions k join decision_seals f using(decision_id)
+  where k.prior_decision_id=d.decision_id) as replaced_at
+from run_deductibles x join calculation_items i using(run_id,line_no)
+join claim_decisions d using(run_id) join decision_seals s using(decision_id);
+
+create function guard_deductible18() returns trigger language plpgsql set search_path from current as $$
+begin
+ if tg_table_name='deductible_terms' then
+  if not exists(select 1 from deductible_accounts a join policy_coverages p using(policy_id)
+    join coverage_terms t using(coverage_id)
+    where a.deductible_id=new.deductible_id and t.coverage_term_id=new.coverage_term_id
+      and t.valid_from<a.valid_until and (t.valid_until is null or t.valid_until>a.valid_from))
+  then raise exception 'Unrelated deductible term'; end if;
+ elsif tg_table_name='run_deductibles' then
+  if exists(select 1 from claim_decisions where run_id=new.run_id)
+   or exists(select 1 from run_reviews where run_id=new.run_id)
+   or not exists(select 1 from calculation_items where run_id=new.run_id and line_no=new.line_no
+     and component_code='SHARED_DEDUCTIBLE' and amount<0)
+  then raise exception 'Invalid or frozen deductible line'; end if;
+ elsif tg_table_name='claim_decisions' then
+  if exists(select 1 from calculation_items i where i.run_id=new.run_id and i.component_code='SHARED_DEDUCTIBLE'
+   and not exists(select 1 from run_deductibles x join deductible_accounts a using(deductible_id)
+    join deductible_terms m using(deductible_id) join run_coverage_terms h using(run_id,coverage_term_id)
+    join coverage_terms t using(coverage_term_id) join claim_calculations r using(run_id)
+    join claim_review_units u on u.review_unit_id=r.review_unit_id and u.coverage_id=t.coverage_id
+    join policy_claims c on c.claim_id=u.claim_id and c.policy_id=a.policy_id
+    where x.run_id=i.run_id and x.line_no=i.line_no and c.currency_code=a.currency_code
+    and (t.subject_id is null or t.subject_id=u.subject_id) and (t.benefit_ref is null or t.benefit_ref=u.benefit_ref)
+    and r.basis_on>=a.valid_from and r.basis_on<a.valid_until and new.decision_code<>'DENIED'))
+  then raise exception 'Deductible basis missing'; end if;
+ else
+  if exists(select 1 from v_deductible_history h join deductible_accounts a using(deductible_id)
+    where h.replaced_at is null and h.deductible_id in
+      (select deductible_id from v_deductible_history where decision_id=new.decision_id)
+    group by h.deductible_id,a.ceiling having sum(h.consumed)>a.ceiling)
+  then raise exception 'Shared deductible exceeded'; end if;
+ end if;
+ return new;
+end;
+$$;
+create trigger d18 before insert on deductible_terms for each row execute function guard_deductible18();
+create trigger d18 before insert on run_deductibles for each row execute function guard_deductible18();
+create trigger d18 after insert on claim_decisions for each row execute function guard_deductible18();
+create constraint trigger d18 after insert on decision_seals deferrable initially deferred for each row execute function guard_deductible18();
+-- BEGIN LOSS18
+create index ix_components_history on object_components (object_id,effective_at);
+create index ix_position_history on object_positions (object_id,effective_at);
+create index ix_matter_claim on matter_claims (claim_id);
+create index ix_cat_incident on catastrophe_links (incident_id);
+create index ix_pc_used on run_pc_facts (fact_id);
+create function check_pc18() returns trigger language plpgsql set search_path from current as $$
+declare k uuid; r record;
+begin
+ k:=new.fact_id;
+ if tg_table_name='pc_fact_evidence' then
+  if exists(select 1 from run_pc_facts where fact_id=k) then raise exception 'Evidence already used'; end if;
+  return new;
+ end if;
+ if tg_table_name='run_pc_facts' then
+  select u.claim_id,u.review_unit_id,u.subject_id,c.knowledge_at into strict r
+   from claim_calculations c join claim_review_units u using(review_unit_id) where c.run_id=new.run_id;
+  if exists(select 1 from claim_decisions where run_id=new.run_id)
+   or exists(select 1 from run_reviews where run_id=new.run_id)
+   or exists(select 1 from pc_facts where fact_id=k and recorded_at>r.knowledge_at)
+   or not exists(select 1 from pc_fact_evidence where fact_id=k)
+   or exists(select 1 from pc_fact_evidence e join evidence_records v using(evidence_id)
+      where e.fact_id=k and (v.received_at>r.knowledge_at or not exists(
+       select 1 from run_evidence b where b.run_id=new.run_id and b.evidence_id=e.evidence_id)))
+   or not (exists(select 1 from legal_acts a join matter_claims m using(matter_id)
+           where a.fact_id=k and m.claim_id=r.claim_id and a.occurred_at<=r.knowledge_at)
+     or exists(select 1 from catastrophe_links a join incident_revisions v using(incident_id)
+           join run_incidents b using(revision_id) where a.fact_id=k and b.run_id=new.run_id and a.included)
+     or exists(select 1 from (select object_id from object_components where fact_id=k union
+        select object_id from object_positions where fact_id=k) x where
+        exists(select 1 from subject_properties z where z.subject_id=r.subject_id and z.object_id=x.object_id)
+        or exists(select 1 from review_unit_losses l join losses z using(loss_id)
+          where l.review_unit_id=r.review_unit_id and z.object_id=x.object_id)))
+   then raise exception 'Missing, unrelated, future or frozen basis'; end if;
+  return new;
+ end if;
+ if (select count(*) from (select fact_id from legal_acts where fact_id=k union all
+   select fact_id from object_components where fact_id=k union all select fact_id from object_positions where fact_id=k
+   union all select fact_id from catastrophe_links where fact_id=k) s)<>1
+   or not exists(select 1 from pc_fact_evidence where fact_id=k)
+ then raise exception 'One fact subtype and evidence required'; end if;
+ if tg_table_name='legal_acts' then
+  if not exists(select 1 from matter_claims where matter_id=new.matter_id)
+   or (new.responds_to is not null and not exists(select 1 from legal_acts a
+     where a.fact_id=new.responds_to and a.matter_id=new.matter_id and a.occurred_at<new.occurred_at
+     and (new.act_code not in ('ACCEPT','REJECT','COUNTER') or
+       (a.act_code in ('OFFER','COUNTER') and a.recipient_id=new.actor_id))))
+  then raise exception 'Invalid legal response'; end if;
+ elsif tg_table_name='object_components' then
+  if exists(with recursive ticks as (
+     select distinct effective_at as t from object_components where effective_at>=new.effective_at
+    ), walk(t,id,path,cycle) as (
+     select t,new.object_id,array[new.object_id],false from ticks
+     union all
+     select w.t,z.parent_id,array_append(w.path,z.parent_id),z.parent_id=any(w.path)
+     from walk w cross join lateral (
+       select c.parent_id from object_components c join pc_facts f using(fact_id)
+       where c.object_id=w.id and c.effective_at<=w.t order by c.effective_at desc,f.recorded_at desc,c.fact_id desc limit 1
+     ) z where not w.cycle and z.parent_id is not null
+    ) select 1 from walk where cycle)
+  then raise exception 'Component cycle'; end if;
+ end if;
+ return new;
+end;
+$$;
+create trigger pc18 before insert on pc_fact_evidence for each row execute function check_pc18();
+create trigger pc18 before insert on run_pc_facts for each row execute function check_pc18();
+create constraint trigger pc18 after insert on pc_facts deferrable initially deferred for each row execute function check_pc18();
+create constraint trigger pc18 after insert on legal_acts deferrable initially deferred for each row execute function check_pc18();
+create constraint trigger pc18 after insert on object_components deferrable initially deferred for each row execute function check_pc18();
+create constraint trigger pc18 after insert on object_positions deferrable initially deferred for each row execute function check_pc18();
+create constraint trigger pc18 after insert on catastrophe_links deferrable initially deferred for each row execute function check_pc18();
+-- END LOSS18
+
 do $guards$
 declare g record;
 begin
@@ -16366,6 +17185,21 @@ begin
  ('calculation_segments','K','APPEND','append14','iso14'),
  ('run_corrections','K','APPEND','append14','iso14'),
  ('external_payment_events','O','APPEND','append14','iso14'),
+ ('deductible_accounts','K','APPEND','write18','iso18'),
+ ('deductible_terms','K','APPEND','write18','iso18'),
+ ('pc_facts','O','APPEND','write18','iso18'),
+ ('pc_fact_evidence','O','APPEND','write18','iso18'),
+ ('object_positions','O','APPEND','write18','iso18'),
+ ('object_components','O','APPEND','write18','iso18'),
+ ('catastrophes','O','APPEND','write18','iso18'),
+ ('catastrophe_codes','O','APPEND','write18','iso18'),
+ ('catastrophe_links','O','APPEND','write18','iso18'),
+ ('claims_made_terms','O','APPEND','write18','iso18'),
+ ('legal_matters','O','APPEND','write18','iso18'),
+ ('matter_claims','O','APPEND','write18','iso18'),
+ ('legal_acts','O','APPEND','write18','iso18'),
+ ('run_pc_facts','O','APPEND','write18','iso18'),
+ ('run_deductibles','K','APPEND','write18','iso18'),
  ('entitlement_transfers','K','APPEND','append14','iso14')
  ) as manifest(tbl,boundary,mode_code,write_name,iso_name)
  loop
