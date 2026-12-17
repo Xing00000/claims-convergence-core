@@ -1,10 +1,10 @@
-# 壽險理賠資料模型精簡版 v0.0.20
+# 壽險理賠資料模型精簡版 v0.0.21
 
-PostgreSQL 16 · 236 張表 · 980 個實體欄位 · 127 個明建索引 · 72 個檢視表
+PostgreSQL 16 · 245 張表 · 1019 個實體欄位 · 127 個明建索引 · 74 個檢視表
 
 [本版修正與反證](#pc18) · [領域與選配](#domains17) · [最小化推導](#minimal16) · [收斂與反證](#audit15) · [理算、分配與付款](#money14) · [實際條款反推](#corpus13) · [保單、條款與保額](#contract12) · [多次認定與差額給付](#history11) · [保險專業詞彙](#terms) · [給付流程](#flow) · [組織與團險](#org) · [中英表名對照](#table-index) · [關係圖](#erd) · [逐欄字典](#dictionary) · [正規化](#normal) · [驗收案例](#cases) · [完整建置 DDL](#ddl)
 
-本版適用個人壽險、團體壽險及人身保險附約。相較[通用版](./insurance_claims_v0_0_20.md)，省去財物標的、責任分攤、查勘定損及跨險種標的子型。兩份文件各自包含建表定義，請擇一在空白資料庫 建置。同名表的欄位及鍵可能不同，不能直接疊加。
+本版適用個人壽險、團體壽險及人身保險附約。相較[通用版](./insurance_claims_v0_0_21.md)，省去財物標的、責任分攤、查勘定損及跨險種標的子型。兩份文件各自包含建表定義，請擇一在空白資料庫 建置。同名表的欄位及鍵可能不同，不能直接疊加。
 
 <a id="terms"></a>
 
@@ -12,7 +12,7 @@ PostgreSQL 16 · 236 張表 · 980 個實體欄位 · 127 個明建索引 · 72 
 
 **圖表導覽**　[流程總覽](#overview) · [契約與給付項目](#contract-map) · [分圖索引](#erd) · [欄位字典](#fields)
 
-**詞彙基準 0.0.9，設計版 0.0.20**　兩版共用下表。讀取時先確定保險契約約定、法域與險種，再選對應概念。「模型」表示本系統為區分業務階段所採的名稱。詞典提供概念，資料表名稱及鍵由本模型定義。中文以台灣保險實務為主要讀者，個別法域規則不寫死在通用 DDL。
+**詞彙基準 0.0.9，設計版 0.0.21**　兩版共用下表。讀取時先確定保險契約約定、法域與險種，再選對應概念。「模型」表示本系統為區分業務階段所採的名稱。詞典提供概念，資料表名稱及鍵由本模型定義。中文以台灣保險實務為主要讀者，個別法域規則不寫死在通用 DDL。
 
 ### 查證來源
 
@@ -151,7 +151,49 @@ PostgreSQL 16 · 236 張表 · 980 個實體欄位 · 127 個明建索引 · 72 
 B2 申訴改判時，新增 B2 認定與理算，沿用 B1，透過 prior_decision_id 串接原理賠決定。診斷 D1、A 和 C 全部維持原樣。待補件時保留未核定審理單元，不用拒賠代替。已確認的事實若更正，另存新來源版本並保留當時快照。
 
 <a id="pc18"></a>
-## v0.0.20　共用自負額與歷史重現
+## v0.0.21　聯名付款、準備金送核與歷史重現
+
+**BR-52　[聯名付款](#fig-26b)。** [Guidewire 支票具名人清單](https://docs.guidewire.com/cloud/cc/202411/cloudapibf/cloudAPI/topics/112-CCFin/02-check-creating/c_POSTing-checks.html) 用於比對收款人與角色。理算、權利分配與付款仍各自獨立。同一張 100 萬元票據列甲及乙，付款指示與實付的 payee_id 均為首位甲，joint_instruments 記甲的角色，instrument_copayees 列乙與其角色和依據。payment.v_named_payees21 查得兩人。實付仍只合計 payouts 一筆 100 萬，禁止展開名單後再加總。代收授權照原規則逐分配核對。
+
+單人指示不用新增聯名資料。聯名表頭與至少一位其他具名人同交易寫入，先於首筆付款事件及實付。重複列甲或事件後增列丙均拒絕。支付服務送出前須先封存事件並核對全員資格、簽章與銀行回覆，聯名本身不授予代收權。
+
+**BR-53　[準備金送核](#fig-13b)。** 參照 [Guidewire 多幣別案例](https://docs.guidewire.com/cloud/cc/202411/cloudapibf/cloudAPI/topics/112-CCFin/06-multicurrency/c_POSTing-multicurrency-information.html) 與[共同送核](https://docs.guidewire.com/cloud/cc/202411/cloudapibf/cloudAPI/topics/112-CCFin/01-reserves/c_overview-of-reserves-in-ClaimCenter.html)。以下為本模型的實作約定。
+
+1. 同一審理單元及類別固定一種準備金幣。以 SERIALIZABLE 交易寫批次、全部提案與逐段匯率。外部筆數必須吻合，每一異幣段恰一筆有來源的匯率，同幣段不得輸入匯率。claim.v_reserve_amounts21 逐段用 numeric 四捨五入，中點遠離零。例以 10,000 JPY 乘 0.00625 得 62.50 EUR，再乘 1.10 得 68.75 USD。過帳 delta_amount 以案件幣記帳。嚴禁無來源回填等值匯率。
+2. 核定人須與送核人不同。使用決議時有效的單案授權版本，核准上限按案件幣各行絕對值合計。增加 100 且釋放 90 需 190 的權限。退回不過帳，修改後另送。來源服務負責授權撤銷、身分驗證及外部批次內容比對。
+3. 取得成功回執後，同一交易先寫回執，再依過帳鍵寫全部異動。所有行同一入帳日且不早於回執 UTC 日。漏行、錯行、金額不合或重複回執均拒絕。失敗重試由外部傳輸紀錄追蹤。此處保證本庫整批一致，跨系統仍須冪等傳送及對帳。
+4. 兩種餘額按日不得負數且須同步歸零。沖正須反向匹配三幣，釋放採帳面成本。匯兌損益另由會計處理。歷史資料無送核、匯率或回執證明時保留於來源待核，不虛構核准人。
+
+以下為可獨立重算的規格案例。它只測預期結果，資料庫約束仍須另以交易測試。
+
+```python
+from decimal import Decimal as D, ROUND_HALF_UP
+from itertools import product
+def convert21(amount, rate, scale):
+    return (D(amount)*D(rate)).quantize(D(1).scaleb(-scale), rounding=ROUND_HALF_UP)
+assert convert21(convert21('10000','0.00625',2),'1.10',2)==D('68.75')
+assert convert21('-1.005','1',2)==D('-1.01')
+assert sum(map(abs,[100,-90]))==190
+def eligible21(approved, receipt, rows):
+    return approved and receipt and set(rows)=={'A','B'} and len(rows)==2
+assert sum(eligible21(a,r,rows) for a,r in product((False,True),repeat=2)
+           for rows in [(),('A',),('B',),('A','B'),('A','A'),('A','C')])==1
+def joint_names21(primary, others, sealed=False):
+    names=[primary,*others]
+    if sealed or not others or len(names)!=len(set(names)): return None
+    return names
+assert joint_names21('owner',['lender'])==['owner','lender']
+assert joint_names21('owner',['owner']) is None
+assert joint_names21('owner',['lender'],True) is None
+def approve21(lines, ceiling, submitted, reviewer, start, decision, end):
+    return submitted!=reviewer and start<=decision<end and sum(map(abs,lines))<=ceiling
+assert approve21([100,-90],190,'A','B',1,1,2)
+assert not approve21([100,-90],189,'A','B',1,1,2)
+assert not approve21([100,-90],190,'A','A',1,1,2)
+assert not approve21([100,-90],190,'A','B',1,2,2)
+```
+
+### 既有事故原因及入帳歷史
 
 **BR-47　事故原因只採一個來源。** 原始通報作為來源憑據保存。每次事故版本可登錄多個 revision_causes。核賠的 decision_causes 直接指向版本與原因，封存時再驗證該版本屬於此次 run_incidents。判斷結果仍各自屬於核賠決定，不把條款結論回填事故事實。舊版事故層成因清單不再單獨維護。遷移按原決定、已採事故版本與原因碼配對，唯一命中才可自動轉入。沒有原始版本依據或多筆命中時保留來源並人工判讀，不取最新版本。
 
@@ -256,6 +298,9 @@ def build_profile(ddl, disabled=(), approved_rules=()):
         extra=next(m for m in blocks.finditer(ddl) if m[3]=='other_payment_expenses')
         gone[extra[3]]=extra[4]
     sql=blocks.sub(lambda m:'' if m[3] in gone else m[0],ddl)
+    if 'reserves' in off:
+        sql=re.sub(r'(?ms)^-- BEGIN RES21.*?^-- END RES21\n','',sql)
+        sql=re.sub(r'(?m)^-- 13b .*\n','',sql)
     def adapter(m):
         if m[1] not in gone: return m[0]
         fields=re.findall(r'^ +(\w+) +(uuid|text|integer|bigint|boolean|timestamptz|date|time|numeric\(\d+, *\d+\))(?= |,|\n|$)',gone[m[1]],re.M)
@@ -378,7 +423,7 @@ assert earlier(2,1) and not earlier(2,2) and not earlier(2,3)
 |結算|先配置批次 UUID，在同一交易寫入所有明細，明細對主檔的外鍵延至提交檢查。再用獨立的 INSERT 寫入核准主檔，此時逐行重讀餘額，確認無在途款、分配最新且已封存。空批次、缺主檔或核准後補行均拒絕。之後另發指令，付款再驗最新批次與餘額。|
 |外鍵|移除 8 條已由非空複合鍵保障的直接引用，涉及審理單元、量表觀察、候選手術結果、逐期權利、付款指令行及追收釋放。候選手術一旦指派，須當下符合相同案件與給付項次。|
 
-**部署責任**　DDL 末尾的 manifest 逐表列出 K 核心 129、S 共用憑證 3、E 外部權威的本地投影 49、O 依商品啟用 55。保單、主體、規則的歷史鍵留在本地，團險保留組織與單位。預設建置完整模型，精簡部署依 BR-36 產出新建腳本。寫入鎖與單純新增時的隔離檢查共用清單產生，特殊事件另列。新建請在空白資料庫 依序完整執行，既有資料庫另需遷移。
+**部署責任**　DDL 末尾的 manifest 逐表列出 K 核心 131、S 共用憑證 3、E 外部權威的本地投影 49、O 依商品啟用 62。保單、主體、規則的歷史鍵留在本地，團險保留組織與單位。預設建置完整模型，精簡部署依 BR-36 產出新建腳本。寫入鎖與單純新增時的隔離檢查共用清單產生，特殊事件另列。新建請在空白資料庫 依序完整執行，既有資料庫另需遷移。
 
 **反證範圍**　下方 Python 3 範例對應[原條款案例](#accept13)，共 11 組及四個移轉、抵銷與更正情境。固定樣例核對公式與邊界，詳見各案例的原文、假設及人工判斷。條款服務仍須驗證適用對象、等待期、憑據、除外與時序。靜態驗算未連線資料庫，不能證明併發、觸發器執行或服務整合通過。
 
@@ -562,7 +607,7 @@ flowchart TD
 4. 核定前將兩個適用檢視表對應的鍵分別寫入兩張採用表。資料庫比對完整集合，包含拒賠。核給另須有主給付條文、適用承保條件及每項採用批單的有效條文。未生效或已終止時可按事證拒賠。服務依條款選定各範圍的適用數值，將結果與憑據列入理算輸入。同一金額類別同時有共用值和特約值時禁止直接加總，優先序不明時停止核給。金額完整性、增額等待期、分層給付及匯率由規則服務核對。
 5. 團險按成員及給付項次維護個別約定，搭配加保資格與單位方案。採用批單的金額以該批單的共用、條款或標的層級保存。專屬某給付的改額登錄於被修改的承保項目。相同保單的跨項扣抵沿用穩定事由及承保對象，仍須驗證來源決定、幣別與條款。不同保單的責任與已付金額走 BR-32 的他保查證。
 
-**資料轉換**　0.0.20 是新建腳本。移轉舊資料時先按發號範圍核對保單號碼，再建立保單 UUID 與原各版的對照。依原始投保及批改明細確認承保項次與條款沿革，再補登效期、保額、憑據及歷史理算引用。舊資料只有約定參照時不能推算保額，缺失部分須回查原件。舊理算結果以當時採用的內容為準。
+**資料轉換**　0.0.21 是新建腳本。移轉舊資料時先按發號範圍核對保單號碼，再建立保單 UUID 與原各版的對照。依原始投保及批改明細確認承保項次與條款沿革，再補登效期、保額、憑據及歷史理算引用。舊資料只有約定參照時不能推算保額，缺失部分須回查原件。舊理算結果以當時採用的內容為準。
 
 **設計參考**　[Oracle OIPA 保單](https://docs.oracle.com/cd/F57435_01/service_layer/rest_api_doc/service_layer/op-policies-get.html) 與 [保單下的承保明細](https://docs.oracle.com/cd/F57435_01/service_layer/rest_api_doc/service_layer/op-policies-policyid-segments-get.html) 展示識別與明細間的關係。[Guidewire PolicyCenter](https://docs.guidewire.com/cloud/pc/202411/cloudapibf/cloudAPI/topics/121-PCaccts/03-managing-bound-policies/c_querying_for_policies.html) 區分保單及期間資料。[台灣保險法第 43、55 條](https://law.fsc.gov.tw/LawContent.aspx?id=FL006746) 涉及契約文件、保險期間與金額。資料表拆分及唯一鍵由本模型決定。
 
@@ -617,7 +662,7 @@ flowchart TD
 - DIFFERENCE 按來源核定本金合計扣抵，上限為本次扣前額。HIGHEST 支援一筆前項與本次擇高，超過一筆前項時停止核定。每個來源只引用一次，有扣抵才連到一筆負額 PRIOR_AWARD 行。前項較高時本次增額為零。EXCLUSIVE 與 TERMINATED 遇符合來源的正額給付須拒賠，均不產生扣抵行。
 - 條款服務負責確認扣前額、終止範圍、先後次序及禁止循環設定。此處限以核定本金為基準。跨保單與實付扣抵依 BR-32 取得憑據及分攤，服務另驗算多人共用上限與多項擇高。前項改判或晚到時由服務反查依賴項目並重新理算，封存紀錄仍按原時點查閱。
 
-**版本銜接**　0.0.20 提供空白資料庫建置 DDL。舊版轉換須逐筆核實標的、適用日、採用角色及取代原因。原時間戳無法推斷病況何時加重。圖、欄位字典與相依表依業務順序編排，壽險版略過財損專章並保留圖號。DDL 優先滿足外鍵相依。
+**版本銜接**　0.0.21 提供空白資料庫建置 DDL。舊版轉換須逐筆核實標的、適用日、採用角色及取代原因。原時間戳無法推斷病況何時加重。圖、欄位字典與相依表依業務順序編排，壽險版略過財損專章並保留圖號。DDL 優先滿足外鍵相依。
 
 ### BR-28　事實共用，認定逐項保存
 
@@ -965,6 +1010,7 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 |[11　承保效力與資格](#fig-11)|[逐欄說明](#dict-11)|[候選鍵](#nf-11)|
 |[12　補件與給付期限](#fig-12)|[逐欄說明](#dict-12)|[候選鍵](#nf-12)|
 |[13　準備金](#fig-13)|[逐欄說明](#dict-13)|[候選鍵](#nf-13)|
+|[13b　準備金送核與換算](#fig-13b)|[逐欄說明](#dict-13b)|[候選鍵](#nf-13b)|
 |[14　專項查證](#fig-14)|[逐欄說明](#dict-14)|[候選鍵](#nf-14)|
 |[15　診療及臨床事實](#fig-15)|[逐欄說明](#dict-15)|[候選鍵](#nf-15)|
 |[15a　事故時點、治療場次與部位](#fig-15a)|[逐欄說明](#dict-15a)|[候選鍵](#nf-15a)|
@@ -990,6 +1036,7 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 |[25a　債權抵銷與付款前結算](#fig-25a)|[逐欄說明](#dict-25a)|[候選鍵](#nf-25a)|
 |[26　付款與退匯](#fig-26)|[逐欄說明](#dict-26)|[候選鍵](#nf-26)|
 |[26a　實付與承保效力](#fig-26a)|[逐欄說明](#dict-26a)|[候選鍵](#nf-26a)|
+|[26b　聯名支付工具](#fig-26b)|[逐欄說明](#dict-26b)|[候選鍵](#nf-26b)|
 |[27　追收與抵銷](#fig-27)|[逐欄說明](#dict-27)|[候選鍵](#nf-27)|
 |[27a　未付權利移轉](#fig-27a)|[逐欄說明](#dict-27a)|[候選鍵](#nf-27a)|
 |[28　會計與結案後複查](#fig-28)|[逐欄說明](#dict-28)|[候選鍵](#nf-28)|
@@ -2192,6 +2239,80 @@ erDiagram
 |準備金異動|[`reserve_movements`](#tbl-reserve_movements)|[圖 13](#fig-13)|
 |準備金沖正|[`reserve_reversals`](#tbl-reserve_reversals)|[圖 13](#fig-13)|
 |理賠審理單元|[`claim_review_units`](#tbl-claim_review_units)|[圖 10](#fig-10)|
+
+<a id="fig-13b"></a>
+
+### 13b　準備金送核與換算
+
+BR-53　同一案件分行估列，一批一次核准並整批回執。 [欄位](#dict-13b) · [相依](#nf-13b)
+
+```mermaid
+erDiagram
+  direction TB
+  claim_reserve_lines["claim_reserve_lines　個案賠款準備金明細"]
+  evidence_records["evidence_records　來源憑據"]
+  parties["parties　主體"]
+  policy_claims["policy_claims　理賠案件"]
+  reserve_denominations["reserve_denominations　準備金計價"] {
+    uuid reserve_line_id PK,FK "固定估列範圍"
+    text currency_code  "保留準備金幣別"
+  }
+  reserve_batches["reserve_batches　準備金送核批次"] {
+    uuid batch_id PK "防重送"
+    uuid claim_id FK "限制同案"
+    timestamptz submitted_at  "固定換算及授權基準"
+    uuid submitted_by FK "送核人"
+    integer line_count  "核對送件清單筆數"
+  }
+  reserve_proposals["reserve_proposals　準備金提案行"] {
+    text posting_ref PK "核對回執與入帳唯一鍵"
+    uuid batch_id FK "整批決議"
+    uuid reserve_line_id FK "固定計價明細"
+    text tx_currency  "原交易幣別"
+    numeric tx_amount  "原幣增減額"
+  }
+  reserve_conversions["reserve_conversions　準備金換算步驟"] {
+    text posting_ref PK,FK "辨認提案"
+    integer leg PK "第一段原幣至準備金幣第二段至案件幣"
+    numeric rate  "每單位來源幣兌目標幣"
+    integer rounding_scale  "目標幣入帳精度"
+    timestamptz quoted_at  "還原取價時點"
+    uuid evidence_id FK "追溯匯率版本"
+  }
+  reserve_authorities["reserve_authorities　準備金審批授權"] {
+    uuid authority_id PK "授權版本鍵"
+    uuid claim_id FK "限定案件"
+    uuid approver_id FK "取得權限者"
+    timestamptz valid_from  "生效含"
+    timestamptz valid_until  "失效不含"
+    numeric ceiling  "單批核准上限"
+    uuid evidence_id FK "授權版本憑據"
+  }
+  reserve_rulings["reserve_rulings　準備金批次決議"] {
+    uuid batch_id PK,FK "鎖定整批"
+    uuid authority_id FK "追溯核定人及權限"
+    timestamptz decided_at  "核對時序與有效期"
+    boolean approved  "決定全核或全退"
+  }
+  reserve_receipts["reserve_receipts　準備金批次回執"] {
+    uuid batch_id PK,FK "連結核准決議"
+    text receipt_ref UK "外部確認防重"
+    timestamptz received_at  "回執到達時間"
+  }
+  claim_reserve_lines ||--o| reserve_denominations : "固定估列範圍"
+  policy_claims ||..o{ reserve_batches : "限制同案"
+  parties ||..o{ reserve_batches : "送核人"
+  reserve_batches ||..o{ reserve_proposals : "整批決議"
+  reserve_denominations ||..o{ reserve_proposals : "固定計價明細"
+  reserve_proposals ||--o{ reserve_conversions : "辨認提案"
+  evidence_records ||..o{ reserve_conversions : "追溯匯率版本"
+  policy_claims ||..o{ reserve_authorities : "限定案件"
+  parties ||..o{ reserve_authorities : "取得權限者"
+  evidence_records ||..o{ reserve_authorities : "授權版本憑據"
+  reserve_batches ||--o| reserve_rulings : "鎖定整批"
+  reserve_authorities ||..o{ reserve_rulings : "追溯核定人及權限"
+  reserve_rulings ||--o| reserve_receipts : "連結核准決議"
+```
 
 <a id="fig-14"></a>
 
@@ -3804,7 +3925,7 @@ erDiagram
   payment_instructions["payment_instructions　付款指示"] {
     uuid instruction_id PK "指令鍵"
     text idempotency_key UK "冪等鍵"
-    uuid payee_id FK "指定收款人"
+    uuid payee_id FK "指定收款人（聯名時為首位）"
     text currency_code "指令幣別"
     numeric requested_amount "指令金額"
   }
@@ -3852,7 +3973,7 @@ erDiagram
   evidence_records ||..o{ settlement_authorizations : "來源憑據鍵"
   payment_instructions ||--o| fx_confirmations : "指令鍵"
   evidence_records ||..o{ fx_confirmations : "來源憑據鍵"
-  parties ||..o{ payment_instructions : "指定收款人"
+  parties ||..o{ payment_instructions : "指定收款人（聯名時為首位）"
   settlement_items ||..o{ instruction_lines : "結算明細複合鍵"
   payment_instructions ||--o{ instruction_lines : "指令鍵，付款前辨認已送出的請求"
   payment_instructions ||--o{ payment_events : "管理對象"
@@ -3911,6 +4032,35 @@ erDiagram
 |承保效力異動|[`coverage_effectivity`](#tbl-coverage_effectivity)|[圖 4](#fig-4)|
 |來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
 |實付明細|[`payout_lines`](#tbl-payout_lines)|[圖 26](#fig-26)|
+
+<a id="fig-26b"></a>
+
+### 26b　聯名支付工具
+
+BR-52　單一付款指示的全體具名收款人共用同一實付。 [欄位](#dict-26b) · [相依](#nf-26b)
+
+```mermaid
+erDiagram
+  direction TB
+  evidence_records["evidence_records　來源憑據"]
+  parties["parties　主體"]
+  payment_instructions["payment_instructions　付款指示"]
+  joint_instruments["joint_instruments　聯名支付工具"] {
+    uuid instruction_id PK,FK "連結唯一付款指示"
+    text primary_role  "首位具名人身分"
+    text instrument_ref UK "機構及票據唯一識別"
+  }
+  instrument_copayees["instrument_copayees　共同收款人"] {
+    uuid instruction_id PK,FK "指定同一工具"
+    uuid party_id PK,FK "個人或機構"
+    text role_code  "收款身分"
+    uuid evidence_id FK "聯名指定依據"
+  }
+  payment_instructions ||--o| joint_instruments : "連結唯一付款指示"
+  joint_instruments ||--o{ instrument_copayees : "指定同一工具"
+  parties ||--o{ instrument_copayees : "個人或機構"
+  evidence_records ||..o{ instrument_copayees : "聯名指定依據"
+```
 
 <a id="fig-27"></a>
 
@@ -4202,6 +4352,13 @@ erDiagram
 |[`claim_reserve_lines`](#tbl-claim_reserve_lines)|個案賠款準備金明細|[圖 13](#fig-13)|[3NF](#nf-13)|O|關聯|準備|逐筆估列、調整及沖回|claim / reserves|
 |[`reserve_movements`](#tbl-reserve_movements)|準備金異動|[圖 13](#fig-13)|[3NF](#nf-13)|O|關聯|準備|逐筆估列、調整及沖回|claim / reserves|
 |[`reserve_reversals`](#tbl-reserve_reversals)|準備金沖正|[圖 13](#fig-13)|[3NF](#nf-13)|O|關聯|準備|逐筆估列、調整及沖回|claim / reserves|
+|[`reserve_denominations`](#tbl-reserve_denominations)|準備金計價|[圖 13b](#fig-13b)|[3NF](#nf-13b)|O|關聯|[反證](#pc18)|每一準備金明細固定一種計價幣。|claim / reserves|
+|[`reserve_batches`](#tbl-reserve_batches)|準備金送核批次|[圖 13b](#fig-13b)|[3NF](#nf-13b)|O|關聯|[反證](#pc18)|每次送核一列，外部控制筆數防止漏行或追加。|claim / reserves|
+|[`reserve_proposals`](#tbl-reserve_proposals)|準備金提案行|[圖 13b](#fig-13b)|[3NF](#nf-13b)|O|關聯|[反證](#pc18)|每個預定過帳鍵對應一筆原幣異動。|claim / reserves|
+|[`reserve_conversions`](#tbl-reserve_conversions)|準備金換算步驟|[圖 13b](#fig-13b)|[3NF](#nf-13b)|O|關聯|[反證](#pc18)|每筆提案每一異幣轉換一步。起訖幣由步驟及提案決定。|claim / reserves|
+|[`reserve_authorities`](#tbl-reserve_authorities)|準備金審批授權|[圖 13b](#fig-13b)|[3NF](#nf-13b)|O|關聯|[反證](#pc18)|每份單案授權版本一列，依案件幣控制整批絕對額。|claim / reserves|
+|[`reserve_rulings`](#tbl-reserve_rulings)|準備金批次決議|[圖 13b](#fig-13b)|[3NF](#nf-13b)|O|關聯|[反證](#pc18)|每批一次決議，改送另開批次。|claim / reserves|
+|[`reserve_receipts`](#tbl-reserve_receipts)|準備金批次回執|[圖 13b](#fig-13b)|[3NF](#nf-13b)|O|關聯|[反證](#pc18)|每批最多一份成功過帳確認。|claim / reserves|
 |[`benefit_checks`](#tbl-benefit_checks)|專項給付查證|[圖 14](#fig-14)|[3NF](#nf-14)|K|關聯|查核|區別死亡、功能及生存查證|claim|
 |[`check_incidents`](#tbl-check_incidents)|查證涉及事故|[圖 14](#fig-14)|[3NF](#nf-14)|K|端點|查核|區別死亡、功能及生存查證|claim|
 |[`check_evidence`](#tbl-check_evidence)|專項查證憑據|[圖 14](#fig-14)|[3NF](#nf-14)|K|端點|查核|區別死亡、功能及生存查證|claim|
@@ -4327,6 +4484,8 @@ erDiagram
 |[`payout_reversals`](#tbl-payout_reversals)|付款沖正|[圖 26](#fig-26)|[3NF](#nf-26)|K|關聯|匯款|合併、拆付、失敗與退匯|payment|
 |[`interest_returns`](#tbl-interest_returns)|溢付利息收回|[圖 26](#fig-26)|[3NF](#nf-26)|K|關聯|利息|停計、部分付款與溢息返還|settlement|
 |[`payout_effects`](#tbl-payout_effects)|實付引致承保效力異動|[圖 26a](#fig-26a)|[3NF](#nf-26a)|O|關聯|10|區分核定生效與實付生效|payment / extensions|
+|[`joint_instruments`](#tbl-joint_instruments)|聯名支付工具|[圖 26b](#fig-26b)|[3NF](#nf-26b)|K|關聯|[反證](#pc18)|每一聯名指示登錄一次，首位收款人沿用付款指示。|payment|
+|[`instrument_copayees`](#tbl-instrument_copayees)|共同收款人|[圖 26b](#fig-26b)|[3NF](#nf-26b)|K|關聯|[反證](#pc18)|每位額外具名人一列，不配置付款金額。|payment|
 |[`claim_recoveries`](#tbl-claim_recoveries)|理賠回收|[圖 27](#fig-27)|[3NF](#nf-27)|K|關聯|追收|追收來源、回款及解除逐筆核對|recovery|
 |[`decision_recoveries`](#tbl-decision_recoveries)|改判追收|[圖 27](#fig-27)|[3NF](#nf-27)|K|關聯|追收|追收來源、回款及解除逐筆核對|recovery|
 |[`recovery_sources`](#tbl-recovery_sources)|追收來源|[圖 27](#fig-27)|[3NF](#nf-27)|K|關聯|追收|追收來源、回款及解除逐筆核對|recovery|
@@ -6085,6 +6244,107 @@ BR-41　公司案號依發號範圍唯一，子案號只在父案內唯一。
 
 - `(original_ref)` → `reserve_movements(posting_ref)`
 - `(reversing_ref)` → `reserve_movements(posting_ref)`
+
+<a id="dict-13b"></a>
+
+### 13b　準備金送核與換算
+
+BR-53　同一案件分行估列，一批一次核准並整批回執。
+
+<a id="tbl-reserve_denominations"></a>
+
+#### `reserve_denominations`　準備金計價
+
+每一準備金明細固定一種計價幣。 僅新增。候選鍵 (reserve_line_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`reserve_line_id`|`uuid`|是|固定估列範圍|claim_reserve_lines.reserve_line_id|
+|`currency_code`|`text`|是|保留準備金幣別|—|
+
+<a id="tbl-reserve_batches"></a>
+
+#### `reserve_batches`　準備金送核批次
+
+每次送核一列，外部控制筆數防止漏行或追加。 僅新增。候選鍵 (batch_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`batch_id`|`uuid`|是|防重送|—|
+|`claim_id`|`uuid`|是|限制同案|policy_claims.claim_id|
+|`submitted_at`|`timestamptz`|是|固定換算及授權基準|—|
+|`submitted_by`|`uuid`|是|送核人|parties.party_id|
+|`line_count`|`integer`|是|核對送件清單筆數|—|
+
+<a id="tbl-reserve_proposals"></a>
+
+#### `reserve_proposals`　準備金提案行
+
+每個預定過帳鍵對應一筆原幣異動。 僅新增。候選鍵 (posting_ref)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`posting_ref`|`text`|是|核對回執與入帳唯一鍵|—|
+|`batch_id`|`uuid`|是|整批決議|reserve_batches.batch_id|
+|`reserve_line_id`|`uuid`|是|固定計價明細|reserve_denominations.reserve_line_id|
+|`tx_currency`|`text`|是|原交易幣別|—|
+|`tx_amount`|`numeric(22,4)`|是|原幣增減額|—|
+
+<a id="tbl-reserve_conversions"></a>
+
+#### `reserve_conversions`　準備金換算步驟
+
+每筆提案每一異幣轉換一步。起訖幣由步驟及提案決定。 僅新增。候選鍵 (posting_ref, leg)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`posting_ref`|`text`|是|辨認提案|reserve_proposals.posting_ref|
+|`leg`|`integer`|是|第一段原幣至準備金幣第二段至案件幣|—|
+|`rate`|`numeric(28,14)`|是|每單位來源幣兌目標幣|—|
+|`rounding_scale`|`integer`|是|目標幣入帳精度|—|
+|`quoted_at`|`timestamptz`|是|還原取價時點|—|
+|`evidence_id`|`uuid`|是|追溯匯率版本|evidence_records.evidence_id|
+
+<a id="tbl-reserve_authorities"></a>
+
+#### `reserve_authorities`　準備金審批授權
+
+每份單案授權版本一列，依案件幣控制整批絕對額。 僅新增。候選鍵 (authority_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`authority_id`|`uuid`|是|授權版本鍵|—|
+|`claim_id`|`uuid`|是|限定案件|policy_claims.claim_id|
+|`approver_id`|`uuid`|是|取得權限者|parties.party_id|
+|`valid_from`|`timestamptz`|是|生效含|—|
+|`valid_until`|`timestamptz`|是|失效不含|—|
+|`ceiling`|`numeric(22,4)`|是|單批核准上限|—|
+|`evidence_id`|`uuid`|是|授權版本憑據|evidence_records.evidence_id|
+
+<a id="tbl-reserve_rulings"></a>
+
+#### `reserve_rulings`　準備金批次決議
+
+每批一次決議，改送另開批次。 僅新增。候選鍵 (batch_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`batch_id`|`uuid`|是|鎖定整批|reserve_batches.batch_id|
+|`authority_id`|`uuid`|是|追溯核定人及權限|reserve_authorities.authority_id|
+|`decided_at`|`timestamptz`|是|核對時序與有效期|—|
+|`approved`|`boolean`|是|決定全核或全退|—|
+
+<a id="tbl-reserve_receipts"></a>
+
+#### `reserve_receipts`　準備金批次回執
+
+每批最多一份成功過帳確認。 僅新增。候選鍵 (batch_id)、(receipt_ref)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`batch_id`|`uuid`|是|連結核准決議|reserve_rulings.batch_id|
+|`receipt_ref`|`text`|是|外部確認防重|—|
+|`received_at`|`timestamptz`|是|回執到達時間|—|
 
 <a id="dict-14"></a>
 
@@ -8199,7 +8459,7 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 |---|---|---|---|---|
 | `instruction_id` PK | `uuid` | 是 | 指令鍵 | 在尚無銀行交易時即可追蹤 |
 | `idempotency_key` UK | `text` | 是 | 冪等鍵 | 重送同一業務指令不重複出款 |
-| `payee_id` FK | `uuid` | 是 | 指定收款人 | 與實際入帳對象核對 |
+| `payee_id` FK | `uuid` | 是 | 指定收款人（聯名時為首位） | 與實際入帳對象核對 |
 | `currency_code` | `text` | 是 | 指令幣別 | 核對跨幣支付 |
 | `requested_amount` | `numeric(22,4)` | 是 | 指令金額 | 比較銀行回報與送出金額 |
 
@@ -8334,6 +8594,37 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 - `(evidence_id)` → [`evidence_records` 來源憑據](#tbl-evidence_records)
 - `(coverage_id, effective_on, recorded_at)` → [`coverage_effectivity` 承保效力異動](#tbl-coverage_effectivity)
 - `(payment_ref, allocation_id)` → [`payout_lines` 實付明細](#tbl-payout_lines)
+
+<a id="dict-26b"></a>
+
+### 26b　聯名支付工具
+
+BR-52　單一付款指示的全體具名收款人共用同一實付。
+
+<a id="tbl-joint_instruments"></a>
+
+#### `joint_instruments`　聯名支付工具
+
+每一聯名指示登錄一次，首位收款人沿用付款指示。 僅新增。候選鍵 (instruction_id)、(instrument_ref)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`instruction_id`|`uuid`|是|連結唯一付款指示|payment_instructions.instruction_id|
+|`primary_role`|`text`|是|首位具名人身分|—|
+|`instrument_ref`|`text`|是|機構及票據唯一識別|—|
+
+<a id="tbl-instrument_copayees"></a>
+
+#### `instrument_copayees`　共同收款人
+
+每位額外具名人一列，不配置付款金額。 僅新增。候選鍵 (instruction_id, party_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`instruction_id`|`uuid`|是|指定同一工具|joint_instruments.instruction_id|
+|`party_id`|`uuid`|是|個人或機構|parties.party_id|
+|`role_code`|`text`|是|收款身分|—|
+|`evidence_id`|`uuid`|是|聯名指定依據|evidence_records.evidence_id|
 
 <a id="dict-27"></a>
 
@@ -8819,6 +9110,22 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 | [`reserve_movements`](#tbl-reserve_movements)　準備金異動 | (posting_ref) | reserve_line_id, posted_on, delta_amount | BR-05 條件成立時符合 |
 | [`reserve_reversals`](#tbl-reserve_reversals)　準備金沖正 | (original_ref)、(reversing_ref) | 全為主屬性 | BR-13 條件成立時符合 |
 
+<a id="nf-13b"></a>
+
+### 13b　準備金送核與換算
+
+依照本節粒度，候選鍵各自決定所有非鍵欄，未假設其他非平凡決定項。只有鍵欄時無非主屬性。
+
+|表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
+|---|---|---|---|
+|[`reserve_denominations`](#tbl-reserve_denominations)　準備金計價|(reserve_line_id)|currency_code|上述相依下符合 3NF|
+|[`reserve_batches`](#tbl-reserve_batches)　準備金送核批次|(batch_id)|claim_id, submitted_at, submitted_by, line_count|上述相依下符合 3NF|
+|[`reserve_proposals`](#tbl-reserve_proposals)　準備金提案行|(posting_ref)|batch_id, reserve_line_id, tx_currency, tx_amount|上述相依下符合 3NF|
+|[`reserve_conversions`](#tbl-reserve_conversions)　準備金換算步驟|(posting_ref, leg)|rate, rounding_scale, quoted_at, evidence_id|上述相依下符合 3NF|
+|[`reserve_authorities`](#tbl-reserve_authorities)　準備金審批授權|(authority_id)|claim_id, approver_id, valid_from, valid_until, ceiling, evidence_id|上述相依下符合 3NF|
+|[`reserve_rulings`](#tbl-reserve_rulings)　準備金批次決議|(batch_id)|authority_id, decided_at, approved|上述相依下符合 3NF|
+|[`reserve_receipts`](#tbl-reserve_receipts)　準備金批次回執|(batch_id)、(receipt_ref)|received_at|上述相依下符合 3NF|
+
 <a id="nf-14"></a>
 
 ### 14　專項查證
@@ -9120,6 +9427,17 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
 | [`payout_effects`](#tbl-payout_effects)　實付引致承保效力異動 | (coverage_id, effective_on, recorded_at) | payment_ref, allocation_id, evidence_id | BR-32 條件成立時符合 |
+
+<a id="nf-26b"></a>
+
+### 26b　聯名支付工具
+
+依照本節粒度，候選鍵各自決定所有非鍵欄，未假設其他非平凡決定項。只有鍵欄時無非主屬性。
+
+|表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
+|---|---|---|---|
+|[`joint_instruments`](#tbl-joint_instruments)　聯名支付工具|(instruction_id)、(instrument_ref)|primary_role|上述相依下符合 3NF|
+|[`instrument_copayees`](#tbl-instrument_copayees)　共同收款人|(instruction_id, party_id)|role_code, evidence_id|上述相依下符合 3NF|
 
 <a id="nf-27"></a>
 
@@ -12302,6 +12620,102 @@ create table claim.claim_children (
   check (subclaim_no=btrim(subclaim_no))
 );
 
+-- 13b 準備金送核與換算 · reserve_denominations　準備金計價
+-- @module reserves
+create table claim.reserve_denominations (
+  reserve_line_id uuid not null,
+  currency_code text not null check (btrim(currency_code)<>''),
+  primary key (reserve_line_id),
+  foreign key (reserve_line_id) references claim_reserve_lines (reserve_line_id) on delete restrict
+);
+
+-- 13b 準備金送核與換算 · reserve_batches　準備金送核批次
+-- @module reserves
+create table claim.reserve_batches (
+  batch_id uuid not null,
+  claim_id uuid not null,
+  submitted_at timestamptz not null,
+  submitted_by uuid not null,
+  line_count integer not null,
+  primary key (batch_id),
+  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+  foreign key (submitted_by) references parties (party_id) on delete restrict,
+  check (line_count>0)
+);
+
+-- 13b 準備金送核與換算 · reserve_proposals　準備金提案行
+-- @module reserves
+create table claim.reserve_proposals (
+  posting_ref text not null check (btrim(posting_ref)<>''),
+  batch_id uuid not null,
+  reserve_line_id uuid not null,
+  tx_currency text not null check (btrim(tx_currency)<>''),
+  tx_amount numeric(22,4) not null,
+  primary key (posting_ref),
+  foreign key (batch_id) references reserve_batches (batch_id) on delete restrict,
+  foreign key (reserve_line_id) references reserve_denominations (reserve_line_id) on delete restrict,
+  check (tx_amount<>0 and tx_amount<'NaN'::numeric),
+  check (posting_ref=btrim(posting_ref))
+);
+
+-- 13b 準備金送核與換算 · reserve_conversions　準備金換算步驟
+-- @module reserves
+create table claim.reserve_conversions (
+  posting_ref text not null check (btrim(posting_ref)<>''),
+  leg integer not null,
+  rate numeric(28,14) not null,
+  rounding_scale integer not null,
+  quoted_at timestamptz not null,
+  evidence_id uuid not null,
+  primary key (posting_ref, leg),
+  foreign key (posting_ref) references reserve_proposals (posting_ref) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+  check (leg in (1,2)),
+  check (rate>0 and rate<'NaN'::numeric),
+  check (rounding_scale between 0 and 4)
+);
+
+-- 13b 準備金送核與換算 · reserve_authorities　準備金審批授權
+-- @module reserves
+create table claim.reserve_authorities (
+  authority_id uuid not null,
+  claim_id uuid not null,
+  approver_id uuid not null,
+  valid_from timestamptz not null,
+  valid_until timestamptz not null,
+  ceiling numeric(22,4) not null,
+  evidence_id uuid not null,
+  primary key (authority_id),
+  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+  foreign key (approver_id) references parties (party_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+  check (valid_from<valid_until),
+  check (ceiling>0 and ceiling<'NaN'::numeric)
+);
+
+-- 13b 準備金送核與換算 · reserve_rulings　準備金批次決議
+-- @module reserves
+create table claim.reserve_rulings (
+  batch_id uuid not null,
+  authority_id uuid not null,
+  decided_at timestamptz not null,
+  approved boolean not null,
+  primary key (batch_id),
+  foreign key (batch_id) references reserve_batches (batch_id) on delete restrict,
+  foreign key (authority_id) references reserve_authorities (authority_id) on delete restrict
+);
+
+-- 13b 準備金送核與換算 · reserve_receipts　準備金批次回執
+-- @module reserves
+create table claim.reserve_receipts (
+  batch_id uuid not null,
+  receipt_ref text not null check (btrim(receipt_ref)<>''),
+  received_at timestamptz not null,
+  primary key (batch_id),
+  unique (receipt_ref),
+  foreign key (batch_id) references reserve_rulings (batch_id) on delete restrict
+);
+
 -- 20d 自負額扣抵 · run_deductibles　自負額理算行
 create table adjudication.run_deductibles (
   run_id uuid not null,
@@ -12310,6 +12724,28 @@ create table adjudication.run_deductibles (
   primary key (run_id, line_no),
   foreign key (deductible_id) references deductible_accounts (deductible_id) on delete restrict,
   foreign key (run_id, line_no) references calculation_items (run_id, line_no) on delete restrict
+);
+
+-- 26b 聯名支付工具 · joint_instruments　聯名支付工具
+create table payment.joint_instruments (
+  instruction_id uuid not null,
+  primary_role text not null check (btrim(primary_role)<>''),
+  instrument_ref text not null check (btrim(instrument_ref)<>''),
+  primary key (instruction_id),
+  unique (instrument_ref),
+  foreign key (instruction_id) references payment_instructions (instruction_id) on delete restrict
+);
+
+-- 26b 聯名支付工具 · instrument_copayees　共同收款人
+create table payment.instrument_copayees (
+  instruction_id uuid not null,
+  party_id uuid not null,
+  role_code text not null check (btrim(role_code)<>''),
+  evidence_id uuid not null,
+  primary key (instruction_id, party_id),
+  foreign key (instruction_id) references joint_instruments (instruction_id) on delete restrict,
+  foreign key (party_id) references parties (party_id) on delete restrict,
+  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
 create index ix_identity_reviews_party_id on identity_reviews (party_id);
@@ -15422,6 +15858,110 @@ create trigger d18 before insert on deductible_terms for each row execute functi
 create trigger d18 before insert on run_deductibles for each row execute function guard_deductible18();
 create trigger d18 after insert on claim_decisions for each row execute function guard_deductible18();
 create constraint trigger d18 after insert on decision_seals deferrable initially deferred for each row execute function guard_deductible18();
+create view payment.v_named_payees21 with (security_invoker=true) as
+ select q.instruction_id,q.payee_id,j.primary_role as role_code,true as primary_name
+ from payment_instructions q left join joint_instruments j using(instruction_id)
+ union all select instruction_id,party_id,role_code,false from instrument_copayees;
+create function joint21() returns trigger language plpgsql set search_path from current as $$
+begin
+ if tg_when='AFTER' then
+  if not exists(select 1 from instrument_copayees where instruction_id=new.instruction_id)
+  then raise exception 'Joint instrument needs another name'; end if;
+ elsif exists(select 1 from payment_events where instruction_id=new.instruction_id)
+    or exists(select 1 from payouts where instruction_id=new.instruction_id)
+ then raise exception 'Payment names sealed';
+ elsif tg_table_name='instrument_copayees' then
+  if exists(select 1 from payment_instructions where instruction_id=new.instruction_id and payee_id=new.party_id)
+  then raise exception 'Primary already named'; end if;
+ end if;
+ return new;
+end;
+$$;
+create trigger named21 before insert on joint_instruments for each row execute function joint21();
+create trigger named21 before insert on instrument_copayees for each row execute function joint21();
+create constraint trigger names21 after insert on joint_instruments deferrable initially deferred for each row execute function joint21();
+
+-- BEGIN RES21
+create view claim.v_reserve_amounts21 with (security_invoker=true) as
+ with amounts as (
+ select p.posting_ref,p.batch_id,p.reserve_line_id,p.tx_currency,p.tx_amount,d.currency_code as reserve_currency,
+ c.currency_code as claim_currency,u.claim_id as owner_claim,
+ case when p.tx_currency=d.currency_code then p.tx_amount else round(p.tx_amount*x.rate,x.rounding_scale) end as reserve_amount
+ from reserve_proposals p join reserve_denominations d using(reserve_line_id)
+ join claim_reserve_lines l using(reserve_line_id) join claim_review_units u using(review_unit_id)
+ join policy_claims c using(claim_id) left join reserve_conversions x on x.posting_ref=p.posting_ref and x.leg=1)
+ select a.*,case when a.reserve_currency=a.claim_currency then a.reserve_amount else round(a.reserve_amount*y.rate,y.rounding_scale) end as claim_amount
+ from amounts a left join reserve_conversions y on y.posting_ref=a.posting_ref and y.leg=2;
+create function reserve21() returns trigger language plpgsql set search_path from current as $$
+declare b uuid; s record;
+begin
+ if tg_table_name='reserve_conversions' then
+  select batch_id into strict b from reserve_proposals where posting_ref=new.posting_ref;
+ elsif tg_table_name='reserve_movements' then
+  select batch_id into strict b from reserve_proposals where posting_ref=new.posting_ref;
+  if not exists(select 1 from reserve_receipts where batch_id=b)
+  then raise exception 'Receipt required before movement'; end if;
+  return new;
+ else b:=new.batch_id;
+ end if;
+ select * into strict s from reserve_batches where batch_id=b;
+ if tg_when='BEFORE' and tg_table_name in ('reserve_conversions','reserve_proposals') then
+  if exists(select 1 from reserve_rulings where batch_id=b) then raise exception 'Frozen proposal'; end if;
+  return new;
+ end if;
+ if s.line_count<>(select count(*) from reserve_proposals where batch_id=b)
+ or exists(select 1 from v_reserve_amounts21 a where a.batch_id=b and (
+  a.owner_claim<>s.claim_id or a.reserve_amount=0 or a.claim_amount=0
+  or (a.tx_currency<>a.reserve_currency)<>exists(select 1 from reserve_conversions x where x.posting_ref=a.posting_ref and x.leg=1)
+  or (a.reserve_currency<>a.claim_currency)<>exists(select 1 from reserve_conversions x where x.posting_ref=a.posting_ref and x.leg=2)))
+ or exists(select 1 from reserve_proposals p join reserve_conversions x using(posting_ref)
+  join evidence_records e using(evidence_id) where p.batch_id=b and (x.quoted_at>s.submitted_at or e.received_at>s.submitted_at))
+ then raise exception 'Incomplete or inconsistent submission'; end if;
+ if tg_table_name='reserve_rulings' then
+  if new.decided_at<s.submitted_at or not exists(select 1 from reserve_authorities h join evidence_records e using(evidence_id)
+   where h.authority_id=new.authority_id and h.claim_id=s.claim_id and h.approver_id<>s.submitted_by
+    and new.decided_at>=h.valid_from and new.decided_at<h.valid_until and e.received_at<=new.decided_at
+    and (not new.approved or h.ceiling>=(select sum(abs(claim_amount)) from v_reserve_amounts21 where batch_id=b)))
+  then raise exception 'Ineligible reviewer or approval limit'; end if;
+ elsif tg_table_name='reserve_receipts' then
+  if not exists(select 1 from reserve_rulings where batch_id=b and approved and decided_at<=new.received_at)
+   or exists(select 1 from v_reserve_amounts21 a left join reserve_movements m using(posting_ref)
+     where a.batch_id=b and (m.posting_ref is null or m.reserve_line_id<>a.reserve_line_id or m.delta_amount<>a.claim_amount
+       or m.posted_on<(new.received_at at time zone 'UTC')::date))
+   or (select count(distinct posted_on) from reserve_movements join reserve_proposals using(posting_ref) where batch_id=b)<>1
+  then raise exception 'Atomic authorized posting required'; end if;
+ end if;
+ return new;
+end;
+$$;
+create constraint trigger batch21 after insert on reserve_batches deferrable initially deferred for each row execute function reserve21();
+create trigger batch21 before insert on reserve_proposals for each row execute function reserve21();
+create trigger batch21 before insert on reserve_conversions for each row execute function reserve21();
+create trigger batch21 before insert on reserve_rulings for each row execute function reserve21();
+create constraint trigger batch21 after insert on reserve_receipts deferrable initially deferred for each row execute function reserve21();
+create trigger batch21 before insert on reserve_movements for each row execute function reserve21();
+create constraint trigger validate21 after insert on reserve_proposals deferrable initially deferred for each row execute function reserve21();
+create constraint trigger validate21 after insert on reserve_conversions deferrable initially deferred for each row execute function reserve21();
+create function reserve_history21() returns trigger language plpgsql set search_path from current as $$
+begin
+ if tg_table_name='reserve_reversals' then
+  if not exists(select 1 from v_reserve_amounts21 a join v_reserve_amounts21 b on b.posting_ref=new.reversing_ref
+   where a.posting_ref=new.original_ref and a.tx_currency=b.tx_currency and a.tx_amount=-b.tx_amount
+   and a.reserve_amount=-b.reserve_amount)
+  then raise exception 'Currency reversal mismatch'; end if;
+ elsif exists(select 1 from (
+   select sum(sum(a.reserve_amount)) over(order by m.posted_on) as native_balance,
+          sum(sum(m.delta_amount)) over(order by m.posted_on) as claim_balance
+   from reserve_movements m join v_reserve_amounts21 a using(posting_ref)
+   where m.reserve_line_id=new.reserve_line_id group by m.posted_on) d
+   where native_balance<0 or (native_balance=0)<>(claim_balance=0))
+ then raise exception 'Residual or negative reserve'; end if;
+ return null;
+end;
+$$;
+create constraint trigger history21 after insert on reserve_movements deferrable initially deferred for each row execute function reserve_history21();
+create constraint trigger history21 after insert on reserve_reversals deferrable initially deferred for each row execute function reserve_history21();
+-- END RES21
 
 do $guards$
 declare g record;
@@ -15661,7 +16201,16 @@ begin
  ('deductible_terms','K','APPEND','write18','iso18'),
  ('claim_numbers','K','APPEND','write18','iso18'),
  ('claim_children','K','APPEND','write18','iso18'),
+ ('reserve_denominations','O','APPEND','write18','iso18'),
+ ('reserve_batches','O','APPEND','write18','iso18'),
+ ('reserve_proposals','O','APPEND','write18','iso18'),
+ ('reserve_conversions','O','APPEND','write18','iso18'),
+ ('reserve_authorities','O','APPEND','write18','iso18'),
+ ('reserve_rulings','O','APPEND','write18','iso18'),
+ ('reserve_receipts','O','APPEND','write18','iso18'),
  ('run_deductibles','K','APPEND','write18','iso18'),
+ ('joint_instruments','K','APPEND','write18','iso18'),
+ ('instrument_copayees','K','APPEND','write18','iso18'),
  ('entitlement_transfers','K','APPEND','append14','iso14')
  ) as manifest(tbl,boundary,mode_code,write_name,iso_name)
  loop
