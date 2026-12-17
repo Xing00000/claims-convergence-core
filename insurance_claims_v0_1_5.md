@@ -1,6 +1,6 @@
-# 通用人身保險、財產保險與責任保險理賠模型 v0.1.0
+# 通用人身保險、財產保險與責任保險理賠模型 v0.1.5
 
-PostgreSQL 16 · 345 張表 · 1395 個實體欄位 · 152 個明建索引 · 96 個檢視表
+PostgreSQL 16 · 345 張表 · 1395 個實體欄位 · 156 個明建索引 · 96 個檢視表
 
 [本版修正與反證](#pc18) · [領域與選配](#domains17) · [最小化推導](#minimal16) · [收斂與反證](#audit15) · [理算、分配與付款](#money14) · [實際條款反推](#corpus13) · [保單、條款與保額](#contract12) · [多次認定與差額給付](#history11) · [保險專業詞彙](#terms) · [通用更新鎖](#locking) · [憑據串接](#evidence) · [保險標的](#subjects) · [給付範圍](#rules) · [組織與團險](#org) · [中英表名對照](#table-index) · [關係圖](#erd) · [逐欄字典](#fields) · [正規化](#fd) · [驗收案例](#checks) · [完整 DDL](#ddl)
 
@@ -10,7 +10,7 @@ PostgreSQL 16 · 345 張表 · 1395 個實體欄位 · 152 個明建索引 · 96
 
 **圖表導覽**　[流程總覽](#overview) · [契約與給付項目](#contract-map) · [分圖索引](#erd) · [欄位字典](#fields)
 
-**詞彙基準 0.0.9，設計版 0.1.0**　兩版共用下表。讀取時先確定保險契約約定、法域與險種，再選對應概念。「模型」表示本系統為區分業務階段所採的名稱。詞典提供概念，資料表名稱及鍵由本模型定義。中文以台灣保險實務為主要讀者，個別法域規則不寫死在通用 DDL。
+**詞彙基準 0.0.9，設計版 0.1.5**　兩版共用下表。讀取時先確定保險契約約定、法域與險種，再選對應概念。「模型」表示本系統為區分業務階段所採的名稱。詞典提供概念，資料表名稱及鍵由本模型定義。中文以台灣保險實務為主要讀者，個別法域規則不寫死在通用 DDL。
 
 ### 查證來源
 
@@ -150,9 +150,98 @@ PostgreSQL 16 · 345 張表 · 1395 個實體欄位 · 152 個明建索引 · 96
 B2 申訴改判時，新增 B2 認定與理算，沿用 B1，透過 prior_decision_id 串接原理賠決定。診斷 D1、A 和 C 全部維持原樣。待補件時保留未核定審理單元，不用拒賠代替。已確認的事實若更正，另存新來源版本並保留當時快照。
 
 <a id="pc18"></a>
-## v0.1.0　靜態驗收基線
+## v0.1.5　企業級邏輯資料模型定版
 
 本版以可回查的資料與規格檢查為驗收範圍。0.0.24 測試同筆數換錯版本，0.0.25 檢查契約與送達關係，0.0.26 補測沖正、改判及跨案追查。所有 DDL 用於空庫。舊資料沒有當時清單、授權或規則原件時須保留缺口，不能以今日資料回填當時判斷。
+
+### 0.1.1　逐表必要性與正規化
+
+[中英索引](#table-index) 依流程列出責任、反證、移除風險、可推導性及直接外鍵引用數。引用數按相異子表計算，排除自參照。零引用仍可能是封存、查核或對外付款的終點。點選表名查必要欄位，再按章號對照[候選鍵與非主屬性](#normal)。
+
+|檢核|判定方式|足以推翻設計的例子|
+|---|---|---|
+|3NF|每個非平凡函數相依的決定項是超鍵，或右側是主屬性。複合鍵另查部分相依。|若住院段可直接決定醫療機構，重複在病房明細存機構會引入相依。|
+|BCNF|每個非平凡決定項都須是超鍵。單欄代理鍵仍須查業務決定項。可空唯一欄位須另查適用條件。|證件號可能重複，不能宣告它單獨決定主體。|
+|4NF|逐列核對粒度。涉及多個父表時核對每個配對是否有獨立意義。非平凡多值相依的決定項須為超鍵。|一事故兩原因、三份文件不代表六筆證明關係。只保存有依據的連結。|
+
+歷史版本與現況共存時，現況供外鍵與日常讀取，重建業務值不還原當時鎖號。歷史與核賠採用清單仍須保存。索引檢核以宣告鍵及現有業務規則為界，未宣告的函數相依與多值相依仍需領域驗證。
+
+### 0.1.2　流程與時間反證
+
+以實際發生時點排序。同一串流允許同時點，以連續序號定序。案件、單元及付款事件拒收無限時間。歷史補登應先還原事件順序。
+
+|給定條件|嘗試|預期與原因|
+|---|---|---|
+|案件 09:00 開立、11:00 重開|單元事件 10:59|拒絕。單元不得早於本輪案件起點。|
+|最後單元事件 14:00|案件 13:59 結案|拒絕。案件結案須涵蓋全部已登錄單元事件。|
+|本金重審 15:00|沿用 15:00 決定結案|拒絕。跨串流同時點無先後證據，要求較晚的新決定。行政重開仍可沿用。|
+|付款序號 1 在 16:00|序號 2 在 15:59|拒絕。序號正確仍不能倒填。|
+
+此處約束作業事件，診斷、事故和條款的業務生效日可早於建案日。
+
+### 0.1.3　改判、守恆與跨案影響
+
+`v_review_deltas22` 只計同一複查的現金權利變動。所有 `REVISED` 結果均須有直接接續原決定的取代決定，於開案後或同時決定、結案前或同時封存。非申覆案件也不得掛入別案決定。拒賠改核給 100 為 +100，反向為 −100。沒有取代決定或缺乏可比金額時留空。
+
+同幣別、無抵銷及利息的範例中，核給 100 分為甲 60、乙 40。甲收到 60 後退匯 20，乙收到 40。改判為 70，重分甲 42、乙 28。甲尚欠 2，乙溢付 12。合計溢付淨額 10 不能取代兩筆處置。追收須另立依據。延滯利息依項目與期間另算，不能併入本金差額。
+
+事故更正命中 A，A 與 B 共用限額，B 與 C 共用自負額，D 採用 C 的既往給付。應列 A、B、C、D，排除無關 E。僅更正 D 時不得沿既往給付反向波及 C。候選清單供複查，原決定與已付紀錄均不改寫。
+
+### 0.1.4　查詢簡化與效能風險
+
+- `v_unit_edges23` 對同一限額或自負額群組只保留每個成員往返中繼點的邊。中繼點不代表先後或歸責。任兩成員最多經兩步互達，因此遞迴候選集合相同。**直接鄰接列與跳數已改變**。查實際共用關係仍須核對帳戶和自負額原始鍵。單群 10,000 個相異單元的有向邊從 99,990,000 降至 19,998，這是邊數推算。
+- `as_of22` 先取已知且生效版本的前身，再遞迴排除全部祖先。`visible_fact15` 只檢查指定版本與後續鏈。中途即使有尚未生效的版本，仍須查更晚登錄、追溯生效的更正。撤銷仍占版本位置，採用時另排除。
+- 增加既往核賠來源反查及主體證件、就醫、病房分段三個歷史鍵索引。保留指示及實付兩層明細，避免將銀行結果推定為原始指示。沒有新增業務表或欄位。
+- 上線前應量測長版本鏈、巨型團險、關聯保單與同時結案的查詢計畫、暫存量、鎖等待及寫入成本。關聯保單仍可能大量展開，完整異動路徑查詢仍可能隨版本鏈長度平方成長。
+
+### 0.1.5　定版驗收
+
+本版固定實體、欄位、鍵、歷史採用關係與財務分層。前四節為同一版的審查歷程。既有資料移轉前先找出倒序事件、同時點重審與決定、未封存或跨案取代的複查，保留原件並交人工釐清。變更直接讀取 `v_unit_edges23` 的用戶端，使其按可達集合查詢。
+
+下列 Python 規格可獨立執行。以五個單元枚舉兩種群組的全部成員組合及每個起點，對照完整配對與簡化後的可達集合。另以四版事實逐一枚舉查詢時點可見的版本組合，檢查回溯更正。這些規格驗證邏輯，資料庫的交易隔離、實際權限、執行計畫及外部原件完整性仍須另驗。
+
+```python
+def verify_release15():
+    from itertools import product
+    from math import isfinite
+    def event(seq, t, prior, opening):
+        return seq == len(prior)+1 and isfinite(t) and t >= max([opening]+prior)
+    assert event(2,16,[16],9) and not event(2,15,[16],9)
+    assert not event(1,10,[],11) and not event(1,float("inf"),[],11)
+    def delta(old,new):
+        def cash(x): return 0 if x=="DENIED" else x
+        a,b = cash(old),cash(new)
+        return None if a is None or b is None else b-a
+    assert delta("DENIED",100)==100 and delta(100,"DENIED")==-100
+    assert delta(None,100) is None and delta(100,None) is None
+    balances=[due-(paid-ret) for due,paid,ret in [(42,60,20),(28,40,0)]]
+    assert balances==[2,-12] and sum(balances)==70-(100-20)
+    nodes=range(5)
+    def links(group,star):
+        return {(i,j) for i in group for j in group
+                if i!=j and (not star or min(group) in (i,j))}
+    def reach(seed,edges):
+        found={seed}
+        while True:
+            more={j for i,j in edges if i in found}-found
+            if not more: return found
+            found.update(more)
+    def walk(a,b,seed,star):
+        return reach(seed,links(a,star)|links(b,star)|{(2,3)})
+    assert walk({0,1},{1,2},0,True)=={0,1,2,3}
+    assert walk({0,1},{1,2},3,True)=={3}
+    groups=[{i for i in nodes if mask>>i&1} for mask in range(32)]
+    for a,b,seed in product(groups,groups,nodes):
+        assert walk(a,b,seed,True)==walk(a,b,seed,False)
+    for mask in range(16):
+        eligible={i for i in range(4) if mask>>i&1}
+        ancestors={i-1 for i in eligible if i}
+        for i in (3,2,1):
+            if i in ancestors: ancestors.add(i-1)
+        visible={i for i in eligible if not any(j>i for j in eligible)}
+        assert eligible-ancestors==visible
+verify_release15()
+```
 
 ### 公開證據比較
 
@@ -204,7 +293,7 @@ def replay23(archive, fetch, execute):
 
 |查詢|用途與限制|
 |---|---|
-|v_unit_edges23|共用限額 L 與自負額 D 雙向追蹤，前項給付 PRIOR 單向追蹤。按單元遞迴去重，容許同帳戶不同日期被保守列入。|
+|v_unit_edges23|共用限額 L 與自負額 D 以群組內最小 UUID 為中繼點雙向追蹤，前項給付 PRIOR 單向追蹤。按單元遞迴去重，容許同帳戶不同日期被保守列入。|
 |v_party_coverages23、v_policy_seeds23|從主體、識別歷程、團險及醫療來源尋找可能保單。相同證號只列候選，不合併身分。|
 |v_impacted_units23、v_impacted_decisions22|含未決單元、拒賠、歷次核定及下游。缺件或排除後收到同類異動且找不到保單時跨案擴查。結果僅供候選，按版本、時間及證據另核實。|
 |v_candidates23|從保單列出險種、附約下所有給付。案件或審理單元可空，已有同名項目也要重查是否新增事故或給付次數。無權據不得自動立案。|
@@ -332,7 +421,7 @@ assert verify_changes()==1536
 
 **BR-56　[影響分析](#fig-27h)。** claim.v_impacted_decisions22 由異動反查採用各前版的核賠，再沿 calculation_prior_awards 遞迴查找引用原決定的下游項目。診斷及事故新版本也列出候選。未曾被舊案採用的新證據由承辦人登錄 change_scopes，納入當時尚未知悉的舊理算。清單供複查，包含被取代與未封存決定。ever_paid 表示曾有實付行，沖正後仍為真。
 
-CHANGE 候選經 review_cases、review_decisions、change_reviews 交辦，診斷及事故沿用 review_evidence。重審另建理算及決定，利息逐項重算。claim.v_review_deltas22 每次異動複查一列，取代決定減原決定的現金權利，缺金額保留空值。應付與溢付另查 v_allocation_balance、退匯及抵銷，負差額須另審追收權。相同決定涉及多次複查不可累加差額。
+CHANGE 候選經 review_cases、review_decisions、change_reviews 交辦，診斷及事故沿用 review_evidence。重審另建理算及決定，利息逐項重算。claim.v_review_deltas22 每次異動複查一列，取代決定減原決定的現金權利，拒賠按零計，其餘缺金額或無取代決定保留空值。應付與溢付另查 v_allocation_balance、退匯及抵銷，負差額須另審追收權。相同決定涉及多次複查不可累加差額。
 
 ### 靜態驗收案例
 
@@ -542,7 +631,7 @@ assert min(judgment,limit)==280 and paid==0
 
 ### 資料所有權與交易
 
-[逐表索引](#table-index) 末欄列出實體 schema 與選配模組。責任代碼說明資料來自哪裡，schema 表示本地維護範圍。所有領域在同一 PostgreSQL 資料庫，保留跨域外鍵與交易。未建立登入角色或授權。部署者須限制各 schema 的 CREATE 權限，函式固定使用建置時的搜尋路徑，應用程式以限定名稱讀寫。
+[逐表索引](#table-index) 的領域欄列出實體 schema 與選配模組。責任代碼說明資料來自哪裡，schema 表示本地維護範圍。所有領域在同一 PostgreSQL 資料庫，保留跨域外鍵與交易。未建立登入角色或授權。部署者須限制各 schema 的 CREATE 權限，函式固定使用建置時的搜尋路徑，應用程式以限定名稱讀寫。
 
 |領域|業務責任與提交點|
 |---|---|
@@ -909,7 +998,7 @@ flowchart TD
 4. 核定前將兩個適用檢視表對應的鍵分別寫入兩張採用表。資料庫比對完整集合，包含拒賠。核給另須有主給付條文、適用承保條件及每項採用批單的有效條文。未生效或已終止時可按事證拒賠。服務依條款選定各範圍的適用數值，將結果與憑據列入理算輸入。同一金額類別同時有共用值和特約值時禁止直接加總，優先序不明時停止核給。金額完整性、增額等待期、分層給付及匯率由規則服務核對。
 5. 團險按成員及給付項次維護個別約定，搭配加保資格與單位方案。採用批單的金額以該批單的共用、條款或標的層級保存。專屬某給付的改額登錄於被修改的承保項目。相同保單的跨項扣抵沿用穩定事由及承保對象，仍須驗證來源決定、幣別與條款。不同保單的責任與已付金額走 BR-32 的他保查證。
 
-**資料轉換**　0.1.0 是新建腳本。移轉舊資料時先按發號範圍核對保單號碼，再建立保單 UUID 與原各版的對照。依原始投保及批改明細確認承保項次與條款沿革，再補登效期、保額、憑據及歷史理算引用。舊資料只有約定參照時不能推算保額，缺失部分須回查原件。舊理算結果以當時採用的內容為準。
+**資料轉換**　0.1.5 是新建腳本。移轉舊資料時先按發號範圍核對保單號碼，再建立保單 UUID 與原各版的對照。依原始投保及批改明細確認承保項次與條款沿革，再補登效期、保額、憑據及歷史理算引用。舊資料只有約定參照時不能推算保額，缺失部分須回查原件。舊理算結果以當時採用的內容為準。
 
 **設計參考**　[Oracle OIPA 保單](https://docs.oracle.com/cd/F57435_01/service_layer/rest_api_doc/service_layer/op-policies-get.html) 與 [保單下的承保明細](https://docs.oracle.com/cd/F57435_01/service_layer/rest_api_doc/service_layer/op-policies-policyid-segments-get.html) 展示識別與明細間的關係。[Guidewire PolicyCenter](https://docs.guidewire.com/cloud/pc/202411/cloudapibf/cloudAPI/topics/121-PCaccts/03-managing-bound-policies/c_querying_for_policies.html) 區分保單及期間資料。[台灣保險法第 43、55 條](https://law.fsc.gov.tw/LawContent.aspx?id=FL006746) 涉及契約文件、保險期間與金額。資料表拆分及唯一鍵由本模型決定。
 
@@ -964,7 +1053,7 @@ flowchart TD
 - DIFFERENCE 按來源核定本金合計扣抵，上限為本次扣前額。HIGHEST 支援一筆前項與本次擇高，超過一筆前項時停止核定。每個來源只引用一次，有扣抵才連到一筆負額 PRIOR_AWARD 行。前項較高時本次增額為零。EXCLUSIVE 與 TERMINATED 遇符合來源的正額給付須拒賠，均不產生扣抵行。
 - 條款服務負責確認扣前額、終止範圍、先後次序及禁止循環設定。此處限以核定本金為基準。跨保單與實付扣抵依 BR-32 取得憑據及分攤，服務另驗算多人共用上限與多項擇高。前項改判或晚到時由服務反查依賴項目並重新理算，封存紀錄仍按原時點查閱。
 
-**版本銜接**　0.1.0 提供空白資料庫建置 DDL。舊版轉換須逐筆核實標的、適用日、採用角色及取代原因。原時間戳無法推斷病況何時加重。圖、欄位字典與相依表依業務順序編排，壽險版略過財損專章並保留圖號。DDL 優先滿足外鍵相依。
+**版本銜接**　0.1.5 提供空白資料庫建置 DDL。舊版轉換須逐筆核實標的、適用日、採用角色及取代原因。原時間戳無法推斷病況何時加重。圖、欄位字典與相依表依業務順序編排，壽險版略過財損專章並保留圖號。DDL 優先滿足外鍵相依。
 
 ### BR-28　事實共用，認定逐項保存
 
@@ -5359,353 +5448,353 @@ erDiagram
 
 [圖表及正規化章節連結](#erd) 依業務流程排列。點選英文表名可查閱欄位定義。
 
-|英文表名|繁體中文名稱|圖及正規化章號|責任|反證|移除風險或待查事項|領域 / 選配模組|
-|---|---|---|---|---|---|---|
-|[`parties`](#tbl-parties)|主體|1|E|核身|重號時區分主體與證件|party|
-|[`persons`](#tbl-persons)|自然人|1|E|核身|同上|party|
-|[`party_identifiers`](#tbl-party_identifiers)|主體識別資料|1|E|核身|同上|party|
-|[`organizations`](#tbl-organizations)|組織|1|E|團險|回查轉調當日的組織及任期|party|
-|[`organization_units`](#tbl-organization_units)|組織單位|1|E|團險|同上|party|
-|[`unit_names`](#tbl-unit_names)|單位名稱|1|E|團險|同上|party|
-|[`organization_unit_relations`](#tbl-organization_unit_relations)|單位關聯|1|E|團險|同上|party|
-|[`party_roles`](#tbl-party_roles)|組織角色|1|E|團險|同上|party|
-|[`party_assignments`](#tbl-party_assignments)|任職及成員歸屬|1|E|團險|同上|party|
-|[`evidence_sources`](#tbl-evidence_sources)|憑據來源|2|S|原件|同一事實可由多份原件證明|evidence|
-|[`evidence_types`](#tbl-evidence_types)|憑據類別|2|S|原件|同上|evidence|
-|[`evidence_records`](#tbl-evidence_records)|來源憑據|2|S|原件|同上|evidence|
-|[`identity_evidence`](#tbl-identity_evidence)|待查證身分記載|2|K|核身|重號時區分主體與證件|claim|
-|[`identity_reviews`](#tbl-identity_reviews)|身分查證結果|2|K|核身|同上|claim|
-|[`identity_review_evidence`](#tbl-identity_review_evidence)|身分查證憑據|2|K|核身|同上|claim|
-|[`fact_changes`](#tbl-fact_changes)|事實異動|2h|K|[反證](#pc18)|一筆異動只對應一份強型別內容。|claim|
-|[`change_sources`](#tbl-change_sources)|異動依據|2h|K|[反證](#pc18)|每份異動可引用多份不可變憑據。|claim|
-|[`h_parties`](#tbl-h_parties)|主體歷程|2a1|K|[反證](#pc18)|版本追溯|claim|
-|[`h_persons`](#tbl-h_persons)|自然人歷程|2a1|K|[反證](#pc18)|版本追溯|claim|
-|[`h_party_identifiers`](#tbl-h_party_identifiers)|主體識別資料歷程|2a1|K|[反證](#pc18)|版本追溯|claim|
-|[`contact_points`](#tbl-contact_points)|聯絡點|2c|K|[反證](#pc18)|同一通道及不可變端點代碼只登錄一次。|party|
-|[`party_contacts`](#tbl-party_contacts)|主體聯絡用途|2c|K|[反證](#pc18)|主體每個端點及用途各自授權或撤銷。|party|
-|[`party_preferences`](#tbl-party_preferences)|主體偏好|2c|K|[反證](#pc18)|每種用途與偏好逐版留存，空值撤回。|party|
-|[`policies`](#tbl-policies)|保單|3|E|02|區分契約與被保對象|policy|
-|[`policy_roles`](#tbl-policy_roles)|保險契約關係人|3|E|02|同上|policy|
-|[`risk_objects`](#tbl-risk_objects)|實體財物|3|E|標的|人、物、責任及利益分開識別|policy|
-|[`insured_subjects`](#tbl-insured_subjects)|保險標的|3|E|標的|同上|policy|
-|[`subject_parties`](#tbl-subject_parties)|主體標的|3|E|標的|同上|policy|
-|[`subject_properties`](#tbl-subject_properties)|財物標的|3|E|標的|同上|policy|
-|[`subject_liabilities`](#tbl-subject_liabilities)|法律責任標的|3|E|標的|同上|policy|
-|[`subject_interests`](#tbl-subject_interests)|經濟利益標的|3|E|標的|同上|policy|
-|[`subject_groups`](#tbl-subject_groups)|群體標的|3|E|標的|同上|policy|
-|[`policy_relationships`](#tbl-policy_relationships)|契約關係沿革|3r|K|[反證](#pc18)|同一方向關係的每次生效或撤回一列。|policy|
-|[`policy_coverages`](#tbl-policy_coverages)|承保項目|4|E|02|區分契約與被保對象|policy|
-|[`coverage_subjects`](#tbl-coverage_subjects)|承保對象|4|E|02|同上|policy|
-|[`coverage_relations`](#tbl-coverage_relations)|承保項目關聯|4|E|02|同上|policy|
-|[`coverage_effectivity`](#tbl-coverage_effectivity)|承保效力異動|4|E|03|區分整體與個別終止時刻|policy|
-|[`benefit_types`](#tbl-benefit_types)|給付種類|4|E|01|固定主附約項次及適用條文|product|
-|[`coverage_benefits`](#tbl-coverage_benefits)|保險給付項目|4|E|01|同上|policy|
-|[`benefit_term_applications`](#tbl-benefit_term_applications)|給付條款適用|4|E|01|同上|policy|
-|[`benefit_subjects`](#tbl-benefit_subjects)|給付適用對象|4|E|02|區分契約與被保對象|policy|
-|[`clauses`](#tbl-clauses)|保險條款|4a|E|01|固定主附約項次及適用條文|product|
-|[`clause_versions`](#tbl-clause_versions)|保險條款版本|4a|E|01|同上|product|
-|[`clause_benefits`](#tbl-clause_benefits)|條款給付項目|4a|E|01|同上|product|
-|[`coverage_clauses`](#tbl-coverage_clauses)|承保項目適用條款|4a|E|01|同上|policy|
-|[`coverage_terms`](#tbl-coverage_terms)|承保條件歷程|4a|E|04|按屆滿日取年度及保額|policy|
-|[`coverage_amounts`](#tbl-coverage_amounts)|承保金額|4a|E|04|同上|policy|
-|[`policy_periods`](#tbl-policy_periods)|保險契約期間|4b|E|04|同上|policy|
-|[`coverage_periods`](#tbl-coverage_periods)|承保期間|4b|E|04|同上|policy|
-|[`premium_payment_terms`](#tbl-premium_payment_terms)|保費繳付約定|4b|E|04|同上|policy|
-|[`contract_value_records`](#tbl-contract_value_records)|契約價值紀錄|4b|E|價值|追溯估值日與採用價值|policy|
-|[`coverage_subject_effectivity`](#tbl-coverage_subject_effectivity)|承保對象效力歷程|4b|E|03|區分整體與個別終止時刻|policy|
-|[`benefit_plans`](#tbl-benefit_plans)|給付計畫|4c|E|01|區別計畫標準、選擇及單位|product|
-|[`benefit_plan_versions`](#tbl-benefit_plan_versions)|給付計畫版本|4c|E|01|同上|product|
-|[`plan_benefit_terms`](#tbl-plan_benefit_terms)|計畫給付條件|4c|E|01|同上|product|
-|[`coverage_plan_selections`](#tbl-coverage_plan_selections)|承保計畫選擇歷程|4c|E|01|同上|policy|
-|[`group_coverage_units`](#tbl-group_coverage_units)|團險承保單位|5|E|團險|兼任、眷屬加保或排除|policy|
-|[`group_enrollments`](#tbl-group_enrollments)|團險加退保|5|E|團險|同上|policy|
-|[`enrollment_evidence`](#tbl-enrollment_evidence)|加退保憑據|5|E|團險|同上|policy|
-|[`plan_benefits`](#tbl-plan_benefits)|團險方案給付|5|E|01|區別計畫標準、選擇及單位|policy|
-|[`h_risk_objects`](#tbl-h_risk_objects)|實體財物歷程|5h1|K|[反證](#pc18)|版本追溯|claim|
-|[`calculation_rule_versions`](#tbl-calculation_rule_versions)|理算規則版本|6|E|08|條款改版不改舊實支結論|product|
-|[`benefit_rules`](#tbl-benefit_rules)|保險給付規則|6|E|08|同上|product|
-|[`rule_modifiers`](#tbl-rule_modifiers)|規則包修改條款|6|E|08|同上|product|
-|[`benefit_criteria`](#tbl-benefit_criteria)|給付要件|6|E|10|同案各項採用不同判準|product|
-|[`criterion_outcomes`](#tbl-criterion_outcomes)|判準允許結果|6|E|10|同上|product|
-|[`benefit_coordination_rules`](#tbl-benefit_coordination_rules)|給付項目協調規則|6|E|改判|輕重度差額與獨立給付分流|product|
-|[`benefit_dependencies`](#tbl-benefit_dependencies)|給付項目間的扣抵與互斥|6|E|改判|同上|policy|
-|[`benefit_deadline_rules`](#tbl-benefit_deadline_rules)|給付期限規則|6|E|利息|個別齊備日決定給付期限|policy|
-|[`required_reviews`](#tbl-required_reviews)|必要覆核|6|E|覆核|保留要件、例外與授權軌跡|product|
-|[`deductible_accounts`](#tbl-deductible_accounts)|自負額帳戶|6d|K|[反證](#pc18)|每一累計範圍一列，避免同一約定重複扣抵。|adjudication|
-|[`deductible_terms`](#tbl-deductible_terms)|共用自負額適用約定|6d|K|[反證](#pc18)|每個帳戶和適用的承保條件一列，允許多保障共用。|adjudication|
-|[`pc_rule_requirements`](#tbl-pc_rule_requirements)|產險事實要求|6p|O|[反證](#pc18)|每版規則的必要事實種類一列，不需要時明列NONE。|product / loss|
-|[`rule_fact_inputs`](#tbl-rule_fact_inputs)|規則事實需求|6r|K|[反證](#pc18)|每個規則版本逐類指定是否允許缺件或排除。|product|
-|[`limit_programs`](#tbl-limit_programs)|限額制度|7|E|09|同年度不同人各有可用額度|product|
-|[`limit_scopes`](#tbl-limit_scopes)|限額歸屬範圍|7|K|09|同上|adjudication|
-|[`limit_accounts`](#tbl-limit_accounts)|限額帳戶|7|K|09|同上|adjudication|
-|[`coverage_limits`](#tbl-coverage_limits)|給付適用限額|7|E|09|同上|policy|
-|[`claim_submissions`](#tbl-claim_submissions)|理賠申請|8|K|受理|一次申請多項、拆案及併案|claim|
-|[`submission_items`](#tbl-submission_items)|理賠請求項目|8|K|受理|同上|claim|
-|[`item_parties`](#tbl-item_parties)|請求項目關係人|8|K|受理|同上|claim|
-|[`item_evidence`](#tbl-item_evidence)|請求項目憑據|8|K|受理|同上|claim|
-|[`policy_claims`](#tbl-policy_claims)|理賠案件|8|K|受理|同上|claim|
-|[`claim_item_assignments`](#tbl-claim_item_assignments)|請求項目分案|8|K|受理|同上|claim|
-|[`claim_links`](#tbl-claim_links)|案件關聯|8|K|受理|同上|claim|
-|[`claim_identities`](#tbl-claim_identities)|案件採用身分查證|8|K|核身|重號時區分主體與證件|claim|
-|[`claim_targets`](#tbl-claim_targets)|案件比對對象|8|K|標的|人、物、責任及利益分開識別|claim|
-|[`claim_events`](#tbl-claim_events)|案件狀態異動|8|K|結案|分清案件與單項重開|claim|
-|[`claim_numbers`](#tbl-claim_numbers)|公司案號|8n|K|[反證](#pc18)|一案在同一發號範圍最多一個正式案號，內部鍵另存。|claim|
-|[`claim_children`](#tbl-claim_children)|案件父子關係|8n|K|[反證](#pc18)|每個子案一個直接父案，不與分拆及轉案事件混用。|claim|
-|[`incidents`](#tbl-incidents)|申報事故|9|K|事故|多因、多角色、同案多事故|claim|
-|[`incident_parties`](#tbl-incident_parties)|事故關係人|9|K|事故|同上|claim|
-|[`incident_roles`](#tbl-incident_roles)|事故角色|9|K|事故|同上|claim|
-|[`incident_categories`](#tbl-incident_categories)|事故類別|9|K|事故|同上|claim|
-|[`item_incidents`](#tbl-item_incidents)|請求項目與事故|9|K|事故|同上|claim|
-|[`incident_links`](#tbl-incident_links)|事故關聯|9|K|事故|確認跨事故關聯是否已有可替代的歷史鍵|claim|
-|[`incident_revisions`](#tbl-incident_revisions)|事故版本|9|K|事故|改判後可還原原事故事實|claim|
-|[`revision_causes`](#tbl-revision_causes)|事故版本原因|9|K|事故|同上|claim|
-|[`revision_evidence`](#tbl-revision_evidence)|事故版本憑據|9|K|事故|同上|claim|
-|[`pc_facts`](#tbl-pc_facts)|產險事實紀錄|9p|O|[反證](#pc18)|每次採集或更正一列，供多份憑據與理算共同引用。|evidence / loss|
-|[`pc_fact_evidence`](#tbl-pc_fact_evidence)|產險事實憑據|9p|O|[反證](#pc18)|每份支持事實的來源一列。|evidence / loss|
-|[`object_positions`](#tbl-object_positions)|標的所在位置沿革|9p|O|[反證](#pc18)|每次位置變動或補正一列。|property / loss|
-|[`object_components`](#tbl-object_components)|標的組成沿革|9p|O|[反證](#pc18)|每次變更直接上層物件一列。|property / loss|
-|[`catastrophes`](#tbl-catastrophes)|巨災|9p|O|[反證](#pc18)|每個跨案件災害一列，與條款歸併分開。|property / loss|
-|[`catastrophe_codes`](#tbl-catastrophe_codes)|巨災外部識別|9p|O|[反證](#pc18)|各來源對巨災的識別各一列。|property / loss|
-|[`catastrophe_links`](#tbl-catastrophe_links)|巨災事故歸屬|9p|O|[反證](#pc18)|同一巨災與事故每次歸入或撤銷一列。|property / loss|
-|[`geographic_locations`](#tbl-geographic_locations)|地理位置版本|9g|O|[反證](#pc18)|外部資料依不可變版本鍵定位，允許無門牌區域。|property / loss|
-|[`location_addresses`](#tbl-location_addresses)|地點地址|9g|O|[反證](#pc18)|同一地點可指定多個郵遞地址版本。|property / loss|
-|[`place_assessments`](#tbl-place_assessments)|場所風險評估|9g|O|[反證](#pc18)|同一地點的不同風險及評估分列。|property / loss|
-|[`run_place_assessments`](#tbl-run_place_assessments)|理算採信場所評估|9g|O|[反證](#pc18)|依採信位置事實指定該地點的評估版本。|adjudication / loss|
-|[`benefit_occurrences`](#tbl-benefit_occurrences)|給付審理事由|10|K|審理|反查漏審、主張人及期次|claim|
-|[`claim_review_units`](#tbl-claim_review_units)|理賠審理單元|10|K|審理|同上|claim|
-|[`item_review_units`](#tbl-item_review_units)|請求與審理單元|10|K|受理|一次申請多項、拆案及併案|claim|
-|[`review_unit_claimants`](#tbl-review_unit_claimants)|理賠請求人|10|K|審理|反查漏審、主張人及期次|claim|
-|[`review_unit_incidents`](#tbl-review_unit_incidents)|審理單元與事故|10|K|事故|多因、多角色、同案多事故|claim|
-|[`affected_parties`](#tbl-affected_parties)|第三人傷者|10|O|標的|核實第三人及事故日成員資格|liability / loss|
-|[`benefit_due_events`](#tbl-benefit_due_events)|到期給付基準|10|K|審理|反查漏審、主張人及期次|claim|
-|[`claim_unit_assignments`](#tbl-claim_unit_assignments)|案件承辦單位|10|K|派案|還原各職務承辦單位|claim|
-|[`review_unit_events`](#tbl-review_unit_events)|審理單元狀態異動|10|K|結案|分清案件與單項重開|claim|
-|[`review_unit_scopes`](#tbl-review_unit_scopes)|審理單元限額歸屬|10|K|09|同年度不同人各有可用額度|claim|
-|[`claims_made_terms`](#tbl-claims_made_terms)|索賠提出制條件|10p|O|[反證](#pc18)|每一適用承保條件的一項時間界線一列。|liability / loss|
-|[`legal_matters`](#tbl-legal_matters)|求償與法律程序|10p|O|[反證](#pc18)|每個求償、協商、仲裁或訴訟程序一列，可跨案。|liability / loss|
-|[`matter_claims`](#tbl-matter_claims)|程序關聯理賠案件|10p|O|[反證](#pc18)|每個程序對應的案件一列。|liability / loss|
-|[`liability_demands`](#tbl-liability_demands)|個別求償|10p|O|[反證](#pc18)|一案內每個獨立求償一列，跨程序維持同一識別。|liability / loss|
-|[`unit_demands`](#tbl-unit_demands)|審理單元採審求償|10p|O|[反證](#pc18)|每個審理單元與准予採審的求償一列，同人多請求仍分開。|liability / loss|
-|[`matter_roles`](#tbl-matter_roles)|程序當事人任期|10p|O|[反證](#pc18)|每個案件在特定程序內的主體及角色任期各一列。|liability / loss|
-|[`legal_mandates`](#tbl-legal_mandates)|法律代理權|10p|O|[反證](#pc18)|每個授權範圍及被授權人一列，可按行為分別授權。|liability / loss|
-|[`mandate_revocations`](#tbl-mandate_revocations)|代理權撤回|10p|O|[反證](#pc18)|每個已撤回的授權一列，重新授權另發識別。|liability / loss|
-|[`legal_acts`](#tbl-legal_acts)|求償與法律行為|10p|O|[反證](#pc18)|每次提出、通知、要約、回應或裁判一列。|liability / loss|
-|[`act_mandates`](#tbl-act_mandates)|行為採用代理權|10p|O|[反證](#pc18)|僅由代理人作成時一列，沿授權取實際行為人。|liability / loss|
-|[`coverage_assessments`](#tbl-coverage_assessments)|承保比對結果|11|K|受理|一次申請多項、拆案及併案|claim|
-|[`member_eligibility`](#tbl-member_eligibility)|成員承保資格|11|O|標的|核實第三人及事故日成員資格|claim / extensions|
-|[`member_eligibility_evidence`](#tbl-member_eligibility_evidence)|成員資格憑據|11|O|標的|同上|claim / extensions|
-|[`document_requirements`](#tbl-document_requirements)|理賠應備文件|12|K|利息|個別齊備日決定給付期限|claim|
-|[`requirement_assessments`](#tbl-requirement_assessments)|文件需求審查|12|K|利息|同上|claim|
-|[`requirement_evidence`](#tbl-requirement_evidence)|文件審查憑據|12|K|利息|同上|claim|
-|[`completeness_assessments`](#tbl-completeness_assessments)|文件齊備認定|12|K|利息|同上|claim|
-|[`claim_deadlines`](#tbl-claim_deadlines)|理賠期限|12|K|利息|同上|claim|
-|[`deadline_evidence`](#tbl-deadline_evidence)|期限認定憑據|12|K|利息|同上|claim|
-|[`change_scopes`](#tbl-change_scopes)|異動影響單元|12s|K|[反證](#pc18)|按每次異動列出可能漏採的審理單元。|claim|
-|[`h_claim_submissions`](#tbl-h_claim_submissions)|理賠申請歷程|12h1|K|[反證](#pc18)|版本追溯|claim|
-|[`h_submission_items`](#tbl-h_submission_items)|理賠請求項目歷程|12h1|K|[反證](#pc18)|版本追溯|claim|
-|[`h_item_parties`](#tbl-h_item_parties)|請求項目關係人歷程|12h1|K|[反證](#pc18)|版本追溯|claim|
-|[`h_incidents`](#tbl-h_incidents)|申報事故歷程|12h1|K|[反證](#pc18)|版本追溯|claim|
-|[`h_incident_parties`](#tbl-h_incident_parties)|事故關係人歷程|12h1|K|[反證](#pc18)|版本追溯|claim|
-|[`h_incident_roles`](#tbl-h_incident_roles)|事故角色歷程|12h2|K|[反證](#pc18)|版本追溯|claim|
-|[`h_incident_categories`](#tbl-h_incident_categories)|事故類別歷程|12h2|K|[反證](#pc18)|版本追溯|claim|
-|[`h_item_incidents`](#tbl-h_item_incidents)|請求項目與事故歷程|12h2|K|[反證](#pc18)|版本追溯|claim|
-|[`h_incident_links`](#tbl-h_incident_links)|事故關聯歷程|12h2|K|[反證](#pc18)|版本追溯|claim|
-|[`h_claim_review_units`](#tbl-h_claim_review_units)|理賠審理單元歷程|12h2|K|[反證](#pc18)|版本追溯|claim|
-|[`h_item_review_units`](#tbl-h_item_review_units)|請求與審理單元歷程|12h3|K|[反證](#pc18)|版本追溯|claim|
-|[`h_benefit_due_events`](#tbl-h_benefit_due_events)|到期給付基準歷程|12h3|K|[反證](#pc18)|版本追溯|claim|
-|[`h_member_eligibility`](#tbl-h_member_eligibility)|成員承保資格歷程|12h3|O|[反證](#pc18)|版本追溯|claim / extensions|
-|[`h_review_unit_claimants`](#tbl-h_review_unit_claimants)|理賠請求人歷程|12h3|K|[反證](#pc18)|版本追溯|claim|
-|[`h_review_unit_incidents`](#tbl-h_review_unit_incidents)|審理單元與事故歷程|12h3|K|[反證](#pc18)|版本追溯|claim|
-|[`h_losses`](#tbl-h_losses)|損失歷程|12h4|O|[反證](#pc18)|版本追溯|claim / loss|
-|[`h_item_losses`](#tbl-h_item_losses)|請求項目與損失歷程|12h4|O|[反證](#pc18)|版本追溯|claim / loss|
-|[`h_item_evidence`](#tbl-h_item_evidence)|請求項目憑據歷程|12h4|K|[反證](#pc18)|版本追溯|claim|
-|[`h_review_unit_losses`](#tbl-h_review_unit_losses)|審理單元與損失歷程|12h4|O|[反證](#pc18)|版本追溯|claim / loss|
-|[`reserve_categories`](#tbl-reserve_categories)|準備金類別|13|O|準備|逐筆估列、調整及沖回|claim / reserves|
-|[`claim_reserve_lines`](#tbl-claim_reserve_lines)|個案賠款準備金明細|13|O|準備|同上|claim / reserves|
-|[`reserve_movements`](#tbl-reserve_movements)|準備金異動|13|O|準備|同上|claim / reserves|
-|[`reserve_reversals`](#tbl-reserve_reversals)|準備金沖正|13|O|準備|同上|claim / reserves|
-|[`reserve_denominations`](#tbl-reserve_denominations)|準備金計價|13b|O|[反證](#pc18)|每一準備金明細固定一種計價幣。|claim / reserves|
-|[`reserve_batches`](#tbl-reserve_batches)|準備金送核批次|13b|O|[反證](#pc18)|每次送核一列，外部控制筆數防止漏行或追加。|claim / reserves|
-|[`reserve_proposals`](#tbl-reserve_proposals)|準備金提案行|13b|O|[反證](#pc18)|每個預定過帳鍵對應一筆原幣異動。|claim / reserves|
-|[`reserve_conversions`](#tbl-reserve_conversions)|準備金換算步驟|13b|O|[反證](#pc18)|每筆提案每一異幣轉換一步。起訖幣由步驟及提案決定。|claim / reserves|
-|[`reserve_authorities`](#tbl-reserve_authorities)|準備金審批授權|13b|O|[反證](#pc18)|每份單案授權版本一列，依案件幣控制整批絕對額。|claim / reserves|
-|[`reserve_rulings`](#tbl-reserve_rulings)|準備金批次決議|13b|O|[反證](#pc18)|每批一次決議，改送另開批次。|claim / reserves|
-|[`reserve_receipts`](#tbl-reserve_receipts)|準備金批次回執|13b|O|[反證](#pc18)|每批最多一份成功過帳確認。|claim / reserves|
-|[`death_findings`](#tbl-death_findings)|身故查證|14|K|查核|區別死亡、功能及生存查證|claim|
-|[`death_finding_evidence`](#tbl-death_finding_evidence)|身故查證憑據|14|K|查核|同上|claim|
-|[`functional_findings`](#tbl-functional_findings)|失能及長照認定|14|K|查核|同上|claim|
-|[`functional_finding_evidence`](#tbl-functional_finding_evidence)|失能及長照認定憑據|14|K|查核|同上|claim|
-|[`survival_checks`](#tbl-survival_checks)|生存查證|14|K|查核|同上|claim|
-|[`survival_check_evidence`](#tbl-survival_check_evidence)|生存查證憑據|14|K|查核|同上|claim|
-|[`medical_encounters`](#tbl-medical_encounters)|就醫紀錄|15|O|05|多段住院依不同時間窗分組|medical / medical|
-|[`ward_segments`](#tbl-ward_segments)|病房區段|15|O|病房|同次住院跨病房時段|medical / medical|
-|[`item_stays`](#tbl-item_stays)|請求項目與住院|15|O|05|多段住院依不同時間窗分組|medical / medical|
-|[`diagnoses`](#tbl-diagnoses)|診斷|15|O|10|診斷更正、撤回及證據版本|medical / medical|
-|[`diagnosis_evidence`](#tbl-diagnosis_evidence)|診斷憑據|15|O|10|確認有無尚未歸版的原件|medical / medical|
-|[`diagnosis_versions`](#tbl-diagnosis_versions)|診斷版本|15|O|10|診斷更正、撤回及證據版本|medical / medical|
-|[`diagnosis_sources`](#tbl-diagnosis_sources)|診斷版本來源|15|O|10|同上|medical / medical|
-|[`procedures`](#tbl-procedures)|手術及處置|15|O|07|同場次同部位互斥與漏審|medical / medical|
-|[`assessments`](#tbl-assessments)|臨床評估|15|O|10|量表版本、單項值與採信分開|medical / medical|
-|[`assessment_metrics`](#tbl-assessment_metrics)|量表指標|15|O|10|同上|medical / medical|
-|[`assessment_results`](#tbl-assessment_results)|量測結果|15|O|10|同上|medical / medical|
-|[`incident_windows`](#tbl-incident_windows)|事故時間區間|15a|O|12|保留事故原始時間精度|claim / extensions|
-|[`procedure_sessions`](#tbl-procedure_sessions)|診療場次|15a|O|07|同場次同部位互斥與漏審|medical / medical|
-|[`procedure_encounters`](#tbl-procedure_encounters)|處置場次歸屬|15a|O|07|同上|medical / medical|
-|[`procedure_sites`](#tbl-procedure_sites)|處置部位|15a|O|07|同上|medical / medical|
-|[`medical_receipts`](#tbl-medical_receipts)|醫療收據|16|O|08|原收據跨段就醫及逐行認列|medical / medical|
-|[`receipt_lines`](#tbl-receipt_lines)|收據明細|16|O|08|同上|medical / medical|
-|[`receipt_line_encounters`](#tbl-receipt_line_encounters)|收據明細與就醫|16|O|08|同上|medical / medical|
-|[`item_receipt_lines`](#tbl-item_receipt_lines)|請求項目與收據明細|16|O|08|同上|medical / medical|
-|[`expense_splits`](#tbl-expense_splits)|費用分攤|16|O|08|同上|medical / medical|
-|[`h_medical_encounters`](#tbl-h_medical_encounters)|就醫紀錄歷程|16h1|O|[反證](#pc18)|版本追溯|claim / medical|
-|[`h_ward_segments`](#tbl-h_ward_segments)|病房區段歷程|16h1|O|[反證](#pc18)|版本追溯|claim / medical|
-|[`h_item_stays`](#tbl-h_item_stays)|請求項目與住院歷程|16h1|O|[反證](#pc18)|版本追溯|claim / medical|
-|[`h_procedures`](#tbl-h_procedures)|手術及處置歷程|16h1|O|[反證](#pc18)|版本追溯|claim / medical|
-|[`h_assessments`](#tbl-h_assessments)|臨床評估歷程|16h1|O|[反證](#pc18)|版本追溯|claim / medical|
-|[`h_assessment_results`](#tbl-h_assessment_results)|量測結果歷程|16h2|O|[反證](#pc18)|版本追溯|claim / medical|
-|[`h_medical_receipts`](#tbl-h_medical_receipts)|醫療收據歷程|16h2|O|[反證](#pc18)|版本追溯|claim / medical|
-|[`h_receipt_lines`](#tbl-h_receipt_lines)|收據明細歷程|16h2|O|[反證](#pc18)|版本追溯|claim / medical|
-|[`h_receipt_line_encounters`](#tbl-h_receipt_line_encounters)|收據明細與就醫歷程|16h2|O|[反證](#pc18)|版本追溯|claim / medical|
-|[`h_item_receipt_lines`](#tbl-h_item_receipt_lines)|請求項目與收據明細歷程|16h2|O|[反證](#pc18)|版本追溯|claim / medical|
-|[`losses`](#tbl-losses)|損失|17|O|13|區分報損、核損及責任比例|property / loss|
-|[`item_losses`](#tbl-item_losses)|請求項目與損失|17|O|13|同上|property / loss|
-|[`review_unit_losses`](#tbl-review_unit_losses)|審理單元與損失|17|O|13|同上|property / loss|
-|[`loss_assessment_evidence`](#tbl-loss_assessment_evidence)|定損憑據|17|O|13|同上|property / loss|
-|[`liability_shares`](#tbl-liability_shares)|賠償責任分攤|17|O|13|同上|liability / loss|
-|[`assessment_cases`](#tbl-assessment_cases)|給付要件認定標的|18|K|10|同次診斷可有多版契約認定|adjudication|
-|[`benefit_eligibility_assessments`](#tbl-benefit_eligibility_assessments)|保險給付要件認定|18|K|10|同上|adjudication|
-|[`assessment_relations`](#tbl-assessment_relations)|認定前後關係|18|K|10|同上|adjudication|
-|[`assessment_evidence`](#tbl-assessment_evidence)|給付要件認定憑據|18|K|10|同上|adjudication|
-|[`assessment_diagnoses`](#tbl-assessment_diagnoses)|採信診斷|18|O|10|診斷更正、撤回及證據版本|adjudication / medical|
-|[`assessment_procedures`](#tbl-assessment_procedures)|採信手術|18|O|07|同場次同部位互斥與漏審|adjudication / medical|
-|[`assessment_observations`](#tbl-assessment_observations)|採信量測|18|O|10|量表版本、單項值與採信分開|adjudication / medical|
-|[`benefit_event_groups`](#tbl-benefit_event_groups)|給付事件認定群組|18a|K|05|多段住院依不同時間窗分組|adjudication|
-|[`benefit_event_encounters`](#tbl-benefit_event_encounters)|群組就醫明細|18a|O|05|同上|adjudication / medical|
-|[`benefit_event_incidents`](#tbl-benefit_event_incidents)|群組事故明細|18a|K|05|同上|adjudication|
-|[`benefit_event_procedures`](#tbl-benefit_event_procedures)|群組處置明細|18a|O|07|同場次同部位互斥與漏審|adjudication / medical|
-|[`qualification_intervals`](#tbl-qualification_intervals)|持續資格認定期間|18a|K|10|資格中斷重算與屆滿生存|adjudication|
-|[`election_scopes`](#tbl-election_scopes)|互斥給付範圍|18b|O|06|撤回選擇後仍可重播前判|adjudication / coordination|
-|[`benefit_election_items`](#tbl-benefit_election_items)|給付選項明細|18b|O|06|同上|adjudication / coordination|
-|[`benefit_elections`](#tbl-benefit_elections)|給付選擇歷程|18b|O|06|同上|adjudication / coordination|
-|[`other_insurance_coverages`](#tbl-other_insurance_coverages)|其他保險承保資料|18c|O|11|要保先後與同順位比例|adjudication / coordination|
-|[`other_insurance_payments`](#tbl-other_insurance_payments)|其他保險給付紀錄|18c|O|08|通報撤銷後重算他保扣抵|adjudication / coordination|
-|[`other_payment_evidence`](#tbl-other_payment_evidence)|其他給付憑據|18c|O|08|同上|adjudication / coordination|
-|[`other_payment_expenses`](#tbl-other_payment_expenses)|他保給付費用分攤|18c|O|08|同上|adjudication / medical|
-|[`external_payment_events`](#tbl-external_payment_events)|他保付款事件|18d|O|08|同上|adjudication / coordination|
-|[`claim_calculations`](#tbl-claim_calculations)|理賠理算|19|K|重算|保留原輸入、知識截點及調整|adjudication|
-|[`run_basis_dates`](#tbl-run_basis_dates)|理算基準日|19|K|重算|同上|adjudication|
-|[`run_coverage_terms`](#tbl-run_coverage_terms)|理算採用承保條件|19|K|04|按屆滿日取年度及保額|adjudication|
-|[`run_clauses`](#tbl-run_clauses)|理算採用條款|19|K|01|固定主附約項次及適用條文|adjudication|
-|[`run_terms`](#tbl-run_terms)|修改條款判斷|19|K|01|同上|adjudication|
-|[`run_group_basis`](#tbl-run_group_basis)|團險理算依據|19|K|團險|一次理算只能採認或排除|adjudication|
-|[`run_identities`](#tbl-run_identities)|理算採用身分查證|19|K|核身|重號時區分主體與證件|adjudication|
-|[`run_incidents`](#tbl-run_incidents)|理算採用事故|19|K|事故|改判後可還原原事故事實|adjudication|
-|[`run_evidence`](#tbl-run_evidence)|理算憑據|19|K|重算|保留原輸入、知識截點及調整|adjudication|
-|[`run_assessments`](#tbl-run_assessments)|理算採信認定|19|K|10|同次診斷可有多版契約認定|adjudication|
-|[`run_coverage_clocks`](#tbl-run_coverage_clocks)|理算保障時點|19a|O|03|區分整體與個別終止時刻|adjudication / extensions|
-|[`run_periods`](#tbl-run_periods)|理算契約期間|19a|K|04|按屆滿日取年度及保額|adjudication|
-|[`run_contract_values`](#tbl-run_contract_values)|理算契約價值|19a|K|價值|追溯估值日與採用價值|adjudication|
-|[`run_event_groups`](#tbl-run_event_groups)|理算事件分組|19a|K|05|多段住院依不同時間窗分組|adjudication|
-|[`run_qualifications`](#tbl-run_qualifications)|理算持續資格|19a|K|10|資格中斷重算與屆滿生存|adjudication|
-|[`run_elections`](#tbl-run_elections)|理算給付選擇|19a|O|06|撤回選擇後仍可重播前判|adjudication / coordination|
-|[`run_pc_facts`](#tbl-run_pc_facts)|理算採用產險事實|19p|O|[反證](#pc18)|每次理算採用的事實各一列。|adjudication / loss|
-|[`run_act_exclusions`](#tbl-run_act_exclusions)|理算排除法律行為|19p|O|[反證](#pc18)|每次理算逐筆說明未採候選的依據。|adjudication / loss|
-|[`run_object_dates`](#tbl-run_object_dates)|標的採用事故時點|19p|O|[反證](#pc18)|每個理算採用的標的事實與事故版本一列。|adjudication / loss|
-|[`run_fact_changes`](#tbl-run_fact_changes)|理算事實版本|19h|K|[反證](#pc18)|依每次理算與業務基準日固定採用版本。|adjudication|
-|[`run_fact_checks`](#tbl-run_fact_checks)|理算事實核對|19r|K|[反證](#pc18)|每次理算逐類記載外部清單預期採用集合摘要及查核結果。|adjudication|
-|[`run_archives`](#tbl-run_archives)|理算重現封存|19r|K|[反證](#pc18)|每次理算一份執行清單。原件各自按內容雜湊尋址。|adjudication|
-|[`calculation_inputs`](#tbl-calculation_inputs)|理算輸入|20|K|重算|保留原輸入、知識截點及調整|adjudication|
-|[`input_evidence`](#tbl-input_evidence)|理算輸入憑據|20|K|重算|同上|adjudication|
-|[`calculation_items`](#tbl-calculation_items)|理算明細|20|K|重算|同上|adjudication|
-|[`calculation_prior_awards`](#tbl-calculation_prior_awards)|理算引用的其他項目核定|20|K|改判|輕重度差額與獨立給付分流|adjudication|
-|[`calculation_adjustments`](#tbl-calculation_adjustments)|理算調整|20|K|重算|保留原輸入、知識截點及調整|adjudication|
-|[`run_expenses`](#tbl-run_expenses)|理算認列費用|20|O|08|原收據跨段就醫及逐行認列|adjudication / medical|
-|[`benefit_eligibility_periods`](#tbl-benefit_eligibility_periods)|持續給付資格期間|20|K|10|資格中斷重算與屆滿生存|adjudication|
-|[`run_limits`](#tbl-run_limits)|理算限額用量|20|K|09|保留轉正式時不得重扣|adjudication|
-|[`limit_bases`](#tbl-limit_bases)|限額分攤依據|20|K|09|同上|adjudication|
-|[`run_other_payments`](#tbl-run_other_payments)|理算採用他保給付|20a|O|08|通報撤銷後重算他保扣抵|adjudication / coordination|
-|[`coordination_shares`](#tbl-coordination_shares)|跨契約責任分攤|20a|O|11|要保先後與同順位比例|adjudication / coordination|
-|[`calculation_steps`](#tbl-calculation_steps)|理算運算步驟|20a|K|13|先後次序會改變給付金額|adjudication|
-|[`step_operands`](#tbl-step_operands)|理算運算元|20a|K|13|同一位置可能需原值或前步結果|adjudication|
-|[`calculation_segments`](#tbl-calculation_segments)|理算期間明細|20b|K|跨年|同次理算分段取不同條件|adjudication|
-|[`run_corrections`](#tbl-run_corrections)|理算採用更正|20b|K|年齡|同份更正對不同險種影響不同|adjudication|
-|[`run_deductibles`](#tbl-run_deductibles)|自負額理算行|20d|K|[反證](#pc18)|每筆共用自負額扣減明細對應一個帳戶。|adjudication|
-|[`review_candidates`](#tbl-review_candidates)|候選手術|21|O|07|同場次同部位互斥與漏審|adjudication / medical|
-|[`candidate_results`](#tbl-candidate_results)|候選手術處理結果|21|O|07|同上|adjudication / medical|
-|[`run_reviews`](#tbl-run_reviews)|理算覆核|21|K|覆核|保留要件、例外與授權軌跡|adjudication|
-|[`rule_conclusions`](#tbl-rule_conclusions)|規則建議結果|21|K|覆核|同上|adjudication|
-|[`decision_exceptions`](#tbl-decision_exceptions)|例外核准|21|K|覆核|同上|adjudication|
-|[`notice_routes`](#tbl-notice_routes)|決定通知途徑|21n|K|[反證](#pc18)|每份通知的每一端點及寄送時間一列。|adjudication|
-|[`claim_decisions`](#tbl-claim_decisions)|理賠決定|22|K|核賠|已核賠、尚未分配仍可追查|adjudication|
-|[`decision_evidence`](#tbl-decision_evidence)|理賠決定憑據|22|K|核賠|同上|adjudication|
-|[`decision_deaths`](#tbl-decision_deaths)|核賠採用身故查證|22|K|查核|記錄核賠及各期採用的查核|adjudication|
-|[`decision_causes`](#tbl-decision_causes)|核賠採用事故原因|22|K|事故|改判後可還原原事故事實|adjudication|
-|[`decision_findings`](#tbl-decision_findings)|核賠採用失能與長照認定|22|K|查核|記錄核賠及各期採用的查核|adjudication|
-|[`decision_survival`](#tbl-decision_survival)|核賠採用生存查證|22|K|查核|同上|adjudication|
-|[`decision_losses`](#tbl-decision_losses)|核定損失|22|O|13|區分報損、核損及責任比例|property / loss|
-|[`decision_seals`](#tbl-decision_seals)|理賠決定封存|22|K|核賠|已核賠、尚未分配仍可追查|adjudication|
-|[`decision_notices`](#tbl-decision_notices)|理賠決定通知|22|K|核賠|同上|adjudication|
-|[`limit_movements`](#tbl-limit_movements)|限額異動|22|K|09|保留轉正式時不得重扣|adjudication|
-|[`limit_holds`](#tbl-limit_holds)|額度預占與保留|22a|O|09|同上|adjudication / extensions|
-|[`limit_hold_events`](#tbl-limit_hold_events)|額度保留異動|22a|O|09|同上|adjudication / extensions|
-|[`coverage_amount_movements`](#tbl-coverage_amount_movements)|承保金額異動|22a|K|14|逐次耗用與復額|adjudication|
-|[`decision_effects`](#tbl-decision_effects)|給付引致承保效力異動|22a|O|10|區分核定生效與實付生效|adjudication / extensions|
-|[`allocation_decisions`](#tbl-allocation_decisions)|分配決定|22b|K|失權|原核賠不動，重分保留前版|entitlement|
-|[`allocation_evidence`](#tbl-allocation_evidence)|分配決定憑據|22b|K|失權|同上|entitlement|
-|[`allocation_seals`](#tbl-allocation_seals)|分配封存|22b|K|失權|同上|entitlement|
-|[`beneficiary_findings`](#tbl-beneficiary_findings)|給付權利人認定|23|K|失權|同上|entitlement|
-|[`beneficiary_finding_evidence`](#tbl-beneficiary_finding_evidence)|給付權利認定憑據|23|K|失權|同上|entitlement|
-|[`benefit_obligations`](#tbl-benefit_obligations)|保險給付義務|23|K|移轉|分清原權利、期別與未付差額|entitlement|
-|[`period_rights`](#tbl-period_rights)|各版給付權利|23|K|移轉|同上|entitlement|
-|[`awarded_benefits`](#tbl-awarded_benefits)|核定給付內容|23|K|移轉|同上|entitlement|
-|[`premium_waivers`](#tbl-premium_waivers)|保費豁免|23|O|豁免|應豁免與實際執行分開|entitlement / finance|
-|[`waiver_events`](#tbl-waiver_events)|豁免狀態異動|23|O|豁免|同上|entitlement / finance|
-|[`fund_redemptions`](#tbl-fund_redemptions)|基金贖回|23|O|贖回|未見贖回條款，確認交易系統是否已完整留存|entitlement / finance|
-|[`security_interests`](#tbl-security_interests)|標的擔保權|23a|O|15|抵押權人優先於被保險人|liability / loss|
-|[`priority_settlements`](#tbl-priority_settlements)|優先清償明細|23a|O|15|同上|liability / loss|
-|[`benefit_installments`](#tbl-benefit_installments)|保險給付期次|24|K|移轉|分清原權利、期別與未付差額|entitlement|
-|[`installment_survival`](#tbl-installment_survival)|期次生存查證|24|K|查核|記錄核賠及各期採用的查核|entitlement|
-|[`installment_findings`](#tbl-installment_findings)|期次失能與長照認定|24|K|查核|同上|entitlement|
-|[`installment_events`](#tbl-installment_events)|期次付款管制|24|K|移轉|分清原權利、期別與未付差額|entitlement|
-|[`benefit_allocations`](#tbl-benefit_allocations)|給付權利人分配明細|24|K|移轉|同上|entitlement|
-|[`settlement_adjustments`](#tbl-settlement_adjustments)|給付結算調整|24|K|結算|核准餘額與後續付款分開|settlement|
-|[`late_interest_calculations`](#tbl-late_interest_calculations)|遲延利息理算|25|K|利息|停計、部分付款與溢息返還|settlement|
-|[`interest_suspensions`](#tbl-interest_suspensions)|停計期間|25|K|利息|同上|settlement|
-|[`interest_segments`](#tbl-interest_segments)|計息區段|25|K|利息|同上|settlement|
-|[`late_interest_decisions`](#tbl-late_interest_decisions)|遲延利息核定|25|K|利息|同上|settlement|
-|[`offset_debts`](#tbl-offset_debts)|可抵銷債權|25a|O|抵銷|跨項抵銷不能超出債權餘額|settlement / finance|
-|[`offset_applications`](#tbl-offset_applications)|債權抵銷明細|25a|O|抵銷|同上|settlement / finance|
-|[`settlements`](#tbl-settlements)|結算核准|25a|K|結算|核准餘額與後續付款分開|settlement|
-|[`settlement_items`](#tbl-settlement_items)|結算明細|25a|K|結算|同上|settlement|
-|[`settlement_authorizations`](#tbl-settlement_authorizations)|結算調整授權|26|K|結算|同上|settlement|
-|[`fx_confirmations`](#tbl-fx_confirmations)|匯率確認|26|O|換匯|保存匯率與進位依據|payment / finance|
-|[`payment_instructions`](#tbl-payment_instructions)|付款指示|26|K|匯款|合併、拆付、失敗與退匯|payment|
-|[`instruction_lines`](#tbl-instruction_lines)|付款指示明細|26|K|匯款|同上|payment|
-|[`payment_events`](#tbl-payment_events)|付款狀態異動|26|K|匯款|同上|payment|
-|[`payouts`](#tbl-payouts)|實際付款|26|K|匯款|同上|payment|
-|[`payout_lines`](#tbl-payout_lines)|實付明細|26|K|匯款|同上|payment|
-|[`payout_reversals`](#tbl-payout_reversals)|付款沖正|26|K|匯款|同上|payment|
-|[`interest_returns`](#tbl-interest_returns)|溢付利息收回|26|K|利息|停計、部分付款與溢息返還|settlement|
-|[`payout_effects`](#tbl-payout_effects)|實付引致承保效力異動|26a|O|10|區分核定生效與實付生效|payment / extensions|
-|[`joint_instruments`](#tbl-joint_instruments)|聯名支付工具|26b|K|[反證](#pc18)|每一聯名指示登錄一次，首位收款人沿用付款指示。|payment|
-|[`instrument_copayees`](#tbl-instrument_copayees)|共同收款人|26b|K|[反證](#pc18)|每位額外具名人一列，不配置付款金額。|payment|
-|[`claim_recoveries`](#tbl-claim_recoveries)|理賠回收|27|K|追收|追收來源、回款及解除逐筆核對|recovery|
-|[`decision_recoveries`](#tbl-decision_recoveries)|改判追收|27|K|追收|同上|recovery|
-|[`recovery_sources`](#tbl-recovery_sources)|追收來源|27|K|追收|同上|recovery|
-|[`decision_offsets`](#tbl-decision_offsets)|改判沖減|27|K|移轉|分清原權利、期別與未付差額|entitlement|
-|[`collection_authorities`](#tbl-collection_authorities)|代領授權|27|O|代領|授權收款人可不同於權利人|payment / finance|
-|[`recovery_releases`](#tbl-recovery_releases)|追收沖銷|27|K|追收|追收來源、回款及解除逐筆核對|recovery|
-|[`recovery_receipts`](#tbl-recovery_receipts)|理賠回收款實收|27|K|追收|同上|recovery|
-|[`recovery_applications`](#tbl-recovery_applications)|回收款分攤|27|K|追收|同上|recovery|
-|[`entitlement_transfers`](#tbl-entitlement_transfers)|未付權利移轉明細|27a|K|移轉|分清原權利、期別與未付差額|entitlement|
-|[`change_reviews`](#tbl-change_reviews)|異動複查來源|27h|K|[反證](#pc18)|同一次複查可合併多項更正。|claim|
-|[`replay_attempts`](#tbl-replay_attempts)|核賠重算驗證|27r|K|[反證](#pc18)|保留成功、原件缺失與重算不符的每次紀錄。|claim|
-|[`journal_entries`](#tbl-journal_entries)|會計分錄|28|E|帳務|借貸平衡與原分錄核對|accounting|
-|[`journal_lines`](#tbl-journal_lines)|分錄明細|28|E|帳務|同上|accounting|
-|[`review_cases`](#tbl-review_cases)|審查事項|28|K|申覆|原判、維持與取代皆留痕|claim|
-|[`review_evidence`](#tbl-review_evidence)|審查憑據|28|K|申覆|同上|claim|
-|[`review_decisions`](#tbl-review_decisions)|審查所涉原決定|28|K|申覆|同上|claim|
-|[`review_outcomes`](#tbl-review_outcomes)|審查結論|28|K|申覆|同上|claim|
+|英文表名|繁體中文名稱|圖及正規化章號|責任|反證|移除風險或待查事項|領域 / 選配模組|推導與保存責任|鍵與多值檢核|直接引用本表的表數|
+|---|---|---|---|---|---|---|---|---|---|
+|[`parties`](#tbl-parties)|主體|1|E|核身|重號時區分主體與證件|party|可由 `h_parties` 與異動序列重建業務值|單欄鍵／核對粒度|45|
+|[`persons`](#tbl-persons)|自然人|1|E|核身|重號時區分主體與證件|party|可由 `h_persons` 與異動序列重建業務值|單欄鍵／核對粒度|3|
+|[`party_identifiers`](#tbl-party_identifiers)|主體識別資料|1|E|核身|重號時區分主體與證件|party|可由 `h_party_identifiers` 與異動序列重建業務值|複合鍵／核對粒度|0|
+|[`organizations`](#tbl-organizations)|組織|1|E|團險|回查轉調當日的組織及任期|party|向權威來源取得|單欄鍵／核對粒度|3|
+|[`organization_units`](#tbl-organization_units)|組織單位|1|E|團險|回查轉調當日的組織及任期|party|向權威來源取得|多候選鍵／核對粒度|5|
+|[`unit_names`](#tbl-unit_names)|單位名稱|1|E|團險|回查轉調當日的組織及任期|party|向權威來源取得|複合鍵／核對粒度|0|
+|[`organization_unit_relations`](#tbl-organization_unit_relations)|單位關聯|1|E|團險|回查轉調當日的組織及任期|party|向權威來源取得|複合鍵／核對粒度|0|
+|[`party_roles`](#tbl-party_roles)|組織角色|1|E|團險|回查轉調當日的組織及任期|party|向權威來源取得|複合鍵／核對配對|0|
+|[`party_assignments`](#tbl-party_assignments)|任職及成員歸屬|1|E|團險|回查轉調當日的組織及任期|party|向權威來源取得|多候選鍵／核對配對|1|
+|[`evidence_sources`](#tbl-evidence_sources)|憑據來源|2|S|原件|同一事實可由多份原件證明|evidence|保留共用依據|單欄鍵／核對粒度|1|
+|[`evidence_types`](#tbl-evidence_types)|憑據類別|2|S|原件|同一事實可由多份原件證明|evidence|保留共用依據|單欄鍵／核對粒度|1|
+|[`evidence_records`](#tbl-evidence_records)|來源憑據|2|S|原件|同一事實可由多份原件證明|evidence|保留共用依據|多候選鍵／核對配對|76|
+|[`identity_evidence`](#tbl-identity_evidence)|待查證身分記載|2|K|核身|重號時區分主體與證件|claim|保留業務紀錄|多候選鍵／核對粒度|1|
+|[`identity_reviews`](#tbl-identity_reviews)|身分查證結果|2|K|核身|重號時區分主體與證件|claim|保留業務紀錄|複合鍵／核對配對|3|
+|[`identity_review_evidence`](#tbl-identity_review_evidence)|身分查證憑據|2|K|核身|重號時區分主體與證件|claim|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`fact_changes`](#tbl-fact_changes)|事實異動|2h|K|[反證](#pc18)|一筆異動只對應一份強型別內容。|claim|保留業務紀錄|單欄鍵／核對粒度|37|
+|[`change_sources`](#tbl-change_sources)|異動依據|2h|K|[反證](#pc18)|每份異動可引用多份不可變憑據。|claim|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`h_parties`](#tbl-h_parties)|主體歷程|2a1|K|[反證](#pc18)|版本追溯|claim|保留版本，現況無法回推|單欄鍵／核對粒度|0|
+|[`h_persons`](#tbl-h_persons)|自然人歷程|2a1|K|[反證](#pc18)|版本追溯|claim|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_party_identifiers`](#tbl-h_party_identifiers)|主體識別資料歷程|2a1|K|[反證](#pc18)|版本追溯|claim|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`contact_points`](#tbl-contact_points)|聯絡點|2c|K|[反證](#pc18)|同一通道及不可變端點代碼只登錄一次。|party|保留業務紀錄|多候選鍵／核對粒度|3|
+|[`party_contacts`](#tbl-party_contacts)|主體聯絡用途|2c|K|[反證](#pc18)|主體每個端點及用途各自授權或撤銷。|party|保留業務紀錄|複合鍵／核對配對|0|
+|[`party_preferences`](#tbl-party_preferences)|主體偏好|2c|K|[反證](#pc18)|每種用途與偏好逐版留存，空值撤回。|party|保留業務紀錄|複合鍵／核對配對|0|
+|[`policies`](#tbl-policies)|保單|3|E|02|區分契約與被保對象|policy|向權威來源取得|多候選鍵／核對粒度|6|
+|[`policy_roles`](#tbl-policy_roles)|保險契約關係人|3|E|02|區分契約與被保對象|policy|向權威來源取得|複合鍵／核對配對|0|
+|[`risk_objects`](#tbl-risk_objects)|實體財物|3|E|標的|人、物、責任及利益分開識別|policy|可由 `h_risk_objects` 與異動序列重建業務值|多候選鍵／核對粒度|5|
+|[`insured_subjects`](#tbl-insured_subjects)|保險標的|3|E|標的|人、物、責任及利益分開識別|policy|向權威來源取得|單欄鍵／核對粒度|9|
+|[`subject_parties`](#tbl-subject_parties)|主體標的|3|E|標的|人、物、責任及利益分開識別|policy|保留配對，兩端不能推得|多候選鍵／核對配對|0|
+|[`subject_properties`](#tbl-subject_properties)|財物標的|3|E|標的|人、物、責任及利益分開識別|policy|保留配對，兩端不能推得|多候選鍵／核對配對|0|
+|[`subject_liabilities`](#tbl-subject_liabilities)|法律責任標的|3|E|標的|人、物、責任及利益分開識別|policy|向權威來源取得|多候選鍵／核對配對|0|
+|[`subject_interests`](#tbl-subject_interests)|經濟利益標的|3|E|標的|人、物、責任及利益分開識別|policy|向權威來源取得|多候選鍵／核對配對|0|
+|[`subject_groups`](#tbl-subject_groups)|群體標的|3|E|標的|人、物、責任及利益分開識別|policy|向權威來源取得|多候選鍵／核對粒度|0|
+|[`policy_relationships`](#tbl-policy_relationships)|契約關係沿革|3r|K|[反證](#pc18)|同一方向關係的每次生效或撤回一列。|policy|保留業務紀錄|複合鍵／核對配對|0|
+|[`policy_coverages`](#tbl-policy_coverages)|承保項目|4|E|02|區分契約與被保對象|policy|向權威來源取得|多候選鍵／核對粒度|14|
+|[`coverage_subjects`](#tbl-coverage_subjects)|承保對象|4|E|02|區分契約與被保對象|policy|保留配對，兩端不能推得|複合鍵／核對配對|3|
+|[`coverage_relations`](#tbl-coverage_relations)|承保項目關聯|4|E|02|區分契約與被保對象|policy|向權威來源取得|複合鍵／核對粒度|0|
+|[`coverage_effectivity`](#tbl-coverage_effectivity)|承保效力異動|4|E|03|區分整體與個別終止時刻|policy|向權威來源取得|複合鍵／核對粒度|2|
+|[`benefit_types`](#tbl-benefit_types)|給付種類|4|E|01|固定主附約項次及適用條文|product|向權威來源取得|單欄鍵／核對粒度|2|
+|[`coverage_benefits`](#tbl-coverage_benefits)|保險給付項目|4|E|01|固定主附約項次及適用條文|policy|向權威來源取得|複合鍵／核對配對|8|
+|[`benefit_term_applications`](#tbl-benefit_term_applications)|給付條款適用|4|E|01|固定主附約項次及適用條文|policy|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`benefit_subjects`](#tbl-benefit_subjects)|給付適用對象|4|E|02|區分契約與被保對象|policy|保留配對，兩端不能推得|複合鍵／核對配對|2|
+|[`clauses`](#tbl-clauses)|保險條款|4a|E|01|固定主附約項次及適用條文|product|向權威來源取得|多候選鍵／核對粒度|3|
+|[`clause_versions`](#tbl-clause_versions)|保險條款版本|4a|E|01|固定主附約項次及適用條文|product|向權威來源取得|多候選鍵／核對配對|4|
+|[`clause_benefits`](#tbl-clause_benefits)|條款給付項目|4a|E|01|固定主附約項次及適用條文|product|保留配對，兩端不能推得|複合鍵／核對配對|1|
+|[`coverage_clauses`](#tbl-coverage_clauses)|承保項目適用條款|4a|E|01|固定主附約項次及適用條文|policy|向權威來源取得|多候選鍵／核對配對|1|
+|[`coverage_terms`](#tbl-coverage_terms)|承保條件歷程|4a|E|04|按屆滿日取年度及保額|policy|向權威來源取得|單欄鍵／核對配對|7|
+|[`coverage_amounts`](#tbl-coverage_amounts)|承保金額|4a|E|04|按屆滿日取年度及保額|policy|向權威來源取得|複合鍵／核對粒度|1|
+|[`policy_periods`](#tbl-policy_periods)|保險契約期間|4b|E|04|按屆滿日取年度及保額|policy|向權威來源取得|多候選鍵／核對配對|1|
+|[`coverage_periods`](#tbl-coverage_periods)|承保期間|4b|E|04|按屆滿日取年度及保額|policy|向權威來源取得|多候選鍵／核對配對|2|
+|[`premium_payment_terms`](#tbl-premium_payment_terms)|保費繳付約定|4b|E|04|按屆滿日取年度及保額|policy|向權威來源取得|多候選鍵／核對配對|1|
+|[`contract_value_records`](#tbl-contract_value_records)|契約價值紀錄|4b|E|價值|追溯估值日與採用價值|policy|向權威來源取得|多候選鍵／核對配對|1|
+|[`coverage_subject_effectivity`](#tbl-coverage_subject_effectivity)|承保對象效力歷程|4b|E|03|區分整體與個別終止時刻|policy|向權威來源取得|複合鍵／核對配對|0|
+|[`benefit_plans`](#tbl-benefit_plans)|給付計畫|4c|E|01|區別計畫標準、選擇及單位|product|向權威來源取得|多候選鍵／核對粒度|1|
+|[`benefit_plan_versions`](#tbl-benefit_plan_versions)|給付計畫版本|4c|E|01|區別計畫標準、選擇及單位|product|向權威來源取得|多候選鍵／核對配對|2|
+|[`plan_benefit_terms`](#tbl-plan_benefit_terms)|計畫給付條件|4c|E|01|區別計畫標準、選擇及單位|product|向權威來源取得|複合鍵／核對粒度|0|
+|[`coverage_plan_selections`](#tbl-coverage_plan_selections)|承保計畫選擇歷程|4c|E|01|區別計畫標準、選擇及單位|policy|向權威來源取得|單欄鍵／核對配對|0|
+|[`group_coverage_units`](#tbl-group_coverage_units)|團險承保單位|5|E|團險|兼任、眷屬加保或排除|policy|向權威來源取得|複合鍵／核對配對|0|
+|[`group_enrollments`](#tbl-group_enrollments)|團險加退保|5|E|團險|兼任、眷屬加保或排除|policy|向權威來源取得|多候選鍵／核對配對|2|
+|[`enrollment_evidence`](#tbl-enrollment_evidence)|加退保憑據|5|E|團險|兼任、眷屬加保或排除|policy|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`plan_benefits`](#tbl-plan_benefits)|團險方案給付|5|E|01|區別計畫標準、選擇及單位|policy|向權威來源取得|複合鍵／核對粒度|0|
+|[`h_risk_objects`](#tbl-h_risk_objects)|實體財物歷程|5h1|K|[反證](#pc18)|版本追溯|claim|保留版本，現況無法回推|單欄鍵／核對粒度|0|
+|[`calculation_rule_versions`](#tbl-calculation_rule_versions)|理算規則版本|6|E|08|條款改版不改舊實支結論|product|向權威來源取得|多候選鍵／核對粒度|3|
+|[`benefit_rules`](#tbl-benefit_rules)|保險給付規則|6|E|08|條款改版不改舊實支結論|product|向權威來源取得|單欄鍵／核對配對|5|
+|[`rule_modifiers`](#tbl-rule_modifiers)|規則包修改條款|6|E|08|條款改版不改舊實支結論|product|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`benefit_criteria`](#tbl-benefit_criteria)|給付要件|6|E|10|同案各項採用不同判準|product|向權威來源取得|複合鍵／核對粒度|0|
+|[`criterion_outcomes`](#tbl-criterion_outcomes)|判準允許結果|6|E|10|同案各項採用不同判準|product|向權威來源取得|複合鍵／核對粒度|0|
+|[`benefit_coordination_rules`](#tbl-benefit_coordination_rules)|給付項目協調規則|6|E|改判|輕重度差額與獨立給付分流|product|向權威來源取得|單欄鍵／核對粒度|1|
+|[`benefit_dependencies`](#tbl-benefit_dependencies)|給付項目間的扣抵與互斥|6|E|改判|輕重度差額與獨立給付分流|policy|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`benefit_deadline_rules`](#tbl-benefit_deadline_rules)|給付期限規則|6|E|利息|個別齊備日決定給付期限|policy|向權威來源取得|複合鍵／核對粒度|0|
+|[`required_reviews`](#tbl-required_reviews)|必要覆核|6|E|覆核|保留要件、例外與授權軌跡|product|向權威來源取得|複合鍵／核對粒度|0|
+|[`deductible_accounts`](#tbl-deductible_accounts)|自負額帳戶|6d|K|[反證](#pc18)|每一累計範圍一列，避免同一約定重複扣抵。|adjudication|保留業務紀錄|多候選鍵／核對粒度|2|
+|[`deductible_terms`](#tbl-deductible_terms)|共用自負額適用約定|6d|K|[反證](#pc18)|每個帳戶和適用的承保條件一列，允許多保障共用。|adjudication|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`pc_rule_requirements`](#tbl-pc_rule_requirements)|產險事實要求|6p|O|[反證](#pc18)|每版規則的必要事實種類一列，不需要時明列NONE。|product / loss|啟用時保留|複合鍵／核對粒度|0|
+|[`rule_fact_inputs`](#tbl-rule_fact_inputs)|規則事實需求|6r|K|[反證](#pc18)|每個規則版本逐類指定是否允許缺件或排除。|product|保留業務紀錄|複合鍵／核對粒度|0|
+|[`limit_programs`](#tbl-limit_programs)|限額制度|7|E|09|同年度不同人各有可用額度|product|向權威來源取得|單欄鍵／核對粒度|4|
+|[`limit_scopes`](#tbl-limit_scopes)|限額歸屬範圍|7|K|09|同年度不同人各有可用額度|adjudication|保留業務紀錄|單欄鍵／核對配對|2|
+|[`limit_accounts`](#tbl-limit_accounts)|限額帳戶|7|K|09|同年度不同人各有可用額度|adjudication|保留業務紀錄|多候選鍵／核對配對|3|
+|[`coverage_limits`](#tbl-coverage_limits)|給付適用限額|7|E|09|同年度不同人各有可用額度|policy|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`claim_submissions`](#tbl-claim_submissions)|理賠申請|8|K|受理|一次申請多項、拆案及併案|claim|可由 `h_claim_submissions` 與異動序列重建業務值|單欄鍵／核對粒度|2|
+|[`submission_items`](#tbl-submission_items)|理賠請求項目|8|K|受理|一次申請多項、拆案及併案|claim|可由 `h_submission_items` 與異動序列重建業務值|單欄鍵／核對粒度|16|
+|[`item_parties`](#tbl-item_parties)|請求項目關係人|8|K|受理|一次申請多項、拆案及併案|claim|可由 `h_item_parties` 與異動序列重建業務值|複合鍵／核對配對|0|
+|[`item_evidence`](#tbl-item_evidence)|請求項目憑據|8|K|受理|一次申請多項、拆案及併案|claim|可由 `h_item_evidence` 與異動序列重建業務值|複合鍵／核對配對|0|
+|[`policy_claims`](#tbl-policy_claims)|理賠案件|8|K|受理|一次申請多項、拆案及併案|claim|保留業務紀錄|單欄鍵／核對粒度|15|
+|[`claim_item_assignments`](#tbl-claim_item_assignments)|請求項目分案|8|K|受理|一次申請多項、拆案及併案|claim|保留業務紀錄|複合鍵／核對配對|0|
+|[`claim_links`](#tbl-claim_links)|案件關聯|8|K|受理|一次申請多項、拆案及併案|claim|保留業務紀錄|複合鍵／核對粒度|0|
+|[`claim_identities`](#tbl-claim_identities)|案件採用身分查證|8|K|核身|重號時區分主體與證件|claim|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`claim_targets`](#tbl-claim_targets)|案件比對對象|8|K|標的|人、物、責任及利益分開識別|claim|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`claim_events`](#tbl-claim_events)|案件狀態異動|8|K|結案|分清案件與單項重開|claim|保留事件順序與當時內容|複合鍵／核對粒度|0|
+|[`claim_numbers`](#tbl-claim_numbers)|公司案號|8n|K|[反證](#pc18)|一案在同一發號範圍最多一個正式案號，內部鍵另存。|claim|保留業務紀錄|多候選鍵／核對粒度|0|
+|[`claim_children`](#tbl-claim_children)|案件父子關係|8n|K|[反證](#pc18)|每個子案一個直接父案，不與分拆及轉案事件混用。|claim|保留業務紀錄|多候選鍵／核對粒度|0|
+|[`incidents`](#tbl-incidents)|申報事故|9|K|事故|多因、多角色、同案多事故|claim|可由 `h_incidents` 與異動序列重建業務值|單欄鍵／核對粒度|13|
+|[`incident_parties`](#tbl-incident_parties)|事故關係人|9|K|事故|多因、多角色、同案多事故|claim|可由 `h_incident_parties` 與異動序列重建業務值|多候選鍵／核對配對|16|
+|[`incident_roles`](#tbl-incident_roles)|事故角色|9|K|事故|多因、多角色、同案多事故|claim|可由 `h_incident_roles` 與異動序列重建業務值|複合鍵／核對粒度|0|
+|[`incident_categories`](#tbl-incident_categories)|事故類別|9|K|事故|多因、多角色、同案多事故|claim|可由 `h_incident_categories` 與異動序列重建業務值|複合鍵／核對粒度|0|
+|[`item_incidents`](#tbl-item_incidents)|請求項目與事故|9|K|事故|多因、多角色、同案多事故|claim|可由 `h_item_incidents` 與異動序列重建業務值|複合鍵／核對配對|0|
+|[`incident_links`](#tbl-incident_links)|事故關聯|9|K|事故|確認跨事故關聯是否已有可替代的歷史鍵|claim|可由 `h_incident_links` 與異動序列重建業務值|複合鍵／核對粒度|0|
+|[`incident_revisions`](#tbl-incident_revisions)|事故版本|9|K|事故|改判後可還原原事故事實|claim|保留業務紀錄|多候選鍵／核對粒度|5|
+|[`revision_causes`](#tbl-revision_causes)|事故版本原因|9|K|事故|改判後可還原原事故事實|claim|保留業務紀錄|複合鍵／核對粒度|1|
+|[`revision_evidence`](#tbl-revision_evidence)|事故版本憑據|9|K|事故|改判後可還原原事故事實|claim|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`pc_facts`](#tbl-pc_facts)|產險事實紀錄|9p|O|[反證](#pc18)|每次採集或更正一列，供多份憑據與理算共同引用。|evidence / loss|啟用時保留|單欄鍵／核對粒度|6|
+|[`pc_fact_evidence`](#tbl-pc_fact_evidence)|產險事實憑據|9p|O|[反證](#pc18)|每份支持事實的來源一列。|evidence / loss|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`object_positions`](#tbl-object_positions)|標的所在位置沿革|9p|O|[反證](#pc18)|每次位置變動或補正一列。|property / loss|啟用時保留|單欄鍵／核對配對|0|
+|[`object_components`](#tbl-object_components)|標的組成沿革|9p|O|[反證](#pc18)|每次變更直接上層物件一列。|property / loss|啟用時保留|單欄鍵／核對配對|0|
+|[`catastrophes`](#tbl-catastrophes)|巨災|9p|O|[反證](#pc18)|每個跨案件災害一列，與條款歸併分開。|property / loss|啟用時保留|單欄鍵／核對粒度|2|
+|[`catastrophe_codes`](#tbl-catastrophe_codes)|巨災外部識別|9p|O|[反證](#pc18)|各來源對巨災的識別各一列。|property / loss|啟用時保留|複合鍵／核對粒度|0|
+|[`catastrophe_links`](#tbl-catastrophe_links)|巨災事故歸屬|9p|O|[反證](#pc18)|同一巨災與事故每次歸入或撤銷一列。|property / loss|啟用時保留|單欄鍵／核對配對|0|
+|[`geographic_locations`](#tbl-geographic_locations)|地理位置版本|9g|O|[反證](#pc18)|外部資料依不可變版本鍵定位，允許無門牌區域。|property / loss|啟用時保留|單欄鍵／核對粒度|3|
+|[`location_addresses`](#tbl-location_addresses)|地點地址|9g|O|[反證](#pc18)|同一地點可指定多個郵遞地址版本。|property / loss|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`place_assessments`](#tbl-place_assessments)|場所風險評估|9g|O|[反證](#pc18)|同一地點的不同風險及評估分列。|property / loss|啟用時保留|單欄鍵／核對配對|1|
+|[`run_place_assessments`](#tbl-run_place_assessments)|理算採信場所評估|9g|O|[反證](#pc18)|依採信位置事實指定該地點的評估版本。|adjudication / loss|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`benefit_occurrences`](#tbl-benefit_occurrences)|給付審理事由|10|K|審理|反查漏審、主張人及期次|claim|保留業務紀錄|複合鍵／核對配對|2|
+|[`claim_review_units`](#tbl-claim_review_units)|理賠審理單元|10|K|審理|反查漏審、主張人及期次|claim|可由 `h_claim_review_units` 與異動序列重建業務值|多候選鍵／核對粒度|27|
+|[`item_review_units`](#tbl-item_review_units)|請求與審理單元|10|K|受理|一次申請多項、拆案及併案|claim|可由 `h_item_review_units` 與異動序列重建業務值|複合鍵／核對配對|0|
+|[`review_unit_claimants`](#tbl-review_unit_claimants)|理賠請求人|10|K|審理|反查漏審、主張人及期次|claim|可由 `h_review_unit_claimants` 與異動序列重建業務值|單欄鍵／核對配對|0|
+|[`review_unit_incidents`](#tbl-review_unit_incidents)|審理單元與事故|10|K|事故|多因、多角色、同案多事故|claim|可由 `h_review_unit_incidents` 與異動序列重建業務值|複合鍵／核對配對|0|
+|[`affected_parties`](#tbl-affected_parties)|第三人傷者|10|O|標的|核實第三人及事故日成員資格|liability / loss|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`benefit_due_events`](#tbl-benefit_due_events)|到期給付基準|10|K|審理|反查漏審、主張人及期次|claim|可由 `h_benefit_due_events` 與異動序列重建業務值|單欄鍵／核對配對|0|
+|[`claim_unit_assignments`](#tbl-claim_unit_assignments)|案件承辦單位|10|K|派案|還原各職務承辦單位|claim|保留業務紀錄|複合鍵／核對配對|0|
+|[`review_unit_events`](#tbl-review_unit_events)|審理單元狀態異動|10|K|結案|分清案件與單項重開|claim|保留事件順序與當時內容|複合鍵／核對粒度|0|
+|[`review_unit_scopes`](#tbl-review_unit_scopes)|審理單元限額歸屬|10|K|09|同年度不同人各有可用額度|claim|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`claims_made_terms`](#tbl-claims_made_terms)|索賠提出制條件|10p|O|[反證](#pc18)|每一適用承保條件的一項時間界線一列。|liability / loss|啟用時保留|複合鍵／核對粒度|0|
+|[`legal_matters`](#tbl-legal_matters)|求償與法律程序|10p|O|[反證](#pc18)|每個求償、協商、仲裁或訴訟程序一列，可跨案。|liability / loss|啟用時保留|多候選鍵／核對粒度|2|
+|[`matter_claims`](#tbl-matter_claims)|程序關聯理賠案件|10p|O|[反證](#pc18)|每個程序對應的案件一列。|liability / loss|保留配對，兩端不能推得|複合鍵／核對配對|1|
+|[`liability_demands`](#tbl-liability_demands)|個別求償|10p|O|[反證](#pc18)|一案內每個獨立求償一列，跨程序維持同一識別。|liability / loss|啟用時保留|多候選鍵／核對配對|2|
+|[`unit_demands`](#tbl-unit_demands)|審理單元採審求償|10p|O|[反證](#pc18)|每個審理單元與准予採審的求償一列，同人多請求仍分開。|liability / loss|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`matter_roles`](#tbl-matter_roles)|程序當事人任期|10p|O|[反證](#pc18)|每個案件在特定程序內的主體及角色任期各一列。|liability / loss|啟用時保留|多候選鍵／核對配對|1|
+|[`legal_mandates`](#tbl-legal_mandates)|法律代理權|10p|O|[反證](#pc18)|每個授權範圍及被授權人一列，可按行為分別授權。|liability / loss|啟用時保留|多候選鍵／核對配對|2|
+|[`mandate_revocations`](#tbl-mandate_revocations)|代理權撤回|10p|O|[反證](#pc18)|每個已撤回的授權一列，重新授權另發識別。|liability / loss|啟用時保留|單欄鍵／核對配對|0|
+|[`legal_acts`](#tbl-legal_acts)|求償與法律行為|10p|O|[反證](#pc18)|每次提出、通知、要約、回應或裁判一列。|liability / loss|啟用時保留|單欄鍵／核對配對|2|
+|[`act_mandates`](#tbl-act_mandates)|行為採用代理權|10p|O|[反證](#pc18)|僅由代理人作成時一列，沿授權取實際行為人。|liability / loss|保留配對，兩端不能推得|單欄鍵／核對配對|0|
+|[`coverage_assessments`](#tbl-coverage_assessments)|承保比對結果|11|K|受理|一次申請多項、拆案及併案|claim|保留業務紀錄|複合鍵／核對配對|0|
+|[`member_eligibility`](#tbl-member_eligibility)|成員承保資格|11|O|標的|核實第三人及事故日成員資格|claim / extensions|可由 `h_member_eligibility` 與異動序列重建業務值|單欄鍵／核對配對|1|
+|[`member_eligibility_evidence`](#tbl-member_eligibility_evidence)|成員資格憑據|11|O|標的|核實第三人及事故日成員資格|claim / extensions|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`document_requirements`](#tbl-document_requirements)|理賠應備文件|12|K|利息|個別齊備日決定給付期限|claim|保留業務紀錄|多候選鍵／核對配對|1|
+|[`requirement_assessments`](#tbl-requirement_assessments)|文件需求審查|12|K|利息|個別齊備日決定給付期限|claim|保留業務紀錄|多候選鍵／核對粒度|1|
+|[`requirement_evidence`](#tbl-requirement_evidence)|文件審查憑據|12|K|利息|個別齊備日決定給付期限|claim|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`completeness_assessments`](#tbl-completeness_assessments)|文件齊備認定|12|K|利息|個別齊備日決定給付期限|claim|保留業務紀錄|單欄鍵，另查條件唯一性／核對配對|1|
+|[`claim_deadlines`](#tbl-claim_deadlines)|理賠期限|12|K|利息|個別齊備日決定給付期限|claim|保留業務紀錄|多候選鍵／核對粒度|2|
+|[`deadline_evidence`](#tbl-deadline_evidence)|期限認定憑據|12|K|利息|個別齊備日決定給付期限|claim|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`change_scopes`](#tbl-change_scopes)|異動影響單元|12s|K|[反證](#pc18)|按每次異動列出可能漏採的審理單元。|claim|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`h_claim_submissions`](#tbl-h_claim_submissions)|理賠申請歷程|12h1|K|[反證](#pc18)|版本追溯|claim|保留版本，現況無法回推|單欄鍵／核對粒度|0|
+|[`h_submission_items`](#tbl-h_submission_items)|理賠請求項目歷程|12h1|K|[反證](#pc18)|版本追溯|claim|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_item_parties`](#tbl-h_item_parties)|請求項目關係人歷程|12h1|K|[反證](#pc18)|版本追溯|claim|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_incidents`](#tbl-h_incidents)|申報事故歷程|12h1|K|[反證](#pc18)|版本追溯|claim|保留版本，現況無法回推|單欄鍵／核對粒度|0|
+|[`h_incident_parties`](#tbl-h_incident_parties)|事故關係人歷程|12h1|K|[反證](#pc18)|版本追溯|claim|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_incident_roles`](#tbl-h_incident_roles)|事故角色歷程|12h2|K|[反證](#pc18)|版本追溯|claim|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_incident_categories`](#tbl-h_incident_categories)|事故類別歷程|12h2|K|[反證](#pc18)|版本追溯|claim|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_item_incidents`](#tbl-h_item_incidents)|請求項目與事故歷程|12h2|K|[反證](#pc18)|版本追溯|claim|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_incident_links`](#tbl-h_incident_links)|事故關聯歷程|12h2|K|[反證](#pc18)|版本追溯|claim|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_claim_review_units`](#tbl-h_claim_review_units)|理賠審理單元歷程|12h2|K|[反證](#pc18)|版本追溯|claim|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_item_review_units`](#tbl-h_item_review_units)|請求與審理單元歷程|12h3|K|[反證](#pc18)|版本追溯|claim|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_benefit_due_events`](#tbl-h_benefit_due_events)|到期給付基準歷程|12h3|K|[反證](#pc18)|版本追溯|claim|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_member_eligibility`](#tbl-h_member_eligibility)|成員承保資格歷程|12h3|O|[反證](#pc18)|版本追溯|claim / extensions|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_review_unit_claimants`](#tbl-h_review_unit_claimants)|理賠請求人歷程|12h3|K|[反證](#pc18)|版本追溯|claim|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_review_unit_incidents`](#tbl-h_review_unit_incidents)|審理單元與事故歷程|12h3|K|[反證](#pc18)|版本追溯|claim|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_losses`](#tbl-h_losses)|損失歷程|12h4|O|[反證](#pc18)|版本追溯|claim / loss|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_item_losses`](#tbl-h_item_losses)|請求項目與損失歷程|12h4|O|[反證](#pc18)|版本追溯|claim / loss|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_item_evidence`](#tbl-h_item_evidence)|請求項目憑據歷程|12h4|K|[反證](#pc18)|版本追溯|claim|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_review_unit_losses`](#tbl-h_review_unit_losses)|審理單元與損失歷程|12h4|O|[反證](#pc18)|版本追溯|claim / loss|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`reserve_categories`](#tbl-reserve_categories)|準備金類別|13|O|準備|逐筆估列、調整及沖回|claim / reserves|啟用時保留|單欄鍵／核對粒度|1|
+|[`claim_reserve_lines`](#tbl-claim_reserve_lines)|個案賠款準備金明細|13|O|準備|逐筆估列、調整及沖回|claim / reserves|啟用時保留|多候選鍵／核對配對|2|
+|[`reserve_movements`](#tbl-reserve_movements)|準備金異動|13|O|準備|逐筆估列、調整及沖回|claim / reserves|啟用時保留|單欄鍵／核對粒度|1|
+|[`reserve_reversals`](#tbl-reserve_reversals)|準備金沖正|13|O|準備|逐筆估列、調整及沖回|claim / reserves|啟用時保留|多候選鍵／核對粒度|0|
+|[`reserve_denominations`](#tbl-reserve_denominations)|準備金計價|13b|O|[反證](#pc18)|每一準備金明細固定一種計價幣。|claim / reserves|啟用時保留|單欄鍵／核對粒度|1|
+|[`reserve_batches`](#tbl-reserve_batches)|準備金送核批次|13b|O|[反證](#pc18)|每次送核一列，外部控制筆數防止漏行或追加。|claim / reserves|啟用時保留|單欄鍵／核對配對|2|
+|[`reserve_proposals`](#tbl-reserve_proposals)|準備金提案行|13b|O|[反證](#pc18)|每個預定過帳鍵對應一筆原幣異動。|claim / reserves|啟用時保留|單欄鍵／核對配對|1|
+|[`reserve_conversions`](#tbl-reserve_conversions)|準備金換算步驟|13b|O|[反證](#pc18)|每筆提案每一異幣轉換一步。起訖幣由步驟及提案決定。|claim / reserves|啟用時保留|複合鍵／核對配對|0|
+|[`reserve_authorities`](#tbl-reserve_authorities)|準備金審批授權|13b|O|[反證](#pc18)|每份單案授權版本一列，依案件幣控制整批絕對額。|claim / reserves|啟用時保留|單欄鍵／核對配對|1|
+|[`reserve_rulings`](#tbl-reserve_rulings)|準備金批次決議|13b|O|[反證](#pc18)|每批一次決議，改送另開批次。|claim / reserves|啟用時保留|單欄鍵／核對配對|1|
+|[`reserve_receipts`](#tbl-reserve_receipts)|準備金批次回執|13b|O|[反證](#pc18)|每批最多一份成功過帳確認。|claim / reserves|啟用時保留|多候選鍵／核對粒度|0|
+|[`death_findings`](#tbl-death_findings)|身故查證|14|K|查核|區別死亡、功能及生存查證|claim|保留業務紀錄|複合鍵／核對粒度|2|
+|[`death_finding_evidence`](#tbl-death_finding_evidence)|身故查證憑據|14|K|查核|區別死亡、功能及生存查證|claim|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`functional_findings`](#tbl-functional_findings)|失能及長照認定|14|K|查核|區別死亡、功能及生存查證|claim|保留業務紀錄|單欄鍵／核對粒度|3|
+|[`functional_finding_evidence`](#tbl-functional_finding_evidence)|失能及長照認定憑據|14|K|查核|區別死亡、功能及生存查證|claim|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`survival_checks`](#tbl-survival_checks)|生存查證|14|K|查核|區別死亡、功能及生存查證|claim|保留業務紀錄|單欄鍵／核對粒度|3|
+|[`survival_check_evidence`](#tbl-survival_check_evidence)|生存查證憑據|14|K|查核|區別死亡、功能及生存查證|claim|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`medical_encounters`](#tbl-medical_encounters)|就醫紀錄|15|O|05|多段住院依不同時間窗分組|medical / medical|可由 `h_medical_encounters` 與異動序列重建業務值|單欄鍵／核對粒度|8|
+|[`ward_segments`](#tbl-ward_segments)|病房區段|15|O|病房|同次住院跨病房時段|medical / medical|可由 `h_ward_segments` 與異動序列重建業務值|複合鍵／核對粒度|0|
+|[`item_stays`](#tbl-item_stays)|請求項目與住院|15|O|05|多段住院依不同時間窗分組|medical / medical|可由 `h_item_stays` 與異動序列重建業務值|複合鍵／核對配對|0|
+|[`diagnoses`](#tbl-diagnoses)|診斷|15|O|10|診斷更正、撤回及證據版本|medical / medical|啟用時保留|複合鍵／核對粒度|2|
+|[`diagnosis_evidence`](#tbl-diagnosis_evidence)|診斷憑據|15|O|10|確認有無尚未歸版的原件|medical / medical|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`diagnosis_versions`](#tbl-diagnosis_versions)|診斷版本|15|O|10|診斷更正、撤回及證據版本|medical / medical|啟用時保留|多候選鍵／核對粒度|2|
+|[`diagnosis_sources`](#tbl-diagnosis_sources)|診斷版本來源|15|O|10|診斷更正、撤回及證據版本|medical / medical|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`procedures`](#tbl-procedures)|手術及處置|15|O|07|同場次同部位互斥與漏審|medical / medical|可由 `h_procedures` 與異動序列重建業務值|單欄鍵／核對粒度|5|
+|[`assessments`](#tbl-assessments)|臨床評估|15|O|10|量表版本、單項值與採信分開|medical / medical|可由 `h_assessments` 與異動序列重建業務值|單欄鍵／核對粒度|2|
+|[`assessment_metrics`](#tbl-assessment_metrics)|量表指標|15|O|10|量表版本、單項值與採信分開|medical / medical|啟用時保留|複合鍵／核對粒度|2|
+|[`assessment_results`](#tbl-assessment_results)|量測結果|15|O|10|量表版本、單項值與採信分開|medical / medical|可由 `h_assessment_results` 與異動序列重建業務值|複合鍵／核對配對|1|
+|[`incident_windows`](#tbl-incident_windows)|事故時間區間|15a|O|12|保留事故原始時間精度|claim / extensions|啟用時保留|單欄鍵／核對粒度|0|
+|[`procedure_sessions`](#tbl-procedure_sessions)|診療場次|15a|O|07|同場次同部位互斥與漏審|medical / medical|啟用時保留|多候選鍵／核對粒度|1|
+|[`procedure_encounters`](#tbl-procedure_encounters)|處置場次歸屬|15a|O|07|同場次同部位互斥與漏審|medical / medical|保留配對，兩端不能推得|單欄鍵／核對配對|0|
+|[`procedure_sites`](#tbl-procedure_sites)|處置部位|15a|O|07|同場次同部位互斥與漏審|medical / medical|啟用時保留|複合鍵／核對粒度|0|
+|[`medical_receipts`](#tbl-medical_receipts)|醫療收據|16|O|08|原收據跨段就醫及逐行認列|medical / medical|可由 `h_medical_receipts` 與異動序列重建業務值|單欄鍵／核對粒度|2|
+|[`receipt_lines`](#tbl-receipt_lines)|收據明細|16|O|08|原收據跨段就醫及逐行認列|medical / medical|可由 `h_receipt_lines` 與異動序列重建業務值|複合鍵／核對粒度|5|
+|[`receipt_line_encounters`](#tbl-receipt_line_encounters)|收據明細與就醫|16|O|08|原收據跨段就醫及逐行認列|medical / medical|可由 `h_receipt_line_encounters` 與異動序列重建業務值|複合鍵／核對配對|1|
+|[`item_receipt_lines`](#tbl-item_receipt_lines)|請求項目與收據明細|16|O|08|原收據跨段就醫及逐行認列|medical / medical|可由 `h_item_receipt_lines` 與異動序列重建業務值|複合鍵／核對配對|0|
+|[`expense_splits`](#tbl-expense_splits)|費用分攤|16|O|08|原收據跨段就醫及逐行認列|medical / medical|啟用時保留|複合鍵／核對粒度|1|
+|[`h_medical_encounters`](#tbl-h_medical_encounters)|就醫紀錄歷程|16h1|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_ward_segments`](#tbl-h_ward_segments)|病房區段歷程|16h1|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_item_stays`](#tbl-h_item_stays)|請求項目與住院歷程|16h1|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_procedures`](#tbl-h_procedures)|手術及處置歷程|16h1|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_assessments`](#tbl-h_assessments)|臨床評估歷程|16h1|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_assessment_results`](#tbl-h_assessment_results)|量測結果歷程|16h2|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_medical_receipts`](#tbl-h_medical_receipts)|醫療收據歷程|16h2|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_receipt_lines`](#tbl-h_receipt_lines)|收據明細歷程|16h2|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_receipt_line_encounters`](#tbl-h_receipt_line_encounters)|收據明細與就醫歷程|16h2|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_item_receipt_lines`](#tbl-h_item_receipt_lines)|請求項目與收據明細歷程|16h2|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`losses`](#tbl-losses)|損失|17|O|13|區分報損、核損及責任比例|property / loss|可由 `h_losses` 與異動序列重建業務值|單欄鍵／核對配對|5|
+|[`item_losses`](#tbl-item_losses)|請求項目與損失|17|O|13|區分報損、核損及責任比例|property / loss|可由 `h_item_losses` 與異動序列重建業務值|複合鍵／核對配對|0|
+|[`review_unit_losses`](#tbl-review_unit_losses)|審理單元與損失|17|O|13|區分報損、核損及責任比例|property / loss|可由 `h_review_unit_losses` 與異動序列重建業務值|複合鍵／核對配對|0|
+|[`loss_assessment_evidence`](#tbl-loss_assessment_evidence)|定損憑據|17|O|13|區分報損、核損及責任比例|property / loss|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`liability_shares`](#tbl-liability_shares)|賠償責任分攤|17|O|13|區分報損、核損及責任比例|liability / loss|啟用時保留|複合鍵／核對配對|0|
+|[`assessment_cases`](#tbl-assessment_cases)|給付要件認定標的|18|K|10|同次診斷可有多版契約認定|adjudication|保留業務紀錄|多候選鍵／核對粒度|1|
+|[`benefit_eligibility_assessments`](#tbl-benefit_eligibility_assessments)|保險給付要件認定|18|K|10|同次診斷可有多版契約認定|adjudication|保留業務紀錄|單欄鍵／核對粒度|7|
+|[`assessment_relations`](#tbl-assessment_relations)|認定前後關係|18|K|10|同次診斷可有多版契約認定|adjudication|保留業務紀錄|複合鍵／核對粒度|0|
+|[`assessment_evidence`](#tbl-assessment_evidence)|給付要件認定憑據|18|K|10|同次診斷可有多版契約認定|adjudication|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`assessment_diagnoses`](#tbl-assessment_diagnoses)|採信診斷|18|O|10|診斷更正、撤回及證據版本|adjudication / medical|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`assessment_procedures`](#tbl-assessment_procedures)|採信手術|18|O|07|同場次同部位互斥與漏審|adjudication / medical|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`assessment_observations`](#tbl-assessment_observations)|採信量測|18|O|10|量表版本、單項值與採信分開|adjudication / medical|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`benefit_event_groups`](#tbl-benefit_event_groups)|給付事件認定群組|18a|K|05|多段住院依不同時間窗分組|adjudication|保留業務紀錄|單欄鍵／核對配對|4|
+|[`benefit_event_encounters`](#tbl-benefit_event_encounters)|群組就醫明細|18a|O|05|多段住院依不同時間窗分組|adjudication / medical|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`benefit_event_incidents`](#tbl-benefit_event_incidents)|群組事故明細|18a|K|05|多段住院依不同時間窗分組|adjudication|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`benefit_event_procedures`](#tbl-benefit_event_procedures)|群組處置明細|18a|O|07|同場次同部位互斥與漏審|adjudication / medical|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`qualification_intervals`](#tbl-qualification_intervals)|持續資格認定期間|18a|K|10|資格中斷重算與屆滿生存|adjudication|保留業務紀錄|單欄鍵／核對配對|1|
+|[`election_scopes`](#tbl-election_scopes)|互斥給付範圍|18b|O|06|撤回選擇後仍可重播前判|adjudication / coordination|啟用時保留|多候選鍵／核對粒度|2|
+|[`benefit_election_items`](#tbl-benefit_election_items)|給付選項明細|18b|O|06|撤回選擇後仍可重播前判|adjudication / coordination|啟用時保留|複合鍵／核對配對|0|
+|[`benefit_elections`](#tbl-benefit_elections)|給付選擇歷程|18b|O|06|撤回選擇後仍可重播前判|adjudication / coordination|啟用時保留|多候選鍵／核對配對|1|
+|[`other_insurance_coverages`](#tbl-other_insurance_coverages)|其他保險承保資料|18c|O|11|要保先後與同順位比例|adjudication / coordination|啟用時保留|單欄鍵／核對配對|2|
+|[`other_insurance_payments`](#tbl-other_insurance_payments)|其他保險給付紀錄|18c|O|08|通報撤銷後重算他保扣抵|adjudication / coordination|啟用時保留|多候選鍵／核對配對|3|
+|[`other_payment_evidence`](#tbl-other_payment_evidence)|其他給付憑據|18c|O|08|通報撤銷後重算他保扣抵|adjudication / coordination|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`other_payment_expenses`](#tbl-other_payment_expenses)|他保給付費用分攤|18c|O|08|通報撤銷後重算他保扣抵|adjudication / medical|啟用時保留|複合鍵／核對配對|0|
+|[`external_payment_events`](#tbl-external_payment_events)|他保付款事件|18d|O|08|通報撤銷後重算他保扣抵|adjudication / coordination|保留事件順序與當時內容|多候選鍵／核對粒度|1|
+|[`claim_calculations`](#tbl-claim_calculations)|理賠理算|19|K|重算|保留原輸入、知識截點及調整|adjudication|保留業務紀錄|單欄鍵／核對配對|33|
+|[`run_basis_dates`](#tbl-run_basis_dates)|理算基準日|19|K|重算|保留原輸入、知識截點及調整|adjudication|保留業務紀錄|複合鍵／核對配對|0|
+|[`run_coverage_terms`](#tbl-run_coverage_terms)|理算採用承保條件|19|K|04|按屆滿日取年度及保額|adjudication|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`run_clauses`](#tbl-run_clauses)|理算採用條款|19|K|01|固定主附約項次及適用條文|adjudication|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`run_terms`](#tbl-run_terms)|修改條款判斷|19|K|01|固定主附約項次及適用條文|adjudication|保留業務紀錄|複合鍵／核對配對|0|
+|[`run_group_basis`](#tbl-run_group_basis)|團險理算依據|19|K|團險|一次理算只能採認或排除|adjudication|保留業務紀錄|單欄鍵／核對配對|0|
+|[`run_identities`](#tbl-run_identities)|理算採用身分查證|19|K|核身|重號時區分主體與證件|adjudication|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`run_incidents`](#tbl-run_incidents)|理算採用事故|19|K|事故|改判後可還原原事故事實|adjudication|保留配對，兩端不能推得|複合鍵／核對配對|1|
+|[`run_evidence`](#tbl-run_evidence)|理算憑據|19|K|重算|保留原輸入、知識截點及調整|adjudication|保留配對，兩端不能推得|複合鍵／核對配對|3|
+|[`run_assessments`](#tbl-run_assessments)|理算採信認定|19|K|10|同次診斷可有多版契約認定|adjudication|保留業務紀錄|複合鍵／核對配對|0|
+|[`run_coverage_clocks`](#tbl-run_coverage_clocks)|理算保障時點|19a|O|03|區分整體與個別終止時刻|adjudication / extensions|啟用時保留|單欄鍵／核對配對|0|
+|[`run_periods`](#tbl-run_periods)|理算契約期間|19a|K|04|按屆滿日取年度及保額|adjudication|保留配對，兩端不能推得|單欄鍵／核對配對|0|
+|[`run_contract_values`](#tbl-run_contract_values)|理算契約價值|19a|K|價值|追溯估值日與採用價值|adjudication|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`run_event_groups`](#tbl-run_event_groups)|理算事件分組|19a|K|05|多段住院依不同時間窗分組|adjudication|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`run_qualifications`](#tbl-run_qualifications)|理算持續資格|19a|K|10|資格中斷重算與屆滿生存|adjudication|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`run_elections`](#tbl-run_elections)|理算給付選擇|19a|O|06|撤回選擇後仍可重播前判|adjudication / coordination|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`run_pc_facts`](#tbl-run_pc_facts)|理算採用產險事實|19p|O|[反證](#pc18)|每次理算採用的事實各一列。|adjudication / loss|保留配對，兩端不能推得|複合鍵／核對配對|2|
+|[`run_act_exclusions`](#tbl-run_act_exclusions)|理算排除法律行為|19p|O|[反證](#pc18)|每次理算逐筆說明未採候選的依據。|adjudication / loss|啟用時保留|複合鍵／核對配對|0|
+|[`run_object_dates`](#tbl-run_object_dates)|標的採用事故時點|19p|O|[反證](#pc18)|每個理算採用的標的事實與事故版本一列。|adjudication / loss|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`run_fact_changes`](#tbl-run_fact_changes)|理算事實版本|19h|K|[反證](#pc18)|依每次理算與業務基準日固定採用版本。|adjudication|保留業務紀錄|複合鍵／核對配對|0|
+|[`run_fact_checks`](#tbl-run_fact_checks)|理算事實核對|19r|K|[反證](#pc18)|每次理算逐類記載外部清單預期採用集合摘要及查核結果。|adjudication|保留業務紀錄|複合鍵／核對粒度|0|
+|[`run_archives`](#tbl-run_archives)|理算重現封存|19r|K|[反證](#pc18)|每次理算一份執行清單。原件各自按內容雜湊尋址。|adjudication|保留業務紀錄|單欄鍵／核對粒度|0|
+|[`calculation_inputs`](#tbl-calculation_inputs)|理算輸入|20|K|重算|保留原輸入、知識截點及調整|adjudication|保留業務紀錄|複合鍵／核對粒度|2|
+|[`input_evidence`](#tbl-input_evidence)|理算輸入憑據|20|K|重算|保留原輸入、知識截點及調整|adjudication|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`calculation_items`](#tbl-calculation_items)|理算明細|20|K|重算|保留原輸入、知識截點及調整|adjudication|保留業務紀錄|複合鍵／核對粒度|3|
+|[`calculation_prior_awards`](#tbl-calculation_prior_awards)|理算引用的其他項目核定|20|K|改判|輕重度差額與獨立給付分流|adjudication|保留配對，兩端不能推得|複合鍵，另查條件唯一性／核對配對|0|
+|[`calculation_adjustments`](#tbl-calculation_adjustments)|理算調整|20|K|重算|保留原輸入、知識截點及調整|adjudication|保留業務紀錄|複合鍵／核對粒度|0|
+|[`run_expenses`](#tbl-run_expenses)|理算認列費用|20|O|08|原收據跨段就醫及逐行認列|adjudication / medical|啟用時保留|複合鍵／核對配對|0|
+|[`benefit_eligibility_periods`](#tbl-benefit_eligibility_periods)|持續給付資格期間|20|K|10|資格中斷重算與屆滿生存|adjudication|保留業務紀錄|複合鍵／核對粒度|0|
+|[`run_limits`](#tbl-run_limits)|理算限額用量|20|K|09|保留轉正式時不得重扣|adjudication|保留業務紀錄|複合鍵／核對配對|0|
+|[`limit_bases`](#tbl-limit_bases)|限額分攤依據|20|K|09|保留轉正式時不得重扣|adjudication|保留業務紀錄|複合鍵／核對配對|0|
+|[`run_other_payments`](#tbl-run_other_payments)|理算採用他保給付|20a|O|08|通報撤銷後重算他保扣抵|adjudication / coordination|啟用時保留|複合鍵／核對配對|0|
+|[`coordination_shares`](#tbl-coordination_shares)|跨契約責任分攤|20a|O|11|要保先後與同順位比例|adjudication / coordination|啟用時保留|複合鍵／核對配對|0|
+|[`calculation_steps`](#tbl-calculation_steps)|理算運算步驟|20a|K|13|先後次序會改變給付金額|adjudication|保留業務紀錄|複合鍵／核對配對|2|
+|[`step_operands`](#tbl-step_operands)|理算運算元|20a|K|13|同一位置可能需原值或前步結果|adjudication|保留業務紀錄|複合鍵／核對配對|0|
+|[`calculation_segments`](#tbl-calculation_segments)|理算期間明細|20b|K|跨年|同次理算分段取不同條件|adjudication|保留業務紀錄|複合鍵／核對配對|0|
+|[`run_corrections`](#tbl-run_corrections)|理算採用更正|20b|K|年齡|同份更正對不同險種影響不同|adjudication|保留業務紀錄|複合鍵／核對配對|0|
+|[`run_deductibles`](#tbl-run_deductibles)|自負額理算行|20d|K|[反證](#pc18)|每筆共用自負額扣減明細對應一個帳戶。|adjudication|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`review_candidates`](#tbl-review_candidates)|候選手術|21|O|07|同場次同部位互斥與漏審|adjudication / medical|保留配對，兩端不能推得|複合鍵／核對配對|1|
+|[`candidate_results`](#tbl-candidate_results)|候選手術處理結果|21|O|07|同場次同部位互斥與漏審|adjudication / medical|啟用時保留|複合鍵／核對配對|0|
+|[`run_reviews`](#tbl-run_reviews)|理算覆核|21|K|覆核|保留要件、例外與授權軌跡|adjudication|保留業務紀錄|複合鍵／核對粒度|0|
+|[`rule_conclusions`](#tbl-rule_conclusions)|規則建議結果|21|K|覆核|保留要件、例外與授權軌跡|adjudication|保留業務紀錄|單欄鍵／核對配對|1|
+|[`decision_exceptions`](#tbl-decision_exceptions)|例外核准|21|K|覆核|保留要件、例外與授權軌跡|adjudication|保留業務紀錄|單欄鍵／核對配對|0|
+|[`notice_routes`](#tbl-notice_routes)|決定通知途徑|21n|K|[反證](#pc18)|每份通知的每一端點及寄送時間一列。|adjudication|保留業務紀錄|複合鍵／核對配對|0|
+|[`claim_decisions`](#tbl-claim_decisions)|理賠決定|22|K|核賠|已核賠、尚未分配仍可追查|adjudication|保留業務紀錄|多候選鍵／核對粒度|16|
+|[`decision_evidence`](#tbl-decision_evidence)|理賠決定憑據|22|K|核賠|已核賠、尚未分配仍可追查|adjudication|保留業務紀錄|複合鍵／核對配對|0|
+|[`decision_deaths`](#tbl-decision_deaths)|核賠採用身故查證|22|K|查核|記錄核賠及各期採用的查核|adjudication|保留配對，兩端不能推得|單欄鍵／核對配對|0|
+|[`decision_causes`](#tbl-decision_causes)|核賠採用事故原因|22|K|事故|改判後可還原原事故事實|adjudication|保留業務紀錄|複合鍵／核對配對|0|
+|[`decision_findings`](#tbl-decision_findings)|核賠採用失能與長照認定|22|K|查核|記錄核賠及各期採用的查核|adjudication|保留業務紀錄|複合鍵／核對配對|0|
+|[`decision_survival`](#tbl-decision_survival)|核賠採用生存查證|22|K|查核|記錄核賠及各期採用的查核|adjudication|保留配對，兩端不能推得|單欄鍵／核對配對|0|
+|[`decision_losses`](#tbl-decision_losses)|核定損失|22|O|13|區分報損、核損及責任比例|property / loss|啟用時保留|複合鍵／核對配對|2|
+|[`decision_seals`](#tbl-decision_seals)|理賠決定封存|22|K|核賠|已核賠、尚未分配仍可追查|adjudication|保留封存行為|單欄鍵／核對粒度|2|
+|[`decision_notices`](#tbl-decision_notices)|理賠決定通知|22|K|核賠|已核賠、尚未分配仍可追查|adjudication|保留配對，兩端不能推得|複合鍵／核對配對|1|
+|[`limit_movements`](#tbl-limit_movements)|限額異動|22|K|09|保留轉正式時不得重扣|adjudication|保留業務紀錄|複合鍵／核對配對|0|
+|[`limit_holds`](#tbl-limit_holds)|額度預占與保留|22a|O|09|保留轉正式時不得重扣|adjudication / extensions|啟用時保留|多候選鍵／核對配對|1|
+|[`limit_hold_events`](#tbl-limit_hold_events)|額度保留異動|22a|O|09|保留轉正式時不得重扣|adjudication / extensions|保留事件順序與當時內容|複合鍵／核對配對|0|
+|[`coverage_amount_movements`](#tbl-coverage_amount_movements)|承保金額異動|22a|K|14|逐次耗用與復額|adjudication|保留業務紀錄|單欄鍵／核對配對|0|
+|[`decision_effects`](#tbl-decision_effects)|給付引致承保效力異動|22a|O|10|區分核定生效與實付生效|adjudication / extensions|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`allocation_decisions`](#tbl-allocation_decisions)|分配決定|22b|K|失權|原核賠不動，重分保留前版|entitlement|保留業務紀錄|單欄鍵／核對粒度|8|
+|[`allocation_evidence`](#tbl-allocation_evidence)|分配決定憑據|22b|K|失權|原核賠不動，重分保留前版|entitlement|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`allocation_seals`](#tbl-allocation_seals)|分配封存|22b|K|失權|原核賠不動，重分保留前版|entitlement|保留封存行為|單欄鍵／核對粒度|0|
+|[`beneficiary_findings`](#tbl-beneficiary_findings)|給付權利人認定|23|K|失權|原核賠不動，重分保留前版|entitlement|保留業務紀錄|複合鍵／核對配對|2|
+|[`beneficiary_finding_evidence`](#tbl-beneficiary_finding_evidence)|給付權利認定憑據|23|K|失權|原核賠不動，重分保留前版|entitlement|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`benefit_obligations`](#tbl-benefit_obligations)|保險給付義務|23|K|移轉|分清原權利、期別與未付差額|entitlement|保留業務紀錄|多候選鍵／核對粒度|2|
+|[`period_rights`](#tbl-period_rights)|各版給付權利|23|K|移轉|分清原權利、期別與未付差額|entitlement|保留業務紀錄|複合鍵／核對配對|0|
+|[`awarded_benefits`](#tbl-awarded_benefits)|核定給付內容|23|K|移轉|分清原權利、期別與未付差額|entitlement|保留業務紀錄|多候選鍵／核對粒度|2|
+|[`premium_waivers`](#tbl-premium_waivers)|保費豁免|23|O|豁免|應豁免與實際執行分開|entitlement / finance|啟用時保留|複合鍵／核對粒度|1|
+|[`waiver_events`](#tbl-waiver_events)|豁免狀態異動|23|O|豁免|應豁免與實際執行分開|entitlement / finance|保留事件順序與當時內容|複合鍵／核對配對|0|
+|[`fund_redemptions`](#tbl-fund_redemptions)|基金贖回|23|O|贖回|未見贖回條款，確認交易系統是否已完整留存|entitlement / finance|啟用時保留|單欄鍵／核對粒度|0|
+|[`security_interests`](#tbl-security_interests)|標的擔保權|23a|O|15|抵押權人優先於被保險人|liability / loss|啟用時保留|單欄鍵／核對配對|1|
+|[`priority_settlements`](#tbl-priority_settlements)|優先清償明細|23a|O|15|抵押權人優先於被保險人|liability / loss|啟用時保留|複合鍵／核對配對|0|
+|[`benefit_installments`](#tbl-benefit_installments)|保險給付期次|24|K|移轉|分清原權利、期別與未付差額|entitlement|保留業務紀錄|多候選鍵／核對配對|4|
+|[`installment_survival`](#tbl-installment_survival)|期次生存查證|24|K|查核|記錄核賠及各期採用的查核|entitlement|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`installment_findings`](#tbl-installment_findings)|期次失能與長照認定|24|K|查核|記錄核賠及各期採用的查核|entitlement|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`installment_events`](#tbl-installment_events)|期次付款管制|24|K|移轉|分清原權利、期別與未付差額|entitlement|保留事件順序與當時內容|複合鍵／核對配對|0|
+|[`benefit_allocations`](#tbl-benefit_allocations)|給付權利人分配明細|24|K|移轉|分清原權利、期別與未付差額|entitlement|保留業務紀錄|多候選鍵／核對配對|8|
+|[`settlement_adjustments`](#tbl-settlement_adjustments)|給付結算調整|24|K|結算|核准餘額與後續付款分開|settlement|保留業務紀錄|複合鍵／核對粒度|2|
+|[`late_interest_calculations`](#tbl-late_interest_calculations)|遲延利息理算|25|K|利息|停計、部分付款與溢息返還|settlement|保留業務紀錄|多候選鍵／核對配對|3|
+|[`interest_suspensions`](#tbl-interest_suspensions)|停計期間|25|K|利息|停計、部分付款與溢息返還|settlement|保留業務紀錄|複合鍵／核對配對|0|
+|[`interest_segments`](#tbl-interest_segments)|計息區段|25|K|利息|停計、部分付款與溢息返還|settlement|保留業務紀錄|複合鍵／核對粒度|0|
+|[`late_interest_decisions`](#tbl-late_interest_decisions)|遲延利息核定|25|K|利息|停計、部分付款與溢息返還|settlement|保留業務紀錄|單欄鍵，另查條件唯一性／核對配對|0|
+|[`offset_debts`](#tbl-offset_debts)|可抵銷債權|25a|O|抵銷|跨項抵銷不能超出債權餘額|settlement / finance|啟用時保留|多候選鍵／核對配對|1|
+|[`offset_applications`](#tbl-offset_applications)|債權抵銷明細|25a|O|抵銷|跨項抵銷不能超出債權餘額|settlement / finance|啟用時保留|複合鍵／核對配對|0|
+|[`settlements`](#tbl-settlements)|結算核准|25a|K|結算|核准餘額與後續付款分開|settlement|保留業務紀錄|單欄鍵／核對粒度|1|
+|[`settlement_items`](#tbl-settlement_items)|結算明細|25a|K|結算|核准餘額與後續付款分開|settlement|保留業務紀錄|複合鍵／核對配對|1|
+|[`settlement_authorizations`](#tbl-settlement_authorizations)|結算調整授權|26|K|結算|核准餘額與後續付款分開|settlement|保留業務紀錄|單欄鍵／核對配對|1|
+|[`fx_confirmations`](#tbl-fx_confirmations)|匯率確認|26|O|換匯|保存匯率與進位依據|payment / finance|啟用時保留|單欄鍵／核對配對|0|
+|[`payment_instructions`](#tbl-payment_instructions)|付款指示|26|K|匯款|合併、拆付、失敗與退匯|payment|保留業務紀錄|多候選鍵／核對粒度|5|
+|[`instruction_lines`](#tbl-instruction_lines)|付款指示明細|26|K|匯款|合併、拆付、失敗與退匯|payment|保留指示分項，總額無法拆回|複合鍵／核對配對|1|
+|[`payment_events`](#tbl-payment_events)|付款狀態異動|26|K|匯款|合併、拆付、失敗與退匯|payment|保留事件順序與當時內容|複合鍵／核對粒度|0|
+|[`payouts`](#tbl-payouts)|實際付款|26|K|匯款|合併、拆付、失敗與退匯|payment|保留業務紀錄|多候選鍵／核對配對|2|
+|[`payout_lines`](#tbl-payout_lines)|實付明細|26|K|匯款|合併、拆付、失敗與退匯|payment|保留實付歸屬，總額無法拆回|複合鍵／核對配對|3|
+|[`payout_reversals`](#tbl-payout_reversals)|付款沖正|26|K|匯款|合併、拆付、失敗與退匯|payment|保留業務紀錄|多候選鍵／核對粒度|0|
+|[`interest_returns`](#tbl-interest_returns)|溢付利息收回|26|K|利息|停計、部分付款與溢息返還|settlement|保留業務紀錄|單欄鍵／核對粒度|0|
+|[`payout_effects`](#tbl-payout_effects)|實付引致承保效力異動|26a|O|10|區分核定生效與實付生效|payment / extensions|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`joint_instruments`](#tbl-joint_instruments)|聯名支付工具|26b|K|[反證](#pc18)|每一聯名指示登錄一次，首位收款人沿用付款指示。|payment|保留業務紀錄|多候選鍵／核對粒度|1|
+|[`instrument_copayees`](#tbl-instrument_copayees)|共同收款人|26b|K|[反證](#pc18)|每位額外具名人一列，不配置付款金額。|payment|保留業務紀錄|複合鍵／核對配對|0|
+|[`claim_recoveries`](#tbl-claim_recoveries)|理賠回收|27|K|追收|追收來源、回款及解除逐筆核對|recovery|保留業務紀錄|單欄鍵／核對配對|3|
+|[`decision_recoveries`](#tbl-decision_recoveries)|改判追收|27|K|追收|追收來源、回款及解除逐筆核對|recovery|保留配對，兩端不能推得|單欄鍵／核對配對|0|
+|[`recovery_sources`](#tbl-recovery_sources)|追收來源|27|K|追收|追收來源、回款及解除逐筆核對|recovery|保留業務紀錄|複合鍵／核對配對|1|
+|[`decision_offsets`](#tbl-decision_offsets)|改判沖減|27|K|移轉|分清原權利、期別與未付差額|entitlement|保留配對，兩端不能推得|複合鍵／核對配對|1|
+|[`collection_authorities`](#tbl-collection_authorities)|代領授權|27|O|代領|授權收款人可不同於權利人|payment / finance|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`recovery_releases`](#tbl-recovery_releases)|追收沖銷|27|K|追收|追收來源、回款及解除逐筆核對|recovery|保留業務紀錄|複合鍵／核對配對|0|
+|[`recovery_receipts`](#tbl-recovery_receipts)|理賠回收款實收|27|K|追收|追收來源、回款及解除逐筆核對|recovery|保留業務紀錄|單欄鍵／核對粒度|1|
+|[`recovery_applications`](#tbl-recovery_applications)|回收款分攤|27|K|追收|追收來源、回款及解除逐筆核對|recovery|保留業務紀錄|複合鍵／核對配對|0|
+|[`entitlement_transfers`](#tbl-entitlement_transfers)|未付權利移轉明細|27a|K|移轉|分清原權利、期別與未付差額|entitlement|保留業務紀錄|複合鍵／核對配對|0|
+|[`change_reviews`](#tbl-change_reviews)|異動複查來源|27h|K|[反證](#pc18)|同一次複查可合併多項更正。|claim|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`replay_attempts`](#tbl-replay_attempts)|核賠重算驗證|27r|K|[反證](#pc18)|保留成功、原件缺失與重算不符的每次紀錄。|claim|保留業務紀錄|單欄鍵／核對配對|0|
+|[`journal_entries`](#tbl-journal_entries)|會計分錄|28|E|帳務|借貸平衡與原分錄核對|accounting|向權威來源取得|多候選鍵／核對粒度|1|
+|[`journal_lines`](#tbl-journal_lines)|分錄明細|28|E|帳務|借貸平衡與原分錄核對|accounting|向權威來源取得|複合鍵／核對粒度|0|
+|[`review_cases`](#tbl-review_cases)|審查事項|28|K|申覆|原判、維持與取代皆留痕|claim|保留業務紀錄|單欄鍵／核對粒度|3|
+|[`review_evidence`](#tbl-review_evidence)|審查憑據|28|K|申覆|原判、維持與取代皆留痕|claim|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`review_decisions`](#tbl-review_decisions)|審查所涉原決定|28|K|申覆|原判、維持與取代皆留痕|claim|保留配對，兩端不能推得|單欄鍵／核對配對|1|
+|[`review_outcomes`](#tbl-review_outcomes)|審查結論|28|K|申覆|原判、維持與取代皆留痕|claim|保留業務紀錄|單欄鍵／核對配對|0|
 
 
 <a id="dict-1"></a>
@@ -16209,6 +16298,7 @@ create index ix_revision_evidence_evidence_id on revision_evidence (evidence_id)
 create index ix_review_decisions_decision_id on review_decisions (decision_id);
 create index ix_run_expenses_receipt_ref on run_expenses (receipt_ref, line_no, encounter_id);
 create index ix_run_limits_account_ref on run_limits (account_ref);
+create index ix_prior_source15 on calculation_prior_awards (source_decision_id,run_id);
 create index ix_recovery_sources_payment_ref on recovery_sources (payment_ref, allocation_id);
 create index ix_collection_authorities_evidence_id on collection_authorities (evidence_id);
 create index ix_benefit_occurrences_basis_id on benefit_occurrences (basis_id);
@@ -17016,7 +17106,10 @@ begin
     raise exception 'Terminal failure or cancellation';
   end if;
   if tg_table_name='payment_events' then
-    if new.event_no <> (select coalesce(max(event_no),0)+1 from payment_events
+    if not isfinite(new.occurred_at)
+           or exists(select 1 from payment_events e where e.instruction_id=new.instruction_id
+                     and e.occurred_at>new.occurred_at)
+           or new.event_no <> (select coalesce(max(event_no),0)+1 from payment_events
               where instruction_id=new.instruction_id)
       or (new.state_code in ('FAILED','CANCELLED') and new.reason is null) then
       raise exception 'Invalid payment sequence or missing reason';
@@ -17807,7 +17900,12 @@ begin
   select state_code,event_no,occurred_at into previous_state,seq,latest_time
   from claim_events where claim_id=cid order by event_no desc limit 1;
   if tg_table_name='claim_events' then
-    if new.event_no<>coalesce(seq,0)+1 or new.occurred_at<latest_time or
+    if new.state_code='CLOSED' and exists(
+         select 1 from review_unit_events e join claim_review_units u using(review_unit_id)
+         where u.claim_id=cid and e.occurred_at>new.occurred_at) then
+         raise exception 'Claim closes before unit event';
+     end if;
+     if not isfinite(new.occurred_at) or new.event_no<>coalesce(seq,0)+1 or new.occurred_at<latest_time or
       (coalesce(previous_state='CLOSED',false)<>(new.state_code='REOPENED')) or
       (new.state_code='REOPENED' and new.reason is null) then
       raise exception 'Invalid claim sequence or reopening';
@@ -17821,7 +17919,14 @@ begin
     end if;
   end if;
   if tg_table_name='review_unit_events' then
-    select state_code,event_no,occurred_at into previous_state,seq,latest_time
+     if not isfinite(new.occurred_at) or not exists(
+         select 1 from claim_events e where e.claim_id=cid
+          and (e.event_no=1 or e.state_code='REOPENED') and e.occurred_at<=new.occurred_at
+          and not exists(select 1 from claim_events x where x.claim_id=cid
+                         and x.state_code='REOPENED' and x.event_no>e.event_no)) then
+         raise exception 'Unit event outside open claim period';
+     end if;
+     select state_code,event_no,occurred_at into previous_state,seq,latest_time
     from review_unit_events where review_unit_id=new.review_unit_id order by event_no desc limit 1;
     if new.event_no<>coalesce(seq,0)+1 or new.occurred_at<latest_time
       or (new.state_code='NOT_APPLICABLE' and exists(select 1 from claim_calculations r join claim_decisions d using(run_id) where r.review_unit_id=new.review_unit_id))
@@ -17889,7 +17994,7 @@ begin
         where a.claim_decision_id=d.decision_id and z.sealed_at<=new.occurred_at
         and not exists(select 1 from allocation_decisions y where y.prior_allocation_decision_id=a.allocation_decision_id)))
        and not exists(select 1 from review_unit_events h where h.review_unit_id=eid and h.state_code='REOPENED'
-       and h.event_no<new.event_no and h.occurred_at>d.decided_at and h.reopen_kind='REASSESS'))
+       and h.event_no<new.event_no and h.occurred_at>=d.decided_at and h.reopen_kind='REASSESS'))
       or (new.state_code='NOT_APPLICABLE' and exists(select 1 from v_active_links where review_unit_id=eid)) then
       raise exception 'Missing determination or improper exclusion';
     end if;
@@ -18435,14 +18540,14 @@ begin
   if tg_table_name='review_outcomes' then
     if not exists(select 1 from review_evidence x join evidence_records y using(evidence_id)
            where x.review_id=new.review_id and y.received_at<=new.closed_at)
-      or exists(select 1 from review_cases c where c.review_id=new.review_id and c.review_kind='APPEAL'
+      or exists(select 1 from review_cases c where c.review_id=new.review_id and (c.review_kind='APPEAL' or new.replacement_id is not null or new.result_code='REVISED')
        and (new.result_code not in ('UPHELD','REVISED')
         or (new.result_code='REVISED')<>(new.replacement_id is not null)
         or (new.replacement_id is not null and not exists(select 1 from review_decisions x
          join claim_decisions d on d.prior_decision_id=x.decision_id join decision_seals s on s.decision_id=d.decision_id
          where x.review_id=c.review_id and d.decision_id=new.replacement_id
          and d.decided_at>=c.opened_at and s.sealed_at<=new.closed_at)))) then
-      raise exception 'Incomplete appeal outcome or supporting evidence';
+      raise exception 'Invalid review replacement or supporting evidence';
     end if;
   elsif tg_table_name in ('review_evidence','review_decisions') then
     if exists(select 1 from review_outcomes where review_id=new.review_id) then raise exception 'Review sealed'; end if;
@@ -20272,9 +20377,20 @@ create view claim.v_change_paths22 with (security_invoker=true) as
  select * from path;
 create function claim.as_of22(day_on date,known_at timestamptz) returns setof claim.fact_changes
  language sql stable set search_path from current as $$
+ with recursive superseded(id) as (
+   select prior_id from fact_changes where prior_id is not null and effective_on<=day_on and recorded_at<=known_at
+   union select c.prior_id from superseded s join fact_changes c on c.change_id=s.id where c.prior_id is not null)
  select f.* from fact_changes f where f.effective_on<=day_on and f.recorded_at<=known_at
- and not exists(select 1 from v_change_paths22 p join fact_changes n on n.change_id=p.descendant
- where p.ancestor=f.change_id and n.effective_on<=day_on and n.recorded_at<=known_at)
+ and not exists(select 1 from superseded s where s.id=f.change_id)
+$$;
+create function claim.visible_fact15(k uuid,day_on date,known_at timestamptz) returns boolean
+ language sql stable set search_path from current as $$
+ with recursive successors(id) as (
+   select change_id from fact_changes where prior_id=k
+   union select c.change_id from successors s join fact_changes c on c.prior_id=s.id)
+ select exists(select 1 from fact_changes where change_id=k and effective_on<=day_on and recorded_at<=known_at)
+ and not exists(select 1 from successors s join fact_changes f on f.change_id=s.id
+                where f.effective_on<=day_on and f.recorded_at<=known_at)
 $$;
 create function bind22() returns trigger language plpgsql set search_path from current as $$
 declare r record;
@@ -20284,7 +20400,8 @@ begin
   or exists(select 1 from claim_decisions where run_id=r.run_id)
   or exists(select 1 from run_archives where run_id=r.run_id)
   or not has_payload22(new.change_id)
-  or not exists(select 1 from as_of22(new.used_on,r.knowledge_at) f where f.change_id=new.change_id and operation<>'REVOKE')
+  or not visible_fact15(new.change_id,new.used_on,r.knowledge_at)
+   or exists(select 1 from fact_changes f where f.change_id=new.change_id and f.operation='REVOKE')
   or exists(select 1 from change_sources c where c.change_id=new.change_id
    and not exists(select 1 from run_evidence e where e.run_id=new.run_id and e.evidence_id=c.evidence_id))
  then raise exception 'Unusable or frozen version'; end if;
@@ -20312,7 +20429,8 @@ begin
   or exists(select 1 from run_fact_changes x join h_claim_review_units u using(change_id)
     where x.run_id=r.run_id and u.review_unit_id<>r.review_unit_id)
   or exists(select 1 from run_fact_changes x where x.run_id=r.run_id and
-   (not exists(select 1 from as_of22(x.used_on,r.knowledge_at) f where f.change_id=x.change_id and operation<>'REVOKE')
+   (not visible_fact15(x.change_id,x.used_on,r.knowledge_at)
+   or exists(select 1 from fact_changes f where f.change_id=x.change_id and f.operation='REVOKE')
     or exists(select 1 from change_sources c where c.change_id=x.change_id and not exists(
      select 1 from run_evidence e where e.run_id=x.run_id and e.evidence_id=c.evidence_id))))
  then raise exception 'Missing unit basis or invalid version'; end if;
@@ -20336,7 +20454,7 @@ begin
       where x.run_id=k and h.encounter_id=e.encounter_id))
     or exists(select 1 from run_fact_changes x join h_medical_encounters h using(change_id)
      join h_ward_segments w on w.encounter_id=h.encounter_id
-     where x.run_id=k and exists(select 1 from as_of22(x.used_on,r.knowledge_at) a where a.change_id=w.change_id)
+     where x.run_id=k and visible_fact15(w.change_id,x.used_on,r.knowledge_at)
       and not exists(select 1 from run_fact_changes z where z.run_id=k and z.change_id=w.change_id and z.used_on=x.used_on))))
  then raise exception 'Missing encounter or ward segment version'; end if;
  if exists(select 1 from run_expenses e where e.run_id=k and not exists(
@@ -20639,8 +20757,11 @@ create view claim.v_unit_edges23 with (security_invoker=true) as
  union select r.review_unit_id,'D',d.deductible_id::text from claim_calculations r join run_deductibles d using(run_id)
  union select r.review_unit_id,'D',d.deductible_id::text from claim_calculations r join run_coverage_terms t using(run_id)
  join deductible_terms d using(coverage_term_id))
- select a.review_unit_id src,b.review_unit_id dst,a.k reason from pools a join pools b using(k,ref)
- where a.review_unit_id<>b.review_unit_id
+ , hubs as (
+ select review_unit_id,k,first_value(review_unit_id) over (partition by k,ref order by review_unit_id) as hub
+ from pools where ref is not null)
+ select review_unit_id src,hub dst,k reason from hubs where review_unit_id<>hub
+ union select hub,review_unit_id,k from hubs where review_unit_id<>hub
  union select a.review_unit_id,b.review_unit_id,'POLICY' from claim_review_units a join policy_claims x on x.claim_id=a.claim_id
  join policy_relationships p on x.policy_id in (p.source_id,p.target_id)
  join policy_claims y on y.policy_id in (p.source_id,p.target_id) and y.policy_id<>x.policy_id
@@ -20808,7 +20929,10 @@ $$;
 create trigger related22 before insert on change_reviews for each row execute function check_impact22();
 create view claim.v_review_deltas22 with (security_invoker=true) as
  select r.review_id,d.decision_id,o.result_code,o.replacement_id,
- n.cash_entitlement-d.cash_entitlement as entitlement_change
+ case when n.decision_id is not null then
+   (case when n.decision_code='DENIED' then 0 else n.cash_entitlement end)
+   - (case when d.decision_code='DENIED' then 0 else d.cash_entitlement end)
+ end as entitlement_change
  from review_decisions r join claim_decisions d using(decision_id)
  left join review_outcomes o using(review_id) left join claim_decisions n on n.decision_id=o.replacement_id
  where exists(select 1 from change_reviews x where x.review_id=r.review_id);
@@ -20816,6 +20940,7 @@ create trigger apply22 after insert on h_parties for each row execute function p
 create trigger guard22 before insert or update or delete on parties for each row execute function projection_guard22();
 create trigger apply22 after insert on h_persons for each row execute function project22('party','persons','VERSIONED','party_id');
 create trigger guard22 before insert or update or delete on persons for each row execute function projection_guard22();
+create index ix_h_party_identifiers15 on h_party_identifiers (party_id,identifier_scheme,identifier_value);
 create trigger apply22 after insert on h_party_identifiers for each row execute function project22('party','party_identifiers','LINK','party_id,identifier_scheme,identifier_value');
 create trigger guard22 before insert or update or delete on party_identifiers for each row execute function projection_guard22();
 create trigger apply22 after insert on h_claim_submissions for each row execute function project22('claim','claim_submissions','VERSIONED','submission_id');
@@ -20856,8 +20981,10 @@ create trigger apply22 after insert on h_item_evidence for each row execute func
 create trigger guard22 before insert or update or delete on item_evidence for each row execute function projection_guard22();
 create trigger apply22 after insert on h_review_unit_losses for each row execute function project22('property','review_unit_losses','LINK','review_unit_id,loss_id');
 create trigger guard22 before insert or update or delete on review_unit_losses for each row execute function projection_guard22();
+create index ix_h_medical_encounters15 on h_medical_encounters (encounter_id);
 create trigger apply22 after insert on h_medical_encounters for each row execute function project22('medical','medical_encounters','VERSIONED','encounter_id');
 create trigger guard22 before insert or update or delete on medical_encounters for each row execute function projection_guard22();
+create index ix_h_ward_segments15 on h_ward_segments (encounter_id,started_at);
 create trigger apply22 after insert on h_ward_segments for each row execute function project22('medical','ward_segments','VERSIONED','encounter_id,started_at');
 create trigger guard22 before insert or update or delete on ward_segments for each row execute function projection_guard22();
 create trigger apply22 after insert on h_item_stays for each row execute function project22('medical','item_stays','LINK','item_id,encounter_id');
