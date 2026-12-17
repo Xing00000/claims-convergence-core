@@ -1,6 +1,6 @@
-# 通用人身保險、財產保險與責任保險理賠模型 v0.0.21
+# 通用人身保險、財產保險與責任保險理賠模型 v0.0.22
 
-PostgreSQL 16 · 294 張表 · 1183 個實體欄位 · 151 個明建索引 · 84 個檢視表
+PostgreSQL 16 · 332 張表 · 1333 個實體欄位 · 153 個明建索引 · 87 個檢視表
 
 [本版修正與反證](#pc18) · [領域與選配](#domains17) · [最小化推導](#minimal16) · [收斂與反證](#audit15) · [理算、分配與付款](#money14) · [實際條款反推](#corpus13) · [保單、條款與保額](#contract12) · [多次認定與差額給付](#history11) · [保險專業詞彙](#terms) · [通用更新鎖](#locking) · [憑據串接](#evidence) · [保險標的](#subjects) · [給付範圍](#rules) · [組織與團險](#org) · [中英表名對照](#table-index) · [關係圖](#erd) · [逐欄字典](#fields) · [正規化](#fd) · [驗收案例](#checks) · [完整 DDL](#ddl)
 
@@ -10,7 +10,7 @@ PostgreSQL 16 · 294 張表 · 1183 個實體欄位 · 151 個明建索引 · 84
 
 **圖表導覽**　[流程總覽](#overview) · [契約與給付項目](#contract-map) · [分圖索引](#erd) · [欄位字典](#fields)
 
-**詞彙基準 0.0.9，設計版 0.0.21**　兩版共用下表。讀取時先確定保險契約約定、法域與險種，再選對應概念。「模型」表示本系統為區分業務階段所採的名稱。詞典提供概念，資料表名稱及鍵由本模型定義。中文以台灣保險實務為主要讀者，個別法域規則不寫死在通用 DDL。
+**詞彙基準 0.0.9，設計版 0.0.22**　兩版共用下表。讀取時先確定保險契約約定、法域與險種，再選對應概念。「模型」表示本系統為區分業務階段所採的名稱。詞典提供概念，資料表名稱及鍵由本模型定義。中文以台灣保險實務為主要讀者，個別法域規則不寫死在通用 DDL。
 
 ### 查證來源
 
@@ -150,7 +150,57 @@ PostgreSQL 16 · 294 張表 · 1183 個實體欄位 · 151 個明建索引 · 84
 B2 申訴改判時，新增 B2 認定與理算，沿用 B1，透過 prior_decision_id 串接原理賠決定。診斷 D1、A 和 C 全部維持原樣。待補件時保留未核定審理單元，不用拒賠代替。已確認的事實若更正，另存新來源版本並保留當時快照。
 
 <a id="pc18"></a>
-## v0.0.21　聯名付款、準備金送核與歷史重現
+## v0.0.22　事實更正、版本採用與影響分析
+
+**BR-54　[異動](#fig-2h)與現況分離。** 每個 h_ 表保存其對應實體每次完整的強型別內容。原表供既有查詢、外鍵及業務檢核使用，僅投影最近登錄的內容。保單、案件、憑據來源及憑據類型不建立這套歷程。保單號碼與條款版本維持原規則。診斷與事故認定沿用 diagnosis_versions 及 incident_revisions。財務更正仍須另立差額或沖正。
+
+|順序|SERIALIZABLE 交易內的操作與拒絕條件|
+|---|---|
+|一|先寫 fact_changes，entity_name 填原表名。ASSERT 初登無前版。其餘指定唯一前版，禁止分叉。登錄時間由資料庫覆寫，actor_ref 應由身分驗證服務提供。|
+|二|同交易寫 change_sources。除初登外至少一份依據，不能晚於異動。內容寫入後禁止補掛。|
+|三|再寫同鍵 h_ 明細。CORRECT 保持原主鍵，REISSUE 用於同一事實換發新鍵，例如已引用的量測改由新評估鍵重發。新一次實際評估應另行 ASSERT。新鍵保留舊列供原引用使用，業務讀取須查版本。|
+|四|關聯按完整欄位 REVOKE 或 RESTORE，不可覆寫。改掛先撤舊再建新。歷程永不刪除，撤銷僅移除現況投影。已凍結的審理範圍改開替代單元，已分攤收據另發新憑證及分攤，維持舊外鍵。|
+|五|資料庫檢查前版、內容類別、現況規則及完整性。衝突整筆回滾，重新讀取後重試。一般服務禁止建觸發器、停用約束、TRUNCATE 及直接變更投影。觸發深度防誤寫，權限另由部署控管。|
+
+**BR-55　[雙時間與採用](#fig-19h)。** claim.as_of22(業務日, 知識截止) 每條鏈取兩個截止點都符合的最後一版，REVOKE 表示當時已撤銷，取有效清單須在選版後排除。effective_on 是這次異動開始影響的日期，更正原有錯誤須追溯至受影響的最早日期。若更動起日涉及多個原有效區段，逐段補登。住院起訖等事實期間仍依內容欄位判斷。recorded_at 為資料庫寫入時刻，無法推算當時其他連線的交易可見性。精確重現以已封存的引用為準。
+
+先登 run_evidence，再以 run_fact_changes 逐項固定已採用的異動與適用日。首次覆核或決定後禁止追加。授權與核賠必查單元及基準日有效的單元求償人、事故、到期事件和申請配對。費用須能在同日查得收據、行、就診及配對。採用量測或處置須有對應版本。其他依條款選取的身分、病房、標的及間接來源由服務列足，禁止用今天的投影重播。
+
+**BR-56　[影響分析](#fig-27h)。** claim.v_impacted_decisions22 由異動反查採用各前版的核賠，再沿 calculation_prior_awards 遞迴查找引用原決定的下游項目。診斷及事故新版本也列出候選。未曾被舊案採用的新證據由承辦人登錄 change_scopes，納入當時尚未知悉的舊理算。清單供複查，包含被取代與未封存決定。ever_paid 表示曾有實付行，沖正後仍為真。
+
+CHANGE 候選經 review_cases、review_decisions、change_reviews 交辦，診斷及事故沿用 review_evidence。重審另建理算及決定，利息逐項重算。claim.v_review_deltas22 每次異動複查一列，取代決定減原決定的現金權利，缺金額保留空值。應付與溢付另查 v_allocation_balance、退匯及抵銷，負差額須另審追收權。相同決定涉及多次複查不可累加差額。
+
+### 靜態驗收案例
+
+- 1 月 10 日登錄住院 5 日，20 日追溯更正為 8 日。15 日理算仍採 5 日，25 日可採 8 日。每日 1,000 元時權利差額為 3,000 元。原付款保留。
+- 收據從甲院改掛乙院，先撤甲再建乙。撤甲須列原配對，不能以乙的鍵撤甲。撤銷空窗無有效配對。原關聯已分攤時改走換發。
+- 同一事實兩次更正，直接採用原版的 A 及引用 A 的 B 都要列入。兩個項目共用的原始證據不代表兩者必然改判。兩次更正合併複查仍只計一次差額。
+- 空庫建置。舊版缺少前值時依原始憑據重建可證明的版本，無依據的舊案保留原快照並標註缺口，不偽造登錄時刻。歷史回灌須另設受控移轉程序。
+
+以下規格可獨立驗證，版本順序依登錄時間，撤銷後不回退至已失效的舊版。
+
+```python
+def as_of22(events, day, cutoff):
+    allowed = [value for start, recorded, value in events
+               if start <= day and recorded <= cutoff]
+    return allowed[-1] if allowed else None
+
+stay22 = [(1,10,5), (1,20,8)]
+assert as_of22(stay22,1,15) == 5 and as_of22(stay22,1,25) == 8
+link22 = [(1,10,'A'), (1,20,None), (2,25,'A')]
+assert as_of22(link22,1,30) is None and as_of22(link22,2,30) == 'A'
+
+def downstream22(initial, edges):
+    reached = set(initial)
+    while True:
+        more = {b for a,b in edges if a in reached} - reached
+        if not more: return reached
+        reached.update(more)
+
+assert downstream22({'A'}, [('A','B'),('B','C'),('A','C'),('E','F')]) == {'A','B','C'}
+```
+
+### 聯名付款、準備金送核與歷史重現
 
 **BR-51　求償日期反證。** 同一求償在 1 月 3 日及 9 日有兩筆 DEMAND，兩筆均已知。只採後者不得授權。兩筆都有效時最早日是 3 日。若 3 日那筆代理權無效，先採有效行為，再以 run_act_exclusions 連結本次 run_evidence 及理由，最早日才可改為 9 日。全排除仍不符合必備條件。NOTICE、RECEIPT 分開核對。
 
@@ -379,6 +429,8 @@ def build_profile(ddl, disabled=(), approved_rules=()):
     if 'reserves' in off:
         sql=re.sub(r'(?ms)^-- BEGIN RES21.*?^-- END RES21\n','',sql)
         sql=re.sub(r'(?m)^-- 13b .*\n','',sql)
+    if 'medical' in off:
+        sql=re.sub(r'(?ms)^-- BEGIN MED22.*?^-- END MED22\n','',sql)
     def adapter(m):
         if m[1] not in gone: return m[0]
         fields=re.findall(r'^ +(\w+) +(uuid|text|integer|bigint|boolean|timestamptz|date|time|numeric\(\d+, *\d+\))(?= |,|\n|$)',gone[m[1]],re.M)
@@ -501,7 +553,7 @@ assert earlier(2,1) and not earlier(2,2) and not earlier(2,3)
 |結算|先配置批次 UUID，在同一交易寫入所有明細，明細對主檔的外鍵延至提交檢查。再用獨立的 INSERT 寫入核准主檔，此時逐行重讀餘額，確認無在途款、分配最新且已封存。空批次、缺主檔或核准後補行均拒絕。之後另發指令，付款再驗最新批次與餘額。|
 |外鍵|移除 8 條已由非空複合鍵保障的直接引用，涉及審理單元、量表觀察、候選手術結果、逐期權利、付款指令行及追收釋放。候選手術一旦指派，須當下符合相同案件與給付項次。|
 
-**部署責任**　DDL 末尾的 manifest 逐表列出 K 核心 139、S 共用憑證 3、E 外部權威的本地投影 58、O 依商品啟用 94。保單、主體、規則及總帳的歷史鍵留在本地，團險保留組織與單位。預設建置完整模型，精簡部署依 BR-36 產出新建腳本。寫入鎖與單純新增時的隔離檢查共用清單產生，特殊事件另列。新建請在空白資料庫 依序完整執行，既有資料庫另需遷移。
+**部署責任**　DDL 末尾的 manifest 逐表列出 K 核心 163、S 共用憑證 3、E 外部權威的本地投影 58、O 依商品啟用 108。保單、主體、規則及總帳的歷史鍵留在本地，團險保留組織與單位。預設建置完整模型，精簡部署依 BR-36 產出新建腳本。寫入鎖與單純新增時的隔離檢查共用清單產生，特殊事件另列。新建請在空白資料庫 依序完整執行，既有資料庫另需遷移。
 
 **反證範圍**　下方 Python 3 範例對應[原條款案例](#accept13)，共 15 組及四個移轉、抵銷與更正情境。固定樣例核對公式與邊界，詳見各案例的原文、假設及人工判斷。條款服務仍須驗證適用對象、等待期、憑據、除外與時序。靜態驗算未連線資料庫，不能證明併發、觸發器執行或服務整合通過。
 
@@ -693,7 +745,7 @@ flowchart TD
 4. 核定前將兩個適用檢視表對應的鍵分別寫入兩張採用表。資料庫比對完整集合，包含拒賠。核給另須有主給付條文、適用承保條件及每項採用批單的有效條文。未生效或已終止時可按事證拒賠。服務依條款選定各範圍的適用數值，將結果與憑據列入理算輸入。同一金額類別同時有共用值和特約值時禁止直接加總，優先序不明時停止核給。金額完整性、增額等待期、分層給付及匯率由規則服務核對。
 5. 團險按成員及給付項次維護個別約定，搭配加保資格與單位方案。採用批單的金額以該批單的共用、條款或標的層級保存。專屬某給付的改額登錄於被修改的承保項目。相同保單的跨項扣抵沿用穩定事由及承保對象，仍須驗證來源決定、幣別與條款。不同保單的責任與已付金額走 BR-32 的他保查證。
 
-**資料轉換**　0.0.21 是新建腳本。移轉舊資料時先按發號範圍核對保單號碼，再建立保單 UUID 與原各版的對照。依原始投保及批改明細確認承保項次與條款沿革，再補登效期、保額、憑據及歷史理算引用。舊資料只有約定參照時不能推算保額，缺失部分須回查原件。舊理算結果以當時採用的內容為準。
+**資料轉換**　0.0.22 是新建腳本。移轉舊資料時先按發號範圍核對保單號碼，再建立保單 UUID 與原各版的對照。依原始投保及批改明細確認承保項次與條款沿革，再補登效期、保額、憑據及歷史理算引用。舊資料只有約定參照時不能推算保額，缺失部分須回查原件。舊理算結果以當時採用的內容為準。
 
 **設計參考**　[Oracle OIPA 保單](https://docs.oracle.com/cd/F57435_01/service_layer/rest_api_doc/service_layer/op-policies-get.html) 與 [保單下的承保明細](https://docs.oracle.com/cd/F57435_01/service_layer/rest_api_doc/service_layer/op-policies-policyid-segments-get.html) 展示識別與明細間的關係。[Guidewire PolicyCenter](https://docs.guidewire.com/cloud/pc/202411/cloudapibf/cloudAPI/topics/121-PCaccts/03-managing-bound-policies/c_querying_for_policies.html) 區分保單及期間資料。[台灣保險法第 43、55 條](https://law.fsc.gov.tw/LawContent.aspx?id=FL006746) 涉及契約文件、保險期間與金額。資料表拆分及唯一鍵由本模型決定。
 
@@ -748,7 +800,7 @@ flowchart TD
 - DIFFERENCE 按來源核定本金合計扣抵，上限為本次扣前額。HIGHEST 支援一筆前項與本次擇高，超過一筆前項時停止核定。每個來源只引用一次，有扣抵才連到一筆負額 PRIOR_AWARD 行。前項較高時本次增額為零。EXCLUSIVE 與 TERMINATED 遇符合來源的正額給付須拒賠，均不產生扣抵行。
 - 條款服務負責確認扣前額、終止範圍、先後次序及禁止循環設定。此處限以核定本金為基準。跨保單與實付扣抵依 BR-32 取得憑據及分攤，服務另驗算多人共用上限與多項擇高。前項改判或晚到時由服務反查依賴項目並重新理算，封存紀錄仍按原時點查閱。
 
-**版本銜接**　0.0.21 提供空白資料庫建置 DDL。舊版轉換須逐筆核實標的、適用日、採用角色及取代原因。原時間戳無法推斷病況何時加重。圖、欄位字典與相依表依業務順序編排，壽險版略過財損專章並保留圖號。DDL 優先滿足外鍵相依。
+**版本銜接**　0.0.22 提供空白資料庫建置 DDL。舊版轉換須逐筆核實標的、適用日、採用角色及取代原因。原時間戳無法推斷病況何時加重。圖、欄位字典與相依表依業務順序編排，壽險版略過財損專章並保留圖號。DDL 優先滿足外鍵相依。
 
 ### BR-28　事實共用，認定逐項保存
 
@@ -1080,28 +1132,13 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 |clause_versions.version_code|條款版次|條文修訂建新版，保額變動另記承保條件|
 |assessment_metrics.version_code|量表計分標準版次|量表規則改版時登錄新版指標|
 
-**按寫入方式配置。** 以下列出可更新表。完整 294 張表各自的寫入規則見第 3 節。
+**按寫入方式配置。** 以下列出可更新表。完整 332 張表各自的寫入規則見第 3 節。
 
 |方式|適用對象|資料庫與寫入端的責任|
 |---|---|---|
-|可更新，22 表|policies、parties、persons、evidence_sources、evidence_types、claim_submissions、submission_items、incidents、incident_parties、medical_encounters、ward_segments、procedures、assessments、assessment_results、medical_receipts、receipt_lines、risk_objects、policy_claims、claim_review_units、benefit_due_events、member_eligibility、losses|逐列加 lock_version。資料庫檢查初值及遞增值並禁止直接刪除。寫入端比對原版次、禁止修改識別鍵，結案後不得改寫已採信事實|
-|配對增刪，15 表|以第 3 節列明的父列為準|配對禁止 UPDATE。新增或移除時，服務先以原版次更新父列，再同交易增刪配對。改掛涉及兩個父列時，依鍵排序並檢查兩者。incident_links 以 prior_id 對應的事故為管理端|
-|僅新增，257 表|來源版本、查證及核定歷程、契約依據、準備金異動、已核定款項及支付等|拒絕 UPDATE 和 DELETE。改判或改版須建立新紀錄，已定案的引用集合也不得任意補掛。舊交易的更正依業務沖正或外部帳務更正程序處理|
-
-**更新範例。** $1 為住院鍵，$2 為讀取時取得的原版次，$3 為出院日。參數需由呼叫端繫結，以下為單獨的操作範例。
-
-```sql
-update medical_encounters
-   set ended_on = $3,
-       lock_version = $2::bigint + 1
- where encounter_id = $1
-   and lock_version = $2::bigint
-returning lock_version;
-```
-
-兩位承辦人均讀到第 4 版，第一筆成功後回傳 5。另一筆仍用 4 更新時，通常影響零列，表示版本已變或資料不存在。整筆交易須回滾，重新讀取並核對差異。若收到序列化失敗也須重新檢查，不能自行改用新版本逕行覆寫。
-
-**邊界。** 觸發器不能識別呼叫端是否真的帶了原版次條件。若直接以資料庫現值加一且省略原版次比對，仍可能覆蓋他人更新。服務必須統一執行條件更新並驗證恰好一列，限制繞過服務的直接寫入權。多列及跨表規則仍需交易保護，配對觸發器不會自動增加父列版次。僅新增的資料如已被判定有誤，不得自行刪除重建或編造原件版本。
+|更新鎖，22 表|policies、parties、persons、evidence_sources、evidence_types、claim_submissions、submission_items、incidents、incident_parties、medical_encounters、ward_segments、procedures、assessments、assessment_results、medical_receipts、receipt_lines、risk_objects、policy_claims、claim_review_units、benefit_due_events、member_eligibility、losses|其中 18 表由歷程投影，只允許直接遞增鎖。資料庫檢查初值及遞增值並禁止直接刪除。寫入端比對原版次、禁止修改識別鍵，結案後不得改寫已採信事實|
+|配對投影，15 表|以第 3 節列明的父列為準|只許透過歷程投影建立或撤銷。改掛涉及兩個父列時，依鍵排序並檢查兩者。incident_links 以 prior_id 對應的事故為管理端|
+|僅新增，295 表|來源版本、查證及核定歷程、契約依據、準備金異動、已核定款項及支付等|拒絕 UPDATE 和 DELETE。改判或改版須建立新紀錄，已定案的引用集合也不得任意補掛。舊交易的更正依業務沖正或外部帳務更正程序處理|
 
 <a id="evidence"></a>
 
@@ -1182,12 +1219,15 @@ returning lock_version;
 |---|---|---|
 |[1　主體與組織](#fig-1)|[逐欄說明](#dict-1)|[候選鍵](#nf-1)|
 |[2　憑據與身分查證](#fig-2)|[逐欄說明](#dict-2)|[候選鍵](#nf-2)|
+|[2h　事實與關聯更正](#fig-2h)|[逐欄說明](#dict-2h)|[候選鍵](#nf-2h)|
+|[2a1　主體版本明細 1](#fig-2a1)|[逐欄說明](#dict-2a1)|[候選鍵](#nf-2a1)|
 |[3　契約與承保對象](#fig-3)|[逐欄說明](#dict-3)|[候選鍵](#nf-3)|
 |[4　險種、附約與給付項目](#fig-4)|[逐欄說明](#dict-4)|[候選鍵](#nf-4)|
 |[4a　條款適用、承保效期與金額](#fig-4a)|[逐欄說明](#dict-4a)|[候選鍵](#nf-4a)|
 |[4b　契約期間與承保對象效力](#fig-4b)|[逐欄說明](#dict-4b)|[候選鍵](#nf-4b)|
 |[4c　計畫版本與投保選擇](#fig-4c)|[逐欄說明](#dict-4c)|[候選鍵](#nf-4c)|
 |[5　團險與方案](#fig-5)|[逐欄說明](#dict-5)|[候選鍵](#nf-5)|
+|[5h1　財物版本明細 1](#fig-5h1)|[逐欄說明](#dict-5h1)|[候選鍵](#nf-5h1)|
 |[6　給付規則與判準](#fig-6)|[逐欄說明](#dict-6)|[候選鍵](#nf-6)|
 |[6d　自負額約定與共用範圍](#fig-6d)|[逐欄說明](#dict-6d)|[候選鍵](#nf-6d)|
 |[6p　必要產險事實](#fig-6p)|[逐欄說明](#dict-6p)|[候選鍵](#nf-6p)|
@@ -1200,12 +1240,19 @@ returning lock_version;
 |[10p　索賠提出與法律程序](#fig-10p)|[逐欄說明](#dict-10p)|[候選鍵](#nf-10p)|
 |[11　承保效力與資格](#fig-11)|[逐欄說明](#dict-11)|[候選鍵](#nf-11)|
 |[12　補件與給付期限](#fig-12)|[逐欄說明](#dict-12)|[候選鍵](#nf-12)|
+|[12s　補件影響範圍](#fig-12s)|[逐欄說明](#dict-12s)|[候選鍵](#nf-12s)|
+|[12h1　案件版本明細 1](#fig-12h1)|[逐欄說明](#dict-12h1)|[候選鍵](#nf-12h1)|
+|[12h2　案件版本明細 2](#fig-12h2)|[逐欄說明](#dict-12h2)|[候選鍵](#nf-12h2)|
+|[12h3　案件版本明細 3](#fig-12h3)|[逐欄說明](#dict-12h3)|[候選鍵](#nf-12h3)|
+|[12h4　案件版本明細 4](#fig-12h4)|[逐欄說明](#dict-12h4)|[候選鍵](#nf-12h4)|
 |[13　準備金](#fig-13)|[逐欄說明](#dict-13)|[候選鍵](#nf-13)|
 |[13b　準備金送核與換算](#fig-13b)|[逐欄說明](#dict-13b)|[候選鍵](#nf-13b)|
 |[14　專項查證](#fig-14)|[逐欄說明](#dict-14)|[候選鍵](#nf-14)|
 |[15　診療及臨床事實](#fig-15)|[逐欄說明](#dict-15)|[候選鍵](#nf-15)|
 |[15a　事故時點、治療場次與部位](#fig-15a)|[逐欄說明](#dict-15a)|[候選鍵](#nf-15a)|
 |[16　收據與費用歸屬](#fig-16)|[逐欄說明](#dict-16)|[候選鍵](#nf-16)|
+|[16h1　醫療版本明細 1](#fig-16h1)|[逐欄說明](#dict-16h1)|[候選鍵](#nf-16h1)|
+|[16h2　醫療版本明細 2](#fig-16h2)|[逐欄說明](#dict-16h2)|[候選鍵](#nf-16h2)|
 |[17　損失與責任](#fig-17)|[逐欄說明](#dict-17)|[候選鍵](#nf-17)|
 |[18　給付要件認定](#fig-18)|[逐欄說明](#dict-18)|[候選鍵](#nf-18)|
 |[18a　契約給付事件與持續資格](#fig-18a)|[逐欄說明](#dict-18a)|[候選鍵](#nf-18a)|
@@ -1215,6 +1262,7 @@ returning lock_version;
 |[19　理算基準與採信](#fig-19)|[逐欄說明](#dict-19)|[候選鍵](#nf-19)|
 |[19a　理算採用的契約與事件依據](#fig-19a)|[逐欄說明](#dict-19a)|[候選鍵](#nf-19a)|
 |[19p　理算採用產險事實](#fig-19p)|[逐欄說明](#dict-19p)|[候選鍵](#nf-19p)|
+|[19h　理算採用事實歷程](#fig-19h)|[逐欄說明](#dict-19h)|[候選鍵](#nf-19h)|
 |[20　理算與前項給付](#fig-20)|[逐欄說明](#dict-20)|[候選鍵](#nf-20)|
 |[20a　分攤與理算步驟](#fig-20a)|[逐欄說明](#dict-20a)|[候選鍵](#nf-20a)|
 |[20b　分段理算與契約更正](#fig-20b)|[逐欄說明](#dict-20b)|[候選鍵](#nf-20b)|
@@ -1233,6 +1281,7 @@ returning lock_version;
 |[26b　聯名支付工具](#fig-26b)|[逐欄說明](#dict-26b)|[候選鍵](#nf-26b)|
 |[27　追收與抵銷](#fig-27)|[逐欄說明](#dict-27)|[候選鍵](#nf-27)|
 |[27a　未付權利移轉](#fig-27a)|[逐欄說明](#dict-27a)|[候選鍵](#nf-27a)|
+|[27h　異動影響複查](#fig-27h)|[逐欄說明](#dict-27h)|[候選鍵](#nf-27h)|
 |[28　會計與結案後複查](#fig-28)|[逐欄說明](#dict-28)|[候選鍵](#nf-28)|
 
 <a id="fig-1"></a>
@@ -1311,7 +1360,6 @@ erDiagram
   organization_units ||..o{ party_assignments : "所屬單位"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-2"></a>
@@ -1375,8 +1423,72 @@ erDiagram
   identity_reviews ||--o{ identity_review_evidence : "身分查證結果複合鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
+
+<a id="fig-2h"></a>
+
+### 2h　事實與關聯更正
+
+BR-54　每筆異動保留前版、業務起日、登錄時間、登錄人及來源。 [欄位](#dict-2h) · [相依](#nf-2h)
+
+```mermaid
+erDiagram
+  direction TB
+  evidence_records["evidence_records　來源憑據"]
+  fact_changes["fact_changes　事實異動"] {
+    uuid change_id PK "異動鍵"
+    text entity_name  "指定唯一內容表"
+    uuid prior_id FK "前一版且不得分叉"
+    text operation  "區分初登更正重發撤銷及恢復"
+    date effective_on  "業務適用起日"
+    timestamptz recorded_at  "資料庫登錄時間"
+    text actor_ref  "責任人或服務"
+    text reason  "說明異動理由"
+  }
+  change_sources["change_sources　異動依據"] {
+    uuid change_id PK,FK "指定異動"
+    uuid evidence_id PK,FK "固定來源版本"
+  }
+  fact_changes |o..o| fact_changes : "前一版且不得分叉"
+  fact_changes ||--o{ change_sources : "指定異動"
+  evidence_records ||--o{ change_sources : "固定來源版本"
+```
+
+<a id="fig-2a1"></a>
+
+### 2a1　主體版本明細 1
+
+BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。 [欄位](#dict-2a1) · [相依](#nf-2a1)
+
+```mermaid
+erDiagram
+  direction TB
+  fact_changes["fact_changes　事實異動"]
+  parties["parties　主體"]
+  h_parties["h_parties　主體歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid party_id  "主體鍵"
+    text party_kind  "主體類別"
+    text display_name  "登錄名稱"
+  }
+  h_persons["h_persons　自然人歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid party_id FK "自然人鍵"
+    date birth_date  "出生日期"
+    text gender_code  "證載性別碼"
+  }
+  h_party_identifiers["h_party_identifiers　主體識別資料歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid party_id FK "持有人"
+    text identifier_scheme  "證件制度碼"
+    text identifier_value  "標準化識別號碼"
+  }
+  fact_changes ||--o| h_parties : "唯一異動"
+  fact_changes ||--o| h_persons : "唯一異動"
+  parties ||..o{ h_persons : "自然人鍵"
+  fact_changes ||--o| h_party_identifiers : "唯一異動"
+  parties ||..o{ h_party_identifiers : "持有人"
+```
 
 <a id="fig-3"></a>
 
@@ -1446,7 +1558,6 @@ erDiagram
   insured_subjects ||--o| subject_groups : "標的鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-4"></a>
@@ -1521,7 +1632,6 @@ erDiagram
   coverage_benefits ||--o{ benefit_subjects : "保險給付項目複合鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-4a"></a>
@@ -1596,7 +1706,6 @@ erDiagram
   coverage_terms ||--o{ coverage_amounts : "承保條件鍵，固定當期金額集合"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-4b"></a>
@@ -1673,7 +1782,6 @@ erDiagram
   coverage_subjects ||--o{ coverage_subject_effectivity : "承保對象複合鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-4c"></a>
@@ -1716,7 +1824,6 @@ erDiagram
   benefit_plan_versions ||..o{ coverage_plan_selections : "實際選用計畫版本"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-5"></a>
@@ -1767,8 +1874,26 @@ erDiagram
   coverage_benefits ||--o{ plan_benefits : "保險給付項目複合鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
+
+<a id="fig-5h1"></a>
+
+### 5h1　財物版本明細 1
+
+BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。 [欄位](#dict-5h1) · [相依](#nf-5h1)
+
+```mermaid
+erDiagram
+  direction TB
+  fact_changes["fact_changes　事實異動"]
+  h_risk_objects["h_risk_objects　實體財物歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid object_id  "財物鍵"
+    text object_kind  "財物類別"
+    text object_ref  "類別內的財物識別"
+  }
+  fact_changes ||--o| h_risk_objects : "唯一異動"
+```
 
 <a id="fig-6"></a>
 
@@ -1843,7 +1968,6 @@ erDiagram
   coverage_benefits ||--o{ benefit_dependencies : "來源項次"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-6d"></a>
@@ -1942,7 +2066,6 @@ erDiagram
   coverage_benefits ||--o{ coverage_limits : "保險給付項目複合鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-8"></a>
@@ -2029,7 +2152,6 @@ erDiagram
   policy_claims ||--o{ claim_events : "管理對象"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-8n"></a>
@@ -2124,7 +2246,6 @@ erDiagram
   evidence_records ||--o{ revision_evidence : "來源憑據鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-9p"></a>
@@ -2289,7 +2410,6 @@ erDiagram
   evidence_records ||..o{ review_unit_scopes : "來源憑據鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-10p"></a>
@@ -2437,7 +2557,6 @@ erDiagram
   evidence_records ||--o{ member_eligibility_evidence : "來源憑據鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-12"></a>
@@ -2504,8 +2623,248 @@ erDiagram
   evidence_records ||--o{ deadline_evidence : "來源憑據鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
+
+<a id="fig-12s"></a>
+
+### 12s　補件影響範圍
+
+BR-56　新發現且舊理算未採用的資料，逐單元指定影響範圍。 [欄位](#dict-12s) · [相依](#nf-12s)
+
+```mermaid
+erDiagram
+  direction TB
+  claim_review_units["claim_review_units　理賠審理單元"]
+  fact_changes["fact_changes　事實異動"]
+  change_scopes["change_scopes　異動影響單元"] {
+    uuid change_id PK,FK "指定更正或新事實"
+    uuid review_unit_id PK,FK "定位可能受影響的原案"
+  }
+  fact_changes ||--o{ change_scopes : "指定更正或新事實"
+  claim_review_units ||--o{ change_scopes : "定位可能受影響的原案"
+```
+
+<a id="fig-12h1"></a>
+
+### 12h1　案件版本明細 1
+
+BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。 [欄位](#dict-12h1) · [相依](#nf-12h1)
+
+```mermaid
+erDiagram
+  direction TB
+  claim_submissions["claim_submissions　理賠申請"]
+  fact_changes["fact_changes　事實異動"]
+  incidents["incidents　申報事故"]
+  parties["parties　主體"]
+  submission_items["submission_items　理賠請求項目"]
+  h_claim_submissions["h_claim_submissions　理賠申請歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid submission_id  "送件鍵"
+    timestamptz received_at  "收件時間"
+  }
+  h_submission_items["h_submission_items　理賠請求項目歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid item_id  "理賠請求項目鍵"
+    uuid submission_id FK "送件鍵"
+    text request_code  "申請分類"
+  }
+  h_item_parties["h_item_parties　請求項目關係人歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid item_id FK "理賠請求項目鍵"
+    uuid party_id FK "當事人"
+    text role_code  "申請角色"
+  }
+  h_incidents["h_incidents　申報事故歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid incident_id  "事故鍵"
+    date reported_on_date  "首報所載事件日"
+  }
+  h_incident_parties["h_incident_parties　事故關係人歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid incident_party_id  "事故關係人鍵"
+    uuid incident_id FK "事故鍵"
+    uuid party_id FK "主體鍵"
+  }
+  fact_changes ||--o| h_claim_submissions : "唯一異動"
+  fact_changes ||--o| h_submission_items : "唯一異動"
+  claim_submissions ||..o{ h_submission_items : "送件鍵"
+  fact_changes ||--o| h_item_parties : "唯一異動"
+  submission_items ||..o{ h_item_parties : "理賠請求項目鍵"
+  parties ||..o{ h_item_parties : "當事人"
+  fact_changes ||--o| h_incidents : "唯一異動"
+  fact_changes ||--o| h_incident_parties : "唯一異動"
+  incidents ||..o{ h_incident_parties : "事故鍵"
+  parties ||..o{ h_incident_parties : "主體鍵"
+```
+
+<a id="fig-12h2"></a>
+
+### 12h2　案件版本明細 2
+
+BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。 [欄位](#dict-12h2) · [相依](#nf-12h2)
+
+```mermaid
+erDiagram
+  direction TB
+  benefit_occurrences["benefit_occurrences　給付審理事由"]
+  fact_changes["fact_changes　事實異動"]
+  incident_parties["incident_parties　事故關係人"]
+  incidents["incidents　申報事故"]
+  submission_items["submission_items　理賠請求項目"]
+  h_incident_roles["h_incident_roles　事故角色歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid incident_party_id FK "事故關係人鍵"
+    text role_code  "事故角色"
+  }
+  h_incident_categories["h_incident_categories　事故類別歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid incident_id FK "事故鍵"
+    text category_code  "性質碼"
+  }
+  h_item_incidents["h_item_incidents　請求項目與事故歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid item_id FK "理賠請求項目鍵"
+    uuid incident_id FK "事故鍵"
+  }
+  h_incident_links["h_incident_links　事故關聯歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid prior_id FK "先行事件"
+    uuid subsequent_id FK "後續事件"
+  }
+  h_claim_review_units["h_claim_review_units　理賠審理單元歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid review_unit_id  "審理單元鍵"
+    uuid claim_id FK "案件鍵"
+    uuid coverage_id FK "承保項目鍵"
+    uuid subject_id FK "適用標的"
+    text benefit_ref FK "契約給付項次"
+    text occurrence_ref FK "發生鍵"
+  }
+  fact_changes ||--o| h_incident_roles : "唯一異動"
+  incident_parties ||..o{ h_incident_roles : "事故關係人鍵"
+  fact_changes ||--o| h_incident_categories : "唯一異動"
+  incidents ||..o{ h_incident_categories : "事故鍵"
+  fact_changes ||--o| h_item_incidents : "唯一異動"
+  submission_items ||..o{ h_item_incidents : "理賠請求項目鍵"
+  incidents ||..o{ h_item_incidents : "事故鍵"
+  fact_changes ||--o| h_incident_links : "唯一異動"
+  incidents ||..o{ h_incident_links : "先行事件"
+  incidents ||..o{ h_incident_links : "後續事件"
+  fact_changes ||--o| h_claim_review_units : "唯一異動"
+  benefit_occurrences ||..o{ h_claim_review_units : "案件鍵"
+```
+
+<a id="fig-12h3"></a>
+
+### 12h3　案件版本明細 3
+
+BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。 [欄位](#dict-12h3) · [相依](#nf-12h3)
+
+```mermaid
+erDiagram
+  direction TB
+  claim_review_units["claim_review_units　理賠審理單元"]
+  fact_changes["fact_changes　事實異動"]
+  incidents["incidents　申報事故"]
+  parties["parties　主體"]
+  submission_items["submission_items　理賠請求項目"]
+  h_item_review_units["h_item_review_units　請求與審理單元歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid item_id FK "理賠請求項目鍵"
+    uuid review_unit_id FK "審理單元鍵"
+  }
+  h_benefit_due_events["h_benefit_due_events　到期給付基準歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid review_unit_id FK "審理單元鍵"
+    date due_on  "約定到期日"
+    uuid party_id FK "契約對象"
+  }
+  h_member_eligibility["h_member_eligibility　成員承保資格歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid review_unit_id FK "審理單元鍵"
+    uuid party_id FK "實際成員"
+    date covered_from  "加保生效日"
+    date covered_until  "退保生效日"
+  }
+  h_review_unit_claimants["h_review_unit_claimants　理賠請求人歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid review_unit_id FK "審理單元鍵"
+    uuid party_id FK "主張人"
+  }
+  h_review_unit_incidents["h_review_unit_incidents　審理單元與事故歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid review_unit_id FK "審理單元鍵"
+    uuid incident_id FK "事件鍵"
+  }
+  fact_changes ||--o| h_item_review_units : "唯一異動"
+  submission_items ||..o{ h_item_review_units : "理賠請求項目鍵"
+  claim_review_units ||..o{ h_item_review_units : "審理單元鍵"
+  fact_changes ||--o| h_benefit_due_events : "唯一異動"
+  claim_review_units ||..o{ h_benefit_due_events : "審理單元鍵"
+  parties ||..o{ h_benefit_due_events : "契約對象"
+  fact_changes ||--o| h_member_eligibility : "唯一異動"
+  claim_review_units ||..o{ h_member_eligibility : "審理單元鍵"
+  parties ||..o{ h_member_eligibility : "實際成員"
+  fact_changes ||--o| h_review_unit_claimants : "唯一異動"
+  claim_review_units ||..o{ h_review_unit_claimants : "審理單元鍵"
+  parties ||..o{ h_review_unit_claimants : "主張人"
+  fact_changes ||--o| h_review_unit_incidents : "唯一異動"
+  claim_review_units ||..o{ h_review_unit_incidents : "審理單元鍵"
+  incidents ||..o{ h_review_unit_incidents : "事件鍵"
+```
+
+<a id="fig-12h4"></a>
+
+### 12h4　案件版本明細 4
+
+BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。 [欄位](#dict-12h4) · [相依](#nf-12h4)
+
+```mermaid
+erDiagram
+  direction TB
+  claim_review_units["claim_review_units　理賠審理單元"]
+  evidence_records["evidence_records　來源憑據"]
+  fact_changes["fact_changes　事實異動"]
+  incident_parties["incident_parties　事故關係人"]
+  losses["losses　損失"]
+  risk_objects["risk_objects　實體財物"]
+  submission_items["submission_items　理賠請求項目"]
+  h_losses["h_losses　損失歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid loss_id  "損失鍵"
+    uuid incident_party_id FK "受損當事人"
+    uuid object_id FK "受損財物"
+    text loss_kind  "損失種類"
+  }
+  h_item_losses["h_item_losses　請求項目與損失歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid item_id FK "項目鍵"
+    uuid loss_id FK "損失鍵"
+  }
+  h_item_evidence["h_item_evidence　請求項目憑據歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid item_id FK "理賠請求項目鍵"
+    uuid evidence_id FK "憑據鍵"
+  }
+  h_review_unit_losses["h_review_unit_losses　審理單元與損失歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid review_unit_id FK "審理單元鍵"
+    uuid loss_id FK "損失鍵"
+  }
+  fact_changes ||--o| h_losses : "唯一異動"
+  incident_parties ||..o{ h_losses : "受損當事人"
+  risk_objects |o..o{ h_losses : "受損財物"
+  fact_changes ||--o| h_item_losses : "唯一異動"
+  submission_items ||..o{ h_item_losses : "項目鍵"
+  losses ||..o{ h_item_losses : "損失鍵"
+  fact_changes ||--o| h_item_evidence : "唯一異動"
+  submission_items ||..o{ h_item_evidence : "理賠請求項目鍵"
+  evidence_records ||..o{ h_item_evidence : "憑據鍵"
+  fact_changes ||--o| h_review_unit_losses : "唯一異動"
+  claim_review_units ||..o{ h_review_unit_losses : "審理單元鍵"
+  losses ||..o{ h_review_unit_losses : "損失鍵"
+```
 
 <a id="fig-13"></a>
 
@@ -2543,7 +2902,6 @@ erDiagram
   reserve_movements ||..o| reserve_reversals : "對沖過帳鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-13b"></a>
@@ -2674,7 +3032,6 @@ erDiagram
   evidence_records ||--o{ survival_check_evidence : "來源憑據鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-15"></a>
@@ -2775,7 +3132,6 @@ erDiagram
   assessment_metrics ||--o{ assessment_results : "量表指標複合鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-15a"></a>
@@ -2817,7 +3173,6 @@ erDiagram
   procedures ||--o{ procedure_sites : "處置鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-16"></a>
@@ -2871,8 +3226,133 @@ erDiagram
   receipt_line_encounters ||--o| expense_splits : "收據明細與就醫複合鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
+
+<a id="fig-16h1"></a>
+
+### 16h1　醫療版本明細 1
+
+BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。 [欄位](#dict-16h1) · [相依](#nf-16h1)
+
+```mermaid
+erDiagram
+  direction TB
+  fact_changes["fact_changes　事實異動"]
+  incident_parties["incident_parties　事故關係人"]
+  medical_encounters["medical_encounters　就醫紀錄"]
+  submission_items["submission_items　理賠請求項目"]
+  h_medical_encounters["h_medical_encounters　就醫紀錄歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid encounter_id  "就醫鍵"
+    uuid incident_party_id FK "事故鍵"
+    text encounter_type  "就醫類別"
+    text facility_ref  "院所參照"
+    date started_on  "就醫起日"
+    date ended_on  "就醫迄日"
+  }
+  h_ward_segments["h_ward_segments　病房區段歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid encounter_id FK "住院鍵"
+    timestamptz started_at  "入房時間"
+    timestamptz ended_at  "離房時間"
+    text ward_code  "病房類別"
+  }
+  h_item_stays["h_item_stays　請求項目與住院歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid item_id FK "理賠請求項目鍵"
+    uuid encounter_id FK "住院鍵"
+  }
+  h_procedures["h_procedures　手術及處置歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid procedure_id  "處置鍵"
+    uuid incident_party_id FK "事故鍵"
+    text procedure_code  "處置碼"
+    date performed_on  "實施日"
+  }
+  h_assessments["h_assessments　臨床評估歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid assessment_id  "評估鍵"
+    uuid incident_party_id FK "事故鍵"
+    date assessed_on  "評估日"
+  }
+  fact_changes ||--o| h_medical_encounters : "唯一異動"
+  incident_parties ||..o{ h_medical_encounters : "事故鍵"
+  fact_changes ||--o| h_ward_segments : "唯一異動"
+  medical_encounters ||..o{ h_ward_segments : "住院鍵"
+  fact_changes ||--o| h_item_stays : "唯一異動"
+  submission_items ||..o{ h_item_stays : "理賠請求項目鍵"
+  medical_encounters ||..o{ h_item_stays : "住院鍵"
+  fact_changes ||--o| h_procedures : "唯一異動"
+  incident_parties ||..o{ h_procedures : "事故鍵"
+  fact_changes ||--o| h_assessments : "唯一異動"
+  incident_parties ||..o{ h_assessments : "事故鍵"
+```
+
+<a id="fig-16h2"></a>
+
+### 16h2　醫療版本明細 2
+
+BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。 [欄位](#dict-16h2) · [相依](#nf-16h2)
+
+```mermaid
+erDiagram
+  direction TB
+  assessment_metrics["assessment_metrics　量表指標"]
+  assessments["assessments　臨床評估"]
+  fact_changes["fact_changes　事實異動"]
+  incident_parties["incident_parties　事故關係人"]
+  medical_encounters["medical_encounters　就醫紀錄"]
+  medical_receipts["medical_receipts　醫療收據"]
+  receipt_lines["receipt_lines　收據明細"]
+  submission_items["submission_items　理賠請求項目"]
+  h_assessment_results["h_assessment_results　量測結果歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid assessment_id FK "評估鍵"
+    text instrument_code FK "量表碼"
+    text version_code FK "版次"
+    text metric_code FK "指標碼"
+    numeric measured_value  "實測數值"
+  }
+  h_medical_receipts["h_medical_receipts　醫療收據歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    text receipt_ref  "憑證鍵"
+    uuid incident_party_id FK "事故鍵"
+    text currency_code  "收據幣別"
+  }
+  h_receipt_lines["h_receipt_lines　收據明細歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    text receipt_ref FK "憑證鍵"
+    integer line_no  "原件行號"
+    text reported_care_code  "原件就醫分類"
+    text expense_code  "費用碼"
+    numeric self_paid  "實付額"
+  }
+  h_receipt_line_encounters["h_receipt_line_encounters　收據明細與就醫歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    text receipt_ref FK "收據鍵"
+    integer line_no FK "原件行號"
+    uuid encounter_id FK "就醫鍵"
+  }
+  h_item_receipt_lines["h_item_receipt_lines　請求項目與收據明細歷程"] {
+    uuid change_id PK,FK "唯一異動"
+    uuid item_id FK "理賠請求項目鍵"
+    text receipt_ref FK "憑證鍵"
+    integer line_no FK "原件行號"
+  }
+  fact_changes ||--o| h_assessment_results : "唯一異動"
+  assessments ||..o{ h_assessment_results : "評估鍵"
+  assessment_metrics ||..o{ h_assessment_results : "量表碼"
+  fact_changes ||--o| h_medical_receipts : "唯一異動"
+  incident_parties ||..o{ h_medical_receipts : "事故鍵"
+  fact_changes ||--o| h_receipt_lines : "唯一異動"
+  medical_receipts ||..o{ h_receipt_lines : "憑證鍵"
+  fact_changes ||--o| h_receipt_line_encounters : "唯一異動"
+  medical_encounters ||..o{ h_receipt_line_encounters : "就醫鍵"
+  receipt_lines ||..o{ h_receipt_line_encounters : "收據鍵"
+  fact_changes ||--o| h_item_receipt_lines : "唯一異動"
+  submission_items ||..o{ h_item_receipt_lines : "理賠請求項目鍵"
+  receipt_lines ||..o{ h_item_receipt_lines : "憑證鍵"
+```
 
 <a id="fig-17"></a>
 
@@ -2928,7 +3408,6 @@ erDiagram
   decision_losses ||--o{ liability_shares : "核定損失複合鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-18"></a>
@@ -2999,7 +3478,6 @@ erDiagram
   assessment_results ||--o{ assessment_observations : "量測結果複合鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-18a"></a>
@@ -3061,7 +3539,6 @@ erDiagram
   evidence_records ||..o{ qualification_intervals : "來源憑據鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-18b"></a>
@@ -3104,7 +3581,6 @@ erDiagram
   evidence_records ||..o{ benefit_elections : "來源憑據鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-18c"></a>
@@ -3164,7 +3640,6 @@ erDiagram
   receipt_lines ||--o{ other_payment_expenses : "收據明細複合鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-18d"></a>
@@ -3183,7 +3658,6 @@ erDiagram
   }
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-19"></a>
@@ -3284,7 +3758,6 @@ erDiagram
   benefit_eligibility_assessments ||--o{ run_assessments : "固定理算實際採用的認定"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-19a"></a>
@@ -3346,7 +3819,6 @@ erDiagram
   benefit_elections ||--o{ run_elections : "固定當次採用的給付選擇鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-19p"></a>
@@ -3384,6 +3856,26 @@ erDiagram
   run_evidence ||..o{ run_act_exclusions : "固定理算知識時點"
   run_pc_facts ||--o{ run_object_dates : "指定採用理算"
   run_incidents ||--o{ run_object_dates : "指定採用理算"
+```
+
+<a id="fig-19h"></a>
+
+### 19h　理算採用事實歷程
+
+BR-55　同一次理算可以比較多個業務基準日。 [欄位](#dict-19h) · [相依](#nf-19h)
+
+```mermaid
+erDiagram
+  direction TB
+  claim_calculations["claim_calculations　理賠理算"]
+  fact_changes["fact_changes　事實異動"]
+  run_fact_changes["run_fact_changes　理算事實版本"] {
+    uuid run_id PK,FK "鎖定理算知識截止"
+    uuid change_id PK,FK "指向確切內容"
+    date used_on PK "判定業務有效版本"
+  }
+  claim_calculations ||--o{ run_fact_changes : "鎖定理算知識截止"
+  fact_changes ||--o{ run_fact_changes : "指向確切內容"
 ```
 
 <a id="fig-20"></a>
@@ -3478,7 +3970,6 @@ erDiagram
   evidence_records ||--o{ limit_bases : "來源憑據鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-20a"></a>
@@ -3539,7 +4030,6 @@ erDiagram
   calculation_inputs |o..o{ step_operands : "引用原始輸入"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-20b"></a>
@@ -3578,7 +4068,6 @@ erDiagram
   evidence_records ||--o{ run_corrections : "來源憑據鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-20d"></a>
@@ -3667,7 +4156,6 @@ erDiagram
   evidence_records ||..o{ decision_exceptions : "來源憑據鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-22"></a>
@@ -3766,7 +4254,6 @@ erDiagram
   limit_accounts ||--o{ limit_movements : "額度鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-22a"></a>
@@ -3828,7 +4315,6 @@ erDiagram
   coverage_effectivity ||--o| decision_effects : "承保效力異動複合鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-22b"></a>
@@ -3865,7 +4351,6 @@ erDiagram
   allocation_decisions ||--o| allocation_seals : "分配決定鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-23"></a>
@@ -3946,7 +4431,6 @@ erDiagram
   claim_decisions ||..o{ fund_redemptions : "理賠決定鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-23a"></a>
@@ -3986,7 +4470,6 @@ erDiagram
   evidence_records ||..o{ priority_settlements : "來源憑據鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-24"></a>
@@ -4052,7 +4535,6 @@ erDiagram
   benefit_allocations ||--o{ settlement_adjustments : "權利人分配鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-25"></a>
@@ -4109,7 +4591,6 @@ erDiagram
   settlement_authorizations |o..o| late_interest_decisions : "有差額才連結入帳授權"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-25a"></a>
@@ -4159,7 +4640,6 @@ erDiagram
   benefit_allocations ||--o{ settlement_items : "權利人分配鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-26"></a>
@@ -4254,7 +4734,6 @@ erDiagram
   benefit_allocations ||..o{ interest_returns : "權利人分配鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-26a"></a>
@@ -4282,7 +4761,6 @@ erDiagram
   payout_lines ||..o{ payout_effects : "實付明細複合鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-26b"></a>
@@ -4396,7 +4874,6 @@ erDiagram
   payout_lines ||--o{ recovery_applications : "實付明細複合鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="fig-27a"></a>
@@ -4420,8 +4897,26 @@ erDiagram
   decision_offsets ||--o{ entitlement_transfers : "改判沖減複合鍵"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
+
+<a id="fig-27h"></a>
+
+### 27h　異動影響複查
+
+BR-56　將異動與受影響的舊決定交付既有複查流程。 [欄位](#dict-27h) · [相依](#nf-27h)
+
+```mermaid
+erDiagram
+  direction TB
+  fact_changes["fact_changes　事實異動"]
+  review_decisions["review_decisions　審查所涉原決定"]
+  change_reviews["change_reviews　異動複查來源"] {
+    uuid review_id PK,FK "沿用複查及原決定"
+    uuid change_id PK,FK "觸發複查的更正"
+  }
+  review_decisions ||--o{ change_reviews : "沿用複查及原決定"
+  fact_changes ||--o{ change_reviews : "觸發複查的更正"
+```
 
 <a id="fig-28"></a>
 
@@ -4477,7 +4972,6 @@ erDiagram
   claim_decisions |o..o{ review_outcomes : "履行申覆的新核定"
 ```
 
-表名與欄位見[中英索引](#table-index)。
 
 
 <a id="dictionary"></a>
@@ -4491,302 +4985,341 @@ erDiagram
 
 依業務流程排列。點選英文表名可查閱欄位定義。
 
-|英文表名|繁體中文名稱|關係圖|正規化|責任|依賴|反證|移除風險或待查事項|領域 / 選配模組|
-|---|---|---|---|---|---|---|---|---|
-|[`parties`](#tbl-parties)|主體|[圖 1](#fig-1)|[3NF](#nf-1)|E|起點|核身|重號時區分主體與證件|party|
-|[`persons`](#tbl-persons)|自然人|[圖 1](#fig-1)|[3NF](#nf-1)|E|關聯|核身|重號時區分主體與證件|party|
-|[`party_identifiers`](#tbl-party_identifiers)|主體識別資料|[圖 1](#fig-1)|[3NF](#nf-1)|E|端點|核身|重號時區分主體與證件|party|
-|[`organizations`](#tbl-organizations)|組織|[圖 1](#fig-1)|[3NF](#nf-1)|E|關聯|團險|回查轉調當日的組織及任期|party|
-|[`organization_units`](#tbl-organization_units)|組織單位|[圖 1](#fig-1)|[3NF](#nf-1)|E|關聯|團險|回查轉調當日的組織及任期|party|
-|[`unit_names`](#tbl-unit_names)|單位名稱|[圖 1](#fig-1)|[3NF](#nf-1)|E|端點|團險|回查轉調當日的組織及任期|party|
-|[`organization_unit_relations`](#tbl-organization_unit_relations)|單位關聯|[圖 1](#fig-1)|[3NF](#nf-1)|E|端點|團險|回查轉調當日的組織及任期|party|
-|[`party_roles`](#tbl-party_roles)|組織角色|[圖 1](#fig-1)|[3NF](#nf-1)|E|端點|團險|回查轉調當日的組織及任期|party|
-|[`party_assignments`](#tbl-party_assignments)|任職及成員歸屬|[圖 1](#fig-1)|[3NF](#nf-1)|E|關聯|團險|回查轉調當日的組織及任期|party|
-|[`evidence_sources`](#tbl-evidence_sources)|憑據來源|[圖 2](#fig-2)|[3NF](#nf-2)|S|前置|原件|同一事實可由多份原件證明|evidence|
-|[`evidence_types`](#tbl-evidence_types)|憑據類別|[圖 2](#fig-2)|[3NF](#nf-2)|S|前置|原件|同一事實可由多份原件證明|evidence|
-|[`evidence_records`](#tbl-evidence_records)|來源憑據|[圖 2](#fig-2)|[3NF](#nf-2)|S|前置|原件|同一事實可由多份原件證明|evidence|
-|[`identity_evidence`](#tbl-identity_evidence)|待查證身分記載|[圖 2](#fig-2)|[3NF](#nf-2)|K|關聯|核身|重號時區分主體與證件|claim|
-|[`identity_reviews`](#tbl-identity_reviews)|身分查證結果|[圖 2](#fig-2)|[3NF](#nf-2)|K|關聯|核身|重號時區分主體與證件|claim|
-|[`identity_review_evidence`](#tbl-identity_review_evidence)|身分查證憑據|[圖 2](#fig-2)|[3NF](#nf-2)|K|端點|核身|重號時區分主體與證件|claim|
-|[`policies`](#tbl-policies)|保單|[圖 3](#fig-3)|[3NF](#nf-3)|E|起點|02|區分契約與被保對象|policy|
-|[`policy_roles`](#tbl-policy_roles)|保險契約關係人|[圖 3](#fig-3)|[3NF](#nf-3)|E|端點|02|區分契約與被保對象|policy|
-|[`risk_objects`](#tbl-risk_objects)|實體財物|[圖 3](#fig-3)|[3NF](#nf-3)|E|關聯|標的|人、物、責任及利益分開識別|policy|
-|[`insured_subjects`](#tbl-insured_subjects)|保險標的|[圖 3](#fig-3)|[3NF](#nf-3)|E|前置|標的|人、物、責任及利益分開識別|policy|
-|[`subject_parties`](#tbl-subject_parties)|主體標的|[圖 3](#fig-3)|[3NF](#nf-3)|E|關聯|標的|人、物、責任及利益分開識別|policy|
-|[`subject_properties`](#tbl-subject_properties)|財物標的|[圖 3](#fig-3)|[3NF](#nf-3)|E|關聯|標的|人、物、責任及利益分開識別|policy|
-|[`subject_liabilities`](#tbl-subject_liabilities)|法律責任標的|[圖 3](#fig-3)|[3NF](#nf-3)|E|關聯|標的|人、物、責任及利益分開識別|policy|
-|[`subject_interests`](#tbl-subject_interests)|經濟利益標的|[圖 3](#fig-3)|[3NF](#nf-3)|E|關聯|標的|人、物、責任及利益分開識別|policy|
-|[`subject_groups`](#tbl-subject_groups)|群體標的|[圖 3](#fig-3)|[3NF](#nf-3)|E|關聯|標的|人、物、責任及利益分開識別|policy|
-|[`policy_coverages`](#tbl-policy_coverages)|承保項目|[圖 4](#fig-4)|[3NF](#nf-4)|E|起點|02|區分契約與被保對象|policy|
-|[`coverage_subjects`](#tbl-coverage_subjects)|承保對象|[圖 4](#fig-4)|[3NF](#nf-4)|E|前置|02|區分契約與被保對象|policy|
-|[`coverage_relations`](#tbl-coverage_relations)|承保項目關聯|[圖 4](#fig-4)|[3NF](#nf-4)|E|關聯|02|區分契約與被保對象|policy|
-|[`coverage_effectivity`](#tbl-coverage_effectivity)|承保效力異動|[圖 4](#fig-4)|[3NF](#nf-4)|E|關聯|03|區分整體與個別終止時刻|policy|
-|[`benefit_types`](#tbl-benefit_types)|給付種類|[圖 4](#fig-4)|[3NF](#nf-4)|E|前置|01|固定主附約項次及適用條文|product|
-|[`coverage_benefits`](#tbl-coverage_benefits)|保險給付項目|[圖 4](#fig-4)|[3NF](#nf-4)|E|起點|01|固定主附約項次及適用條文|policy|
-|[`benefit_term_applications`](#tbl-benefit_term_applications)|給付條款適用|[圖 4](#fig-4)|[3NF](#nf-4)|E|關聯|01|固定主附約項次及適用條文|policy|
-|[`benefit_subjects`](#tbl-benefit_subjects)|給付適用對象|[圖 4](#fig-4)|[3NF](#nf-4)|E|前置|02|區分契約與被保對象|policy|
-|[`clauses`](#tbl-clauses)|保險條款|[圖 4a](#fig-4a)|[3NF](#nf-4a)|E|前置|01|固定主附約項次及適用條文|product|
-|[`clause_versions`](#tbl-clause_versions)|保險條款版本|[圖 4a](#fig-4a)|[3NF](#nf-4a)|E|關聯|01|固定主附約項次及適用條文|product|
-|[`clause_benefits`](#tbl-clause_benefits)|條款給付項目|[圖 4a](#fig-4a)|[3NF](#nf-4a)|E|關聯|01|固定主附約項次及適用條文|product|
-|[`coverage_clauses`](#tbl-coverage_clauses)|承保項目適用條款|[圖 4a](#fig-4a)|[3NF](#nf-4a)|E|關聯|01|固定主附約項次及適用條文|policy|
-|[`coverage_terms`](#tbl-coverage_terms)|承保條件歷程|[圖 4a](#fig-4a)|[3NF](#nf-4a)|E|關聯|04|按屆滿日取年度及保額|policy|
-|[`coverage_amounts`](#tbl-coverage_amounts)|承保金額|[圖 4a](#fig-4a)|[3NF](#nf-4a)|E|關聯|04|按屆滿日取年度及保額|policy|
-|[`policy_periods`](#tbl-policy_periods)|保險契約期間|[圖 4b](#fig-4b)|[3NF](#nf-4b)|E|關聯|04|按屆滿日取年度及保額|policy|
-|[`coverage_periods`](#tbl-coverage_periods)|承保期間|[圖 4b](#fig-4b)|[3NF](#nf-4b)|E|關聯|04|按屆滿日取年度及保額|policy|
-|[`premium_payment_terms`](#tbl-premium_payment_terms)|保費繳付約定|[圖 4b](#fig-4b)|[3NF](#nf-4b)|E|關聯|04|按屆滿日取年度及保額|policy|
-|[`contract_value_records`](#tbl-contract_value_records)|契約價值紀錄|[圖 4b](#fig-4b)|[3NF](#nf-4b)|E|關聯|價值|追溯估值日與採用價值|policy|
-|[`coverage_subject_effectivity`](#tbl-coverage_subject_effectivity)|承保對象效力歷程|[圖 4b](#fig-4b)|[3NF](#nf-4b)|E|關聯|03|區分整體與個別終止時刻|policy|
-|[`benefit_plans`](#tbl-benefit_plans)|給付計畫|[圖 4c](#fig-4c)|[3NF](#nf-4c)|E|關聯|01|區別計畫標準、選擇及單位|product|
-|[`benefit_plan_versions`](#tbl-benefit_plan_versions)|給付計畫版本|[圖 4c](#fig-4c)|[3NF](#nf-4c)|E|關聯|01|區別計畫標準、選擇及單位|product|
-|[`plan_benefit_terms`](#tbl-plan_benefit_terms)|計畫給付條件|[圖 4c](#fig-4c)|[3NF](#nf-4c)|E|關聯|01|區別計畫標準、選擇及單位|product|
-|[`coverage_plan_selections`](#tbl-coverage_plan_selections)|承保計畫選擇歷程|[圖 4c](#fig-4c)|[3NF](#nf-4c)|E|關聯|01|區別計畫標準、選擇及單位|policy|
-|[`group_coverage_units`](#tbl-group_coverage_units)|團險承保單位|[圖 5](#fig-5)|[3NF](#nf-5)|E|關聯|團險|兼任、眷屬加保或排除|policy|
-|[`group_enrollments`](#tbl-group_enrollments)|團險加退保|[圖 5](#fig-5)|[3NF](#nf-5)|E|關聯|團險|兼任、眷屬加保或排除|policy|
-|[`enrollment_evidence`](#tbl-enrollment_evidence)|加退保憑據|[圖 5](#fig-5)|[3NF](#nf-5)|E|端點|團險|兼任、眷屬加保或排除|policy|
-|[`plan_benefits`](#tbl-plan_benefits)|團險方案給付|[圖 5](#fig-5)|[3NF](#nf-5)|E|關聯|01|區別計畫標準、選擇及單位|policy|
-|[`calculation_rule_versions`](#tbl-calculation_rule_versions)|理算規則版本|[圖 6](#fig-6)|[3NF](#nf-6)|E|前置|08|條款改版不改舊實支結論|product|
-|[`benefit_rules`](#tbl-benefit_rules)|保險給付規則|[圖 6](#fig-6)|[3NF](#nf-6)|E|關聯|08|條款改版不改舊實支結論|product|
-|[`rule_modifiers`](#tbl-rule_modifiers)|規則包修改條款|[圖 6](#fig-6)|[3NF](#nf-6)|E|關聯|08|條款改版不改舊實支結論|product|
-|[`benefit_criteria`](#tbl-benefit_criteria)|給付要件|[圖 6](#fig-6)|[3NF](#nf-6)|E|關聯|10|同案各項採用不同判準|product|
-|[`criterion_outcomes`](#tbl-criterion_outcomes)|判準允許結果|[圖 6](#fig-6)|[3NF](#nf-6)|E|關聯|10|同案各項採用不同判準|product|
-|[`benefit_coordination_rules`](#tbl-benefit_coordination_rules)|給付項目協調規則|[圖 6](#fig-6)|[3NF](#nf-6)|E|關聯|改判|輕重度差額與獨立給付分流|product|
-|[`benefit_dependencies`](#tbl-benefit_dependencies)|給付項目間的扣抵與互斥|[圖 6](#fig-6)|[3NF](#nf-6)|E|關聯|改判|輕重度差額與獨立給付分流|policy|
-|[`benefit_deadline_rules`](#tbl-benefit_deadline_rules)|給付期限規則|[圖 6](#fig-6)|[3NF](#nf-6)|E|關聯|利息|個別齊備日決定給付期限|policy|
-|[`required_reviews`](#tbl-required_reviews)|必要覆核|[圖 6](#fig-6)|[3NF](#nf-6)|E|關聯|覆核|保留要件、例外與授權軌跡|product|
-|[`deductible_accounts`](#tbl-deductible_accounts)|自負額帳戶|[圖 6d](#fig-6d)|[3NF](#nf-6d)|K|關聯|[反證](#pc18)|每一累計範圍一列，避免同一約定重複扣抵。|adjudication|
-|[`deductible_terms`](#tbl-deductible_terms)|共用自負額適用約定|[圖 6d](#fig-6d)|[3NF](#nf-6d)|K|關聯|[反證](#pc18)|每個帳戶和適用的承保條件一列，允許多保障共用。|adjudication|
-|[`pc_rule_requirements`](#tbl-pc_rule_requirements)|產險事實要求|[圖 6p](#fig-6p)|[3NF](#nf-6p)|O|關聯|[反證](#pc18)|每版規則的必要事實種類一列，不需要時明列NONE。|product / loss|
-|[`limit_programs`](#tbl-limit_programs)|限額制度|[圖 7](#fig-7)|[3NF](#nf-7)|E|關聯|09|同年度不同人各有可用額度|product|
-|[`limit_scopes`](#tbl-limit_scopes)|限額歸屬範圍|[圖 7](#fig-7)|[3NF](#nf-7)|K|關聯|09|同年度不同人各有可用額度|adjudication|
-|[`limit_accounts`](#tbl-limit_accounts)|限額帳戶|[圖 7](#fig-7)|[3NF](#nf-7)|K|關聯|09|同年度不同人各有可用額度|adjudication|
-|[`coverage_limits`](#tbl-coverage_limits)|給付適用限額|[圖 7](#fig-7)|[3NF](#nf-7)|E|關聯|09|同年度不同人各有可用額度|policy|
-|[`claim_submissions`](#tbl-claim_submissions)|理賠申請|[圖 8](#fig-8)|[3NF](#nf-8)|K|起點|受理|一次申請多項、拆案及併案|claim|
-|[`submission_items`](#tbl-submission_items)|理賠請求項目|[圖 8](#fig-8)|[3NF](#nf-8)|K|關聯|受理|一次申請多項、拆案及併案|claim|
-|[`item_parties`](#tbl-item_parties)|請求項目關係人|[圖 8](#fig-8)|[3NF](#nf-8)|K|關聯|受理|一次申請多項、拆案及併案|claim|
-|[`item_evidence`](#tbl-item_evidence)|請求項目憑據|[圖 8](#fig-8)|[3NF](#nf-8)|K|端點|受理|一次申請多項、拆案及併案|claim|
-|[`policy_claims`](#tbl-policy_claims)|理賠案件|[圖 8](#fig-8)|[3NF](#nf-8)|K|前置|受理|一次申請多項、拆案及併案|claim|
-|[`claim_item_assignments`](#tbl-claim_item_assignments)|請求項目分案|[圖 8](#fig-8)|[3NF](#nf-8)|K|關聯|受理|一次申請多項、拆案及併案|claim|
-|[`claim_links`](#tbl-claim_links)|案件關聯|[圖 8](#fig-8)|[3NF](#nf-8)|K|關聯|受理|一次申請多項、拆案及併案|claim|
-|[`claim_identities`](#tbl-claim_identities)|案件採用身分查證|[圖 8](#fig-8)|[3NF](#nf-8)|K|關聯|核身|重號時區分主體與證件|claim|
-|[`claim_targets`](#tbl-claim_targets)|案件比對對象|[圖 8](#fig-8)|[3NF](#nf-8)|K|關聯|標的|人、物、責任及利益分開識別|claim|
-|[`claim_events`](#tbl-claim_events)|案件狀態異動|[圖 8](#fig-8)|[3NF](#nf-8)|K|關聯|結案|分清案件與單項重開|claim|
-|[`claim_numbers`](#tbl-claim_numbers)|公司案號|[圖 8n](#fig-8n)|[3NF](#nf-8n)|K|關聯|[反證](#pc18)|一案在同一發號範圍最多一個正式案號，內部鍵另存。|claim|
-|[`claim_children`](#tbl-claim_children)|案件父子關係|[圖 8n](#fig-8n)|[3NF](#nf-8n)|K|關聯|[反證](#pc18)|每個子案一個直接父案，不與分拆及轉案事件混用。|claim|
-|[`incidents`](#tbl-incidents)|申報事故|[圖 9](#fig-9)|[3NF](#nf-9)|K|起點|事故|多因、多角色、同案多事故|claim|
-|[`incident_parties`](#tbl-incident_parties)|事故關係人|[圖 9](#fig-9)|[3NF](#nf-9)|K|關聯|事故|多因、多角色、同案多事故|claim|
-|[`incident_roles`](#tbl-incident_roles)|事故角色|[圖 9](#fig-9)|[3NF](#nf-9)|K|端點|事故|多因、多角色、同案多事故|claim|
-|[`incident_categories`](#tbl-incident_categories)|事故類別|[圖 9](#fig-9)|[3NF](#nf-9)|K|端點|事故|多因、多角色、同案多事故|claim|
-|[`item_incidents`](#tbl-item_incidents)|請求項目與事故|[圖 9](#fig-9)|[3NF](#nf-9)|K|端點|事故|多因、多角色、同案多事故|claim|
-|[`incident_links`](#tbl-incident_links)|事故關聯|[圖 9](#fig-9)|[3NF](#nf-9)|K|端點|事故|確認跨事故關聯是否已有可替代的歷史鍵|claim|
-|[`incident_revisions`](#tbl-incident_revisions)|事故版本|[圖 9](#fig-9)|[3NF](#nf-9)|K|關聯|事故|改判後可還原原事故事實|claim|
-|[`revision_causes`](#tbl-revision_causes)|事故版本原因|[圖 9](#fig-9)|[3NF](#nf-9)|K|關聯|事故|改判後可還原原事故事實|claim|
-|[`revision_evidence`](#tbl-revision_evidence)|事故版本憑據|[圖 9](#fig-9)|[3NF](#nf-9)|K|關聯|事故|改判後可還原原事故事實|claim|
-|[`pc_facts`](#tbl-pc_facts)|產險事實紀錄|[圖 9p](#fig-9p)|[3NF](#nf-9p)|O|關聯|[反證](#pc18)|每次採集或更正一列，供多份憑據與理算共同引用。|evidence / loss|
-|[`pc_fact_evidence`](#tbl-pc_fact_evidence)|產險事實憑據|[圖 9p](#fig-9p)|[3NF](#nf-9p)|O|關聯|[反證](#pc18)|每份支持事實的來源一列。|evidence / loss|
-|[`object_positions`](#tbl-object_positions)|標的所在位置沿革|[圖 9p](#fig-9p)|[3NF](#nf-9p)|O|關聯|[反證](#pc18)|每次位置變動或補正一列。|property / loss|
-|[`object_components`](#tbl-object_components)|標的組成沿革|[圖 9p](#fig-9p)|[3NF](#nf-9p)|O|關聯|[反證](#pc18)|每次變更直接上層物件一列。|property / loss|
-|[`catastrophes`](#tbl-catastrophes)|巨災|[圖 9p](#fig-9p)|[3NF](#nf-9p)|O|關聯|[反證](#pc18)|每個跨案件災害一列，與條款歸併分開。|property / loss|
-|[`catastrophe_codes`](#tbl-catastrophe_codes)|巨災外部識別|[圖 9p](#fig-9p)|[3NF](#nf-9p)|O|關聯|[反證](#pc18)|各來源對巨災的識別各一列。|property / loss|
-|[`catastrophe_links`](#tbl-catastrophe_links)|巨災事故歸屬|[圖 9p](#fig-9p)|[3NF](#nf-9p)|O|關聯|[反證](#pc18)|同一巨災與事故每次歸入或撤銷一列。|property / loss|
-|[`benefit_occurrences`](#tbl-benefit_occurrences)|給付審理事由|[圖 10](#fig-10)|[3NF](#nf-10)|K|前置|審理|反查漏審、主張人及期次|claim|
-|[`claim_review_units`](#tbl-claim_review_units)|理賠審理單元|[圖 10](#fig-10)|[3NF](#nf-10)|K|起點|審理|反查漏審、主張人及期次|claim|
-|[`item_review_units`](#tbl-item_review_units)|請求與審理單元|[圖 10](#fig-10)|[3NF](#nf-10)|K|關聯|受理|一次申請多項、拆案及併案|claim|
-|[`review_unit_claimants`](#tbl-review_unit_claimants)|理賠請求人|[圖 10](#fig-10)|[3NF](#nf-10)|K|關聯|審理|反查漏審、主張人及期次|claim|
-|[`review_unit_incidents`](#tbl-review_unit_incidents)|審理單元與事故|[圖 10](#fig-10)|[3NF](#nf-10)|K|關聯|事故|多因、多角色、同案多事故|claim|
-|[`affected_parties`](#tbl-affected_parties)|第三人傷者|[圖 10](#fig-10)|[3NF](#nf-10)|O|關聯|標的|核實第三人及事故日成員資格|liability / loss|
-|[`benefit_due_events`](#tbl-benefit_due_events)|到期給付基準|[圖 10](#fig-10)|[3NF](#nf-10)|K|關聯|審理|反查漏審、主張人及期次|claim|
-|[`claim_unit_assignments`](#tbl-claim_unit_assignments)|案件承辦單位|[圖 10](#fig-10)|[3NF](#nf-10)|K|端點|派案|還原各職務承辦單位|claim|
-|[`review_unit_events`](#tbl-review_unit_events)|審理單元狀態異動|[圖 10](#fig-10)|[3NF](#nf-10)|K|關聯|結案|分清案件與單項重開|claim|
-|[`review_unit_scopes`](#tbl-review_unit_scopes)|審理單元限額歸屬|[圖 10](#fig-10)|[3NF](#nf-10)|K|關聯|09|同年度不同人各有可用額度|claim|
-|[`claims_made_terms`](#tbl-claims_made_terms)|索賠提出制條件|[圖 10p](#fig-10p)|[3NF](#nf-10p)|O|關聯|[反證](#pc18)|每一適用承保條件的一項時間界線一列。|liability / loss|
-|[`legal_matters`](#tbl-legal_matters)|求償與法律程序|[圖 10p](#fig-10p)|[3NF](#nf-10p)|O|關聯|[反證](#pc18)|每個求償、協商、仲裁或訴訟程序一列，可跨案。|liability / loss|
-|[`matter_claims`](#tbl-matter_claims)|程序關聯理賠案件|[圖 10p](#fig-10p)|[3NF](#nf-10p)|O|關聯|[反證](#pc18)|每個程序對應的案件一列。|liability / loss|
-|[`liability_demands`](#tbl-liability_demands)|個別求償|[圖 10p](#fig-10p)|[3NF](#nf-10p)|O|關聯|[反證](#pc18)|一案內每個獨立求償一列，跨程序維持同一識別。|liability / loss|
-|[`unit_demands`](#tbl-unit_demands)|審理單元採審求償|[圖 10p](#fig-10p)|[3NF](#nf-10p)|O|關聯|[反證](#pc18)|每個審理單元與准予採審的求償一列，同人多請求仍分開。|liability / loss|
-|[`matter_roles`](#tbl-matter_roles)|程序當事人任期|[圖 10p](#fig-10p)|[3NF](#nf-10p)|O|關聯|[反證](#pc18)|每個案件在特定程序內的主體及角色任期各一列。|liability / loss|
-|[`legal_mandates`](#tbl-legal_mandates)|法律代理權|[圖 10p](#fig-10p)|[3NF](#nf-10p)|O|關聯|[反證](#pc18)|每個授權範圍及被授權人一列，可按行為分別授權。|liability / loss|
-|[`mandate_revocations`](#tbl-mandate_revocations)|代理權撤回|[圖 10p](#fig-10p)|[3NF](#nf-10p)|O|關聯|[反證](#pc18)|每個已撤回的授權一列，重新授權另發識別。|liability / loss|
-|[`legal_acts`](#tbl-legal_acts)|求償與法律行為|[圖 10p](#fig-10p)|[3NF](#nf-10p)|O|關聯|[反證](#pc18)|每次提出、通知、要約、回應或裁判一列。|liability / loss|
-|[`act_mandates`](#tbl-act_mandates)|行為採用代理權|[圖 10p](#fig-10p)|[3NF](#nf-10p)|O|關聯|[反證](#pc18)|僅由代理人作成時一列，沿授權取實際行為人。|liability / loss|
-|[`coverage_assessments`](#tbl-coverage_assessments)|承保比對結果|[圖 11](#fig-11)|[3NF](#nf-11)|K|關聯|受理|一次申請多項、拆案及併案|claim|
-|[`member_eligibility`](#tbl-member_eligibility)|成員承保資格|[圖 11](#fig-11)|[3NF](#nf-11)|O|關聯|標的|核實第三人及事故日成員資格|claim / extensions|
-|[`member_eligibility_evidence`](#tbl-member_eligibility_evidence)|成員資格憑據|[圖 11](#fig-11)|[3NF](#nf-11)|O|端點|標的|核實第三人及事故日成員資格|claim / extensions|
-|[`document_requirements`](#tbl-document_requirements)|理賠應備文件|[圖 12](#fig-12)|[3NF](#nf-12)|K|關聯|利息|個別齊備日決定給付期限|claim|
-|[`requirement_assessments`](#tbl-requirement_assessments)|文件需求審查|[圖 12](#fig-12)|[3NF](#nf-12)|K|關聯|利息|個別齊備日決定給付期限|claim|
-|[`requirement_evidence`](#tbl-requirement_evidence)|文件審查憑據|[圖 12](#fig-12)|[3NF](#nf-12)|K|關聯|利息|個別齊備日決定給付期限|claim|
-|[`completeness_assessments`](#tbl-completeness_assessments)|文件齊備認定|[圖 12](#fig-12)|[3NF](#nf-12)|K|關聯|利息|個別齊備日決定給付期限|claim|
-|[`claim_deadlines`](#tbl-claim_deadlines)|理賠期限|[圖 12](#fig-12)|[3NF](#nf-12)|K|關聯|利息|個別齊備日決定給付期限|claim|
-|[`deadline_evidence`](#tbl-deadline_evidence)|期限認定憑據|[圖 12](#fig-12)|[3NF](#nf-12)|K|關聯|利息|個別齊備日決定給付期限|claim|
-|[`reserve_categories`](#tbl-reserve_categories)|準備金類別|[圖 13](#fig-13)|[3NF](#nf-13)|O|關聯|準備|逐筆估列、調整及沖回|claim / reserves|
-|[`claim_reserve_lines`](#tbl-claim_reserve_lines)|個案賠款準備金明細|[圖 13](#fig-13)|[3NF](#nf-13)|O|關聯|準備|逐筆估列、調整及沖回|claim / reserves|
-|[`reserve_movements`](#tbl-reserve_movements)|準備金異動|[圖 13](#fig-13)|[3NF](#nf-13)|O|關聯|準備|逐筆估列、調整及沖回|claim / reserves|
-|[`reserve_reversals`](#tbl-reserve_reversals)|準備金沖正|[圖 13](#fig-13)|[3NF](#nf-13)|O|關聯|準備|逐筆估列、調整及沖回|claim / reserves|
-|[`reserve_denominations`](#tbl-reserve_denominations)|準備金計價|[圖 13b](#fig-13b)|[3NF](#nf-13b)|O|關聯|[反證](#pc18)|每一準備金明細固定一種計價幣。|claim / reserves|
-|[`reserve_batches`](#tbl-reserve_batches)|準備金送核批次|[圖 13b](#fig-13b)|[3NF](#nf-13b)|O|關聯|[反證](#pc18)|每次送核一列，外部控制筆數防止漏行或追加。|claim / reserves|
-|[`reserve_proposals`](#tbl-reserve_proposals)|準備金提案行|[圖 13b](#fig-13b)|[3NF](#nf-13b)|O|關聯|[反證](#pc18)|每個預定過帳鍵對應一筆原幣異動。|claim / reserves|
-|[`reserve_conversions`](#tbl-reserve_conversions)|準備金換算步驟|[圖 13b](#fig-13b)|[3NF](#nf-13b)|O|關聯|[反證](#pc18)|每筆提案每一異幣轉換一步。起訖幣由步驟及提案決定。|claim / reserves|
-|[`reserve_authorities`](#tbl-reserve_authorities)|準備金審批授權|[圖 13b](#fig-13b)|[3NF](#nf-13b)|O|關聯|[反證](#pc18)|每份單案授權版本一列，依案件幣控制整批絕對額。|claim / reserves|
-|[`reserve_rulings`](#tbl-reserve_rulings)|準備金批次決議|[圖 13b](#fig-13b)|[3NF](#nf-13b)|O|關聯|[反證](#pc18)|每批一次決議，改送另開批次。|claim / reserves|
-|[`reserve_receipts`](#tbl-reserve_receipts)|準備金批次回執|[圖 13b](#fig-13b)|[3NF](#nf-13b)|O|關聯|[反證](#pc18)|每批最多一份成功過帳確認。|claim / reserves|
-|[`death_findings`](#tbl-death_findings)|身故查證|[圖 14](#fig-14)|[3NF](#nf-14)|K|關聯|查核|區別死亡、功能及生存查證|claim|
-|[`death_finding_evidence`](#tbl-death_finding_evidence)|身故查證憑據|[圖 14](#fig-14)|[3NF](#nf-14)|K|端點|查核|區別死亡、功能及生存查證|claim|
-|[`functional_findings`](#tbl-functional_findings)|失能及長照認定|[圖 14](#fig-14)|[3NF](#nf-14)|K|關聯|查核|區別死亡、功能及生存查證|claim|
-|[`functional_finding_evidence`](#tbl-functional_finding_evidence)|失能及長照認定憑據|[圖 14](#fig-14)|[3NF](#nf-14)|K|端點|查核|區別死亡、功能及生存查證|claim|
-|[`survival_checks`](#tbl-survival_checks)|生存查證|[圖 14](#fig-14)|[3NF](#nf-14)|K|關聯|查核|區別死亡、功能及生存查證|claim|
-|[`survival_check_evidence`](#tbl-survival_check_evidence)|生存查證憑據|[圖 14](#fig-14)|[3NF](#nf-14)|K|端點|查核|區別死亡、功能及生存查證|claim|
-|[`medical_encounters`](#tbl-medical_encounters)|就醫紀錄|[圖 15](#fig-15)|[3NF](#nf-15)|O|關聯|05|多段住院依不同時間窗分組|medical / medical|
-|[`ward_segments`](#tbl-ward_segments)|病房區段|[圖 15](#fig-15)|[3NF](#nf-15)|O|端點|病房|同次住院跨病房時段|medical / medical|
-|[`item_stays`](#tbl-item_stays)|請求項目與住院|[圖 15](#fig-15)|[3NF](#nf-15)|O|端點|05|多段住院依不同時間窗分組|medical / medical|
-|[`diagnoses`](#tbl-diagnoses)|診斷|[圖 15](#fig-15)|[3NF](#nf-15)|O|關聯|10|診斷更正、撤回及證據版本|medical / medical|
-|[`diagnosis_evidence`](#tbl-diagnosis_evidence)|診斷憑據|[圖 15](#fig-15)|[3NF](#nf-15)|O|端點|10|確認有無尚未歸版的原件|medical / medical|
-|[`diagnosis_versions`](#tbl-diagnosis_versions)|診斷版本|[圖 15](#fig-15)|[3NF](#nf-15)|O|關聯|10|診斷更正、撤回及證據版本|medical / medical|
-|[`diagnosis_sources`](#tbl-diagnosis_sources)|診斷版本來源|[圖 15](#fig-15)|[3NF](#nf-15)|O|關聯|10|診斷更正、撤回及證據版本|medical / medical|
-|[`procedures`](#tbl-procedures)|手術及處置|[圖 15](#fig-15)|[3NF](#nf-15)|O|關聯|07|同場次同部位互斥與漏審|medical / medical|
-|[`assessments`](#tbl-assessments)|臨床評估|[圖 15](#fig-15)|[3NF](#nf-15)|O|關聯|10|量表版本、單項值與採信分開|medical / medical|
-|[`assessment_metrics`](#tbl-assessment_metrics)|量表指標|[圖 15](#fig-15)|[3NF](#nf-15)|O|關聯|10|量表版本、單項值與採信分開|medical / medical|
-|[`assessment_results`](#tbl-assessment_results)|量測結果|[圖 15](#fig-15)|[3NF](#nf-15)|O|關聯|10|量表版本、單項值與採信分開|medical / medical|
-|[`incident_windows`](#tbl-incident_windows)|事故時間區間|[圖 15a](#fig-15a)|[3NF](#nf-15a)|O|端點|12|保留事故原始時間精度|claim / extensions|
-|[`procedure_sessions`](#tbl-procedure_sessions)|診療場次|[圖 15a](#fig-15a)|[3NF](#nf-15a)|O|關聯|07|同場次同部位互斥與漏審|medical / medical|
-|[`procedure_encounters`](#tbl-procedure_encounters)|處置場次歸屬|[圖 15a](#fig-15a)|[3NF](#nf-15a)|O|端點|07|同場次同部位互斥與漏審|medical / medical|
-|[`procedure_sites`](#tbl-procedure_sites)|處置部位|[圖 15a](#fig-15a)|[3NF](#nf-15a)|O|端點|07|同場次同部位互斥與漏審|medical / medical|
-|[`medical_receipts`](#tbl-medical_receipts)|醫療收據|[圖 16](#fig-16)|[3NF](#nf-16)|O|關聯|08|原收據跨段就醫及逐行認列|medical / medical|
-|[`receipt_lines`](#tbl-receipt_lines)|收據明細|[圖 16](#fig-16)|[3NF](#nf-16)|O|關聯|08|原收據跨段就醫及逐行認列|medical / medical|
-|[`receipt_line_encounters`](#tbl-receipt_line_encounters)|收據明細與就醫|[圖 16](#fig-16)|[3NF](#nf-16)|O|關聯|08|原收據跨段就醫及逐行認列|medical / medical|
-|[`item_receipt_lines`](#tbl-item_receipt_lines)|請求項目與收據明細|[圖 16](#fig-16)|[3NF](#nf-16)|O|關聯|08|原收據跨段就醫及逐行認列|medical / medical|
-|[`expense_splits`](#tbl-expense_splits)|費用分攤|[圖 16](#fig-16)|[3NF](#nf-16)|O|關聯|08|原收據跨段就醫及逐行認列|medical / medical|
-|[`losses`](#tbl-losses)|損失|[圖 17](#fig-17)|[3NF](#nf-17)|O|關聯|13|區分報損、核損及責任比例|property / loss|
-|[`item_losses`](#tbl-item_losses)|請求項目與損失|[圖 17](#fig-17)|[3NF](#nf-17)|O|端點|13|區分報損、核損及責任比例|property / loss|
-|[`review_unit_losses`](#tbl-review_unit_losses)|審理單元與損失|[圖 17](#fig-17)|[3NF](#nf-17)|O|關聯|13|區分報損、核損及責任比例|property / loss|
-|[`loss_assessment_evidence`](#tbl-loss_assessment_evidence)|定損憑據|[圖 17](#fig-17)|[3NF](#nf-17)|O|端點|13|區分報損、核損及責任比例|property / loss|
-|[`liability_shares`](#tbl-liability_shares)|賠償責任分攤|[圖 17](#fig-17)|[3NF](#nf-17)|O|關聯|13|區分報損、核損及責任比例|liability / loss|
-|[`assessment_cases`](#tbl-assessment_cases)|給付要件認定標的|[圖 18](#fig-18)|[3NF](#nf-18)|K|前置|10|同次診斷可有多版契約認定|adjudication|
-|[`benefit_eligibility_assessments`](#tbl-benefit_eligibility_assessments)|保險給付要件認定|[圖 18](#fig-18)|[3NF](#nf-18)|K|起點|10|同次診斷可有多版契約認定|adjudication|
-|[`assessment_relations`](#tbl-assessment_relations)|認定前後關係|[圖 18](#fig-18)|[3NF](#nf-18)|K|關聯|10|同次診斷可有多版契約認定|adjudication|
-|[`assessment_evidence`](#tbl-assessment_evidence)|給付要件認定憑據|[圖 18](#fig-18)|[3NF](#nf-18)|K|關聯|10|同次診斷可有多版契約認定|adjudication|
-|[`assessment_diagnoses`](#tbl-assessment_diagnoses)|採信診斷|[圖 18](#fig-18)|[3NF](#nf-18)|O|關聯|10|診斷更正、撤回及證據版本|adjudication / medical|
-|[`assessment_procedures`](#tbl-assessment_procedures)|採信手術|[圖 18](#fig-18)|[3NF](#nf-18)|O|關聯|07|同場次同部位互斥與漏審|adjudication / medical|
-|[`assessment_observations`](#tbl-assessment_observations)|採信量測|[圖 18](#fig-18)|[3NF](#nf-18)|O|關聯|10|量表版本、單項值與採信分開|adjudication / medical|
-|[`benefit_event_groups`](#tbl-benefit_event_groups)|給付事件認定群組|[圖 18a](#fig-18a)|[3NF](#nf-18a)|K|關聯|05|多段住院依不同時間窗分組|adjudication|
-|[`benefit_event_encounters`](#tbl-benefit_event_encounters)|群組就醫明細|[圖 18a](#fig-18a)|[3NF](#nf-18a)|O|關聯|05|多段住院依不同時間窗分組|adjudication / medical|
-|[`benefit_event_incidents`](#tbl-benefit_event_incidents)|群組事故明細|[圖 18a](#fig-18a)|[3NF](#nf-18a)|K|關聯|05|多段住院依不同時間窗分組|adjudication|
-|[`benefit_event_procedures`](#tbl-benefit_event_procedures)|群組處置明細|[圖 18a](#fig-18a)|[3NF](#nf-18a)|O|關聯|07|同場次同部位互斥與漏審|adjudication / medical|
-|[`qualification_intervals`](#tbl-qualification_intervals)|持續資格認定期間|[圖 18a](#fig-18a)|[3NF](#nf-18a)|K|關聯|10|資格中斷重算與屆滿生存|adjudication|
-|[`election_scopes`](#tbl-election_scopes)|互斥給付範圍|[圖 18b](#fig-18b)|[3NF](#nf-18b)|O|關聯|06|撤回選擇後仍可重播前判|adjudication / coordination|
-|[`benefit_election_items`](#tbl-benefit_election_items)|給付選項明細|[圖 18b](#fig-18b)|[3NF](#nf-18b)|O|關聯|06|撤回選擇後仍可重播前判|adjudication / coordination|
-|[`benefit_elections`](#tbl-benefit_elections)|給付選擇歷程|[圖 18b](#fig-18b)|[3NF](#nf-18b)|O|關聯|06|撤回選擇後仍可重播前判|adjudication / coordination|
-|[`other_insurance_coverages`](#tbl-other_insurance_coverages)|其他保險承保資料|[圖 18c](#fig-18c)|[3NF](#nf-18c)|O|關聯|11|要保先後與同順位比例|adjudication / coordination|
-|[`other_insurance_payments`](#tbl-other_insurance_payments)|其他保險給付紀錄|[圖 18c](#fig-18c)|[3NF](#nf-18c)|O|關聯|08|通報撤銷後重算他保扣抵|adjudication / coordination|
-|[`other_payment_evidence`](#tbl-other_payment_evidence)|其他給付憑據|[圖 18c](#fig-18c)|[3NF](#nf-18c)|O|關聯|08|通報撤銷後重算他保扣抵|adjudication / coordination|
-|[`other_payment_expenses`](#tbl-other_payment_expenses)|他保給付費用分攤|[圖 18c](#fig-18c)|[3NF](#nf-18c)|O|關聯|08|通報撤銷後重算他保扣抵|adjudication / medical|
-|[`external_payment_events`](#tbl-external_payment_events)|他保付款事件|[圖 18d](#fig-18d)|[3NF](#nf-18d)|O|關聯|08|通報撤銷後重算他保扣抵|adjudication / coordination|
-|[`claim_calculations`](#tbl-claim_calculations)|理賠理算|[圖 19](#fig-19)|[3NF](#nf-19)|K|起點|重算|保留原輸入、知識截點及調整|adjudication|
-|[`run_basis_dates`](#tbl-run_basis_dates)|理算基準日|[圖 19](#fig-19)|[3NF](#nf-19)|K|關聯|重算|保留原輸入、知識截點及調整|adjudication|
-|[`run_coverage_terms`](#tbl-run_coverage_terms)|理算採用承保條件|[圖 19](#fig-19)|[3NF](#nf-19)|K|關聯|04|按屆滿日取年度及保額|adjudication|
-|[`run_clauses`](#tbl-run_clauses)|理算採用條款|[圖 19](#fig-19)|[3NF](#nf-19)|K|關聯|01|固定主附約項次及適用條文|adjudication|
-|[`run_terms`](#tbl-run_terms)|修改條款判斷|[圖 19](#fig-19)|[3NF](#nf-19)|K|關聯|01|固定主附約項次及適用條文|adjudication|
-|[`run_group_basis`](#tbl-run_group_basis)|團險理算依據|[圖 19](#fig-19)|[3NF](#nf-19)|K|關聯|團險|一次理算只能採認或排除|adjudication|
-|[`run_identities`](#tbl-run_identities)|理算採用身分查證|[圖 19](#fig-19)|[3NF](#nf-19)|K|關聯|核身|重號時區分主體與證件|adjudication|
-|[`run_incidents`](#tbl-run_incidents)|理算採用事故|[圖 19](#fig-19)|[3NF](#nf-19)|K|關聯|事故|改判後可還原原事故事實|adjudication|
-|[`run_evidence`](#tbl-run_evidence)|理算憑據|[圖 19](#fig-19)|[3NF](#nf-19)|K|關聯|重算|保留原輸入、知識截點及調整|adjudication|
-|[`run_assessments`](#tbl-run_assessments)|理算採信認定|[圖 19](#fig-19)|[3NF](#nf-19)|K|關聯|10|同次診斷可有多版契約認定|adjudication|
-|[`run_coverage_clocks`](#tbl-run_coverage_clocks)|理算保障時點|[圖 19a](#fig-19a)|[3NF](#nf-19a)|O|關聯|03|區分整體與個別終止時刻|adjudication / extensions|
-|[`run_periods`](#tbl-run_periods)|理算契約期間|[圖 19a](#fig-19a)|[3NF](#nf-19a)|K|關聯|04|按屆滿日取年度及保額|adjudication|
-|[`run_contract_values`](#tbl-run_contract_values)|理算契約價值|[圖 19a](#fig-19a)|[3NF](#nf-19a)|K|關聯|價值|追溯估值日與採用價值|adjudication|
-|[`run_event_groups`](#tbl-run_event_groups)|理算事件分組|[圖 19a](#fig-19a)|[3NF](#nf-19a)|K|關聯|05|多段住院依不同時間窗分組|adjudication|
-|[`run_qualifications`](#tbl-run_qualifications)|理算持續資格|[圖 19a](#fig-19a)|[3NF](#nf-19a)|K|關聯|10|資格中斷重算與屆滿生存|adjudication|
-|[`run_elections`](#tbl-run_elections)|理算給付選擇|[圖 19a](#fig-19a)|[3NF](#nf-19a)|O|關聯|06|撤回選擇後仍可重播前判|adjudication / coordination|
-|[`run_pc_facts`](#tbl-run_pc_facts)|理算採用產險事實|[圖 19p](#fig-19p)|[3NF](#nf-19p)|O|關聯|[反證](#pc18)|每次理算採用的事實各一列。|adjudication / loss|
-|[`run_act_exclusions`](#tbl-run_act_exclusions)|理算排除法律行為|[圖 19p](#fig-19p)|[3NF](#nf-19p)|O|關聯|[反證](#pc18)|每次理算逐筆說明未採候選的依據。|adjudication / loss|
-|[`run_object_dates`](#tbl-run_object_dates)|標的採用事故時點|[圖 19p](#fig-19p)|[3NF](#nf-19p)|O|關聯|[反證](#pc18)|每個理算採用的標的事實與事故版本一列。|adjudication / loss|
-|[`calculation_inputs`](#tbl-calculation_inputs)|理算輸入|[圖 20](#fig-20)|[3NF](#nf-20)|K|關聯|重算|保留原輸入、知識截點及調整|adjudication|
-|[`input_evidence`](#tbl-input_evidence)|理算輸入憑據|[圖 20](#fig-20)|[3NF](#nf-20)|K|關聯|重算|保留原輸入、知識截點及調整|adjudication|
-|[`calculation_items`](#tbl-calculation_items)|理算明細|[圖 20](#fig-20)|[3NF](#nf-20)|K|關聯|重算|保留原輸入、知識截點及調整|adjudication|
-|[`calculation_prior_awards`](#tbl-calculation_prior_awards)|理算引用的其他項目核定|[圖 20](#fig-20)|[3NF](#nf-20)|K|關聯|改判|輕重度差額與獨立給付分流|adjudication|
-|[`calculation_adjustments`](#tbl-calculation_adjustments)|理算調整|[圖 20](#fig-20)|[3NF](#nf-20)|K|關聯|重算|保留原輸入、知識截點及調整|adjudication|
-|[`run_expenses`](#tbl-run_expenses)|理算認列費用|[圖 20](#fig-20)|[3NF](#nf-20)|O|關聯|08|原收據跨段就醫及逐行認列|adjudication / medical|
-|[`benefit_eligibility_periods`](#tbl-benefit_eligibility_periods)|持續給付資格期間|[圖 20](#fig-20)|[3NF](#nf-20)|K|關聯|10|資格中斷重算與屆滿生存|adjudication|
-|[`run_limits`](#tbl-run_limits)|理算限額用量|[圖 20](#fig-20)|[3NF](#nf-20)|K|關聯|09|保留轉正式時不得重扣|adjudication|
-|[`limit_bases`](#tbl-limit_bases)|限額分攤依據|[圖 20](#fig-20)|[3NF](#nf-20)|K|關聯|09|保留轉正式時不得重扣|adjudication|
-|[`run_other_payments`](#tbl-run_other_payments)|理算採用他保給付|[圖 20a](#fig-20a)|[3NF](#nf-20a)|O|關聯|08|通報撤銷後重算他保扣抵|adjudication / coordination|
-|[`coordination_shares`](#tbl-coordination_shares)|跨契約責任分攤|[圖 20a](#fig-20a)|[3NF](#nf-20a)|O|關聯|11|要保先後與同順位比例|adjudication / coordination|
-|[`calculation_steps`](#tbl-calculation_steps)|理算運算步驟|[圖 20a](#fig-20a)|[3NF](#nf-20a)|K|關聯|13|先後次序會改變給付金額|adjudication|
-|[`step_operands`](#tbl-step_operands)|理算運算元|[圖 20a](#fig-20a)|[3NF](#nf-20a)|K|端點|13|同一位置可能需原值或前步結果|adjudication|
-|[`calculation_segments`](#tbl-calculation_segments)|理算期間明細|[圖 20b](#fig-20b)|[3NF](#nf-20b)|K|關聯|跨年|同次理算分段取不同條件|adjudication|
-|[`run_corrections`](#tbl-run_corrections)|理算採用更正|[圖 20b](#fig-20b)|[3NF](#nf-20b)|K|端點|年齡|同份更正對不同險種影響不同|adjudication|
-|[`run_deductibles`](#tbl-run_deductibles)|自負額理算行|[圖 20d](#fig-20d)|[3NF](#nf-20d)|K|關聯|[反證](#pc18)|每筆共用自負額扣減明細對應一個帳戶。|adjudication|
-|[`review_candidates`](#tbl-review_candidates)|候選手術|[圖 21](#fig-21)|[3NF](#nf-21)|O|關聯|07|同場次同部位互斥與漏審|adjudication / medical|
-|[`candidate_results`](#tbl-candidate_results)|候選手術處理結果|[圖 21](#fig-21)|[3NF](#nf-21)|O|關聯|07|同場次同部位互斥與漏審|adjudication / medical|
-|[`run_reviews`](#tbl-run_reviews)|理算覆核|[圖 21](#fig-21)|[3NF](#nf-21)|K|關聯|覆核|保留要件、例外與授權軌跡|adjudication|
-|[`rule_conclusions`](#tbl-rule_conclusions)|規則建議結果|[圖 21](#fig-21)|[3NF](#nf-21)|K|關聯|覆核|保留要件、例外與授權軌跡|adjudication|
-|[`decision_exceptions`](#tbl-decision_exceptions)|例外核准|[圖 21](#fig-21)|[3NF](#nf-21)|K|關聯|覆核|保留要件、例外與授權軌跡|adjudication|
-|[`claim_decisions`](#tbl-claim_decisions)|理賠決定|[圖 22](#fig-22)|[3NF](#nf-22)|K|起點|核賠|已核賠、尚未分配仍可追查|adjudication|
-|[`decision_evidence`](#tbl-decision_evidence)|理賠決定憑據|[圖 22](#fig-22)|[3NF](#nf-22)|K|關聯|核賠|已核賠、尚未分配仍可追查|adjudication|
-|[`decision_deaths`](#tbl-decision_deaths)|核賠採用身故查證|[圖 22](#fig-22)|[3NF](#nf-22)|K|端點|查核|記錄核賠及各期採用的查核|adjudication|
-|[`decision_causes`](#tbl-decision_causes)|核賠採用事故原因|[圖 22](#fig-22)|[3NF](#nf-22)|K|關聯|事故|改判後可還原原事故事實|adjudication|
-|[`decision_findings`](#tbl-decision_findings)|核賠採用失能與長照認定|[圖 22](#fig-22)|[3NF](#nf-22)|K|端點|查核|記錄核賠及各期採用的查核|adjudication|
-|[`decision_survival`](#tbl-decision_survival)|核賠採用生存查證|[圖 22](#fig-22)|[3NF](#nf-22)|K|端點|查核|記錄核賠及各期採用的查核|adjudication|
-|[`decision_losses`](#tbl-decision_losses)|核定損失|[圖 22](#fig-22)|[3NF](#nf-22)|O|關聯|13|區分報損、核損及責任比例|property / loss|
-|[`decision_seals`](#tbl-decision_seals)|理賠決定封存|[圖 22](#fig-22)|[3NF](#nf-22)|K|關聯|核賠|已核賠、尚未分配仍可追查|adjudication|
-|[`decision_notices`](#tbl-decision_notices)|理賠決定通知|[圖 22](#fig-22)|[3NF](#nf-22)|K|關聯|核賠|已核賠、尚未分配仍可追查|adjudication|
-|[`limit_movements`](#tbl-limit_movements)|限額異動|[圖 22](#fig-22)|[3NF](#nf-22)|K|關聯|09|保留轉正式時不得重扣|adjudication|
-|[`limit_holds`](#tbl-limit_holds)|額度預占與保留|[圖 22a](#fig-22a)|[3NF](#nf-22a)|O|關聯|09|保留轉正式時不得重扣|adjudication / extensions|
-|[`limit_hold_events`](#tbl-limit_hold_events)|額度保留異動|[圖 22a](#fig-22a)|[3NF](#nf-22a)|O|關聯|09|保留轉正式時不得重扣|adjudication / extensions|
-|[`coverage_amount_movements`](#tbl-coverage_amount_movements)|承保金額異動|[圖 22a](#fig-22a)|[3NF](#nf-22a)|K|關聯|14|逐次耗用與復額|adjudication|
-|[`decision_effects`](#tbl-decision_effects)|給付引致承保效力異動|[圖 22a](#fig-22a)|[3NF](#nf-22a)|O|端點|10|區分核定生效與實付生效|adjudication / extensions|
-|[`allocation_decisions`](#tbl-allocation_decisions)|分配決定|[圖 22b](#fig-22b)|[3NF](#nf-22b)|K|起點|失權|原核賠不動，重分保留前版|entitlement|
-|[`allocation_evidence`](#tbl-allocation_evidence)|分配決定憑據|[圖 22b](#fig-22b)|[3NF](#nf-22b)|K|關聯|失權|原核賠不動，重分保留前版|entitlement|
-|[`allocation_seals`](#tbl-allocation_seals)|分配封存|[圖 22b](#fig-22b)|[3NF](#nf-22b)|K|關聯|失權|原核賠不動，重分保留前版|entitlement|
-|[`beneficiary_findings`](#tbl-beneficiary_findings)|給付權利人認定|[圖 23](#fig-23)|[3NF](#nf-23)|K|關聯|失權|原核賠不動，重分保留前版|entitlement|
-|[`beneficiary_finding_evidence`](#tbl-beneficiary_finding_evidence)|給付權利認定憑據|[圖 23](#fig-23)|[3NF](#nf-23)|K|關聯|失權|原核賠不動，重分保留前版|entitlement|
-|[`benefit_obligations`](#tbl-benefit_obligations)|保險給付義務|[圖 23](#fig-23)|[3NF](#nf-23)|K|前置|移轉|分清原權利、期別與未付差額|entitlement|
-|[`period_rights`](#tbl-period_rights)|各版給付權利|[圖 23](#fig-23)|[3NF](#nf-23)|K|關聯|移轉|分清原權利、期別與未付差額|entitlement|
-|[`awarded_benefits`](#tbl-awarded_benefits)|核定給付內容|[圖 23](#fig-23)|[3NF](#nf-23)|K|前置|移轉|分清原權利、期別與未付差額|entitlement|
-|[`premium_waivers`](#tbl-premium_waivers)|保費豁免|[圖 23](#fig-23)|[3NF](#nf-23)|O|關聯|豁免|應豁免與實際執行分開|entitlement / finance|
-|[`waiver_events`](#tbl-waiver_events)|豁免狀態異動|[圖 23](#fig-23)|[3NF](#nf-23)|O|關聯|豁免|應豁免與實際執行分開|entitlement / finance|
-|[`fund_redemptions`](#tbl-fund_redemptions)|基金贖回|[圖 23](#fig-23)|[3NF](#nf-23)|O|端點|贖回|未見贖回條款，確認交易系統是否已完整留存|entitlement / finance|
-|[`security_interests`](#tbl-security_interests)|標的擔保權|[圖 23a](#fig-23a)|[3NF](#nf-23a)|O|關聯|15|抵押權人優先於被保險人|liability / loss|
-|[`priority_settlements`](#tbl-priority_settlements)|優先清償明細|[圖 23a](#fig-23a)|[3NF](#nf-23a)|O|關聯|15|抵押權人優先於被保險人|liability / loss|
-|[`benefit_installments`](#tbl-benefit_installments)|保險給付期次|[圖 24](#fig-24)|[3NF](#nf-24)|K|前置|移轉|分清原權利、期別與未付差額|entitlement|
-|[`installment_survival`](#tbl-installment_survival)|期次生存查證|[圖 24](#fig-24)|[3NF](#nf-24)|K|關聯|查核|記錄核賠及各期採用的查核|entitlement|
-|[`installment_findings`](#tbl-installment_findings)|期次失能與長照認定|[圖 24](#fig-24)|[3NF](#nf-24)|K|關聯|查核|記錄核賠及各期採用的查核|entitlement|
-|[`installment_events`](#tbl-installment_events)|期次付款管制|[圖 24](#fig-24)|[3NF](#nf-24)|K|關聯|移轉|分清原權利、期別與未付差額|entitlement|
-|[`benefit_allocations`](#tbl-benefit_allocations)|給付權利人分配明細|[圖 24](#fig-24)|[3NF](#nf-24)|K|前置|移轉|分清原權利、期別與未付差額|entitlement|
-|[`settlement_adjustments`](#tbl-settlement_adjustments)|給付結算調整|[圖 24](#fig-24)|[3NF](#nf-24)|K|關聯|結算|核准餘額與後續付款分開|settlement|
-|[`late_interest_calculations`](#tbl-late_interest_calculations)|遲延利息理算|[圖 25](#fig-25)|[3NF](#nf-25)|K|關聯|利息|停計、部分付款與溢息返還|settlement|
-|[`interest_suspensions`](#tbl-interest_suspensions)|停計期間|[圖 25](#fig-25)|[3NF](#nf-25)|K|關聯|利息|停計、部分付款與溢息返還|settlement|
-|[`interest_segments`](#tbl-interest_segments)|計息區段|[圖 25](#fig-25)|[3NF](#nf-25)|K|關聯|利息|停計、部分付款與溢息返還|settlement|
-|[`late_interest_decisions`](#tbl-late_interest_decisions)|遲延利息核定|[圖 25](#fig-25)|[3NF](#nf-25)|K|關聯|利息|停計、部分付款與溢息返還|settlement|
-|[`offset_debts`](#tbl-offset_debts)|可抵銷債權|[圖 25a](#fig-25a)|[3NF](#nf-25a)|O|關聯|抵銷|跨項抵銷不能超出債權餘額|settlement / finance|
-|[`offset_applications`](#tbl-offset_applications)|債權抵銷明細|[圖 25a](#fig-25a)|[3NF](#nf-25a)|O|關聯|抵銷|跨項抵銷不能超出債權餘額|settlement / finance|
-|[`settlements`](#tbl-settlements)|結算核准|[圖 25a](#fig-25a)|[3NF](#nf-25a)|K|前置|結算|核准餘額與後續付款分開|settlement|
-|[`settlement_items`](#tbl-settlement_items)|結算明細|[圖 25a](#fig-25a)|[3NF](#nf-25a)|K|起點|結算|核准餘額與後續付款分開|settlement|
-|[`settlement_authorizations`](#tbl-settlement_authorizations)|結算調整授權|[圖 26](#fig-26)|[3NF](#nf-26)|K|關聯|結算|核准餘額與後續付款分開|settlement|
-|[`fx_confirmations`](#tbl-fx_confirmations)|匯率確認|[圖 26](#fig-26)|[3NF](#nf-26)|O|關聯|換匯|保存匯率與進位依據|payment / finance|
-|[`payment_instructions`](#tbl-payment_instructions)|付款指示|[圖 26](#fig-26)|[3NF](#nf-26)|K|前置|匯款|合併、拆付、失敗與退匯|payment|
-|[`instruction_lines`](#tbl-instruction_lines)|付款指示明細|[圖 26](#fig-26)|[3NF](#nf-26)|K|關聯|匯款|合併、拆付、失敗與退匯|payment|
-|[`payment_events`](#tbl-payment_events)|付款狀態異動|[圖 26](#fig-26)|[3NF](#nf-26)|K|關聯|匯款|合併、拆付、失敗與退匯|payment|
-|[`payouts`](#tbl-payouts)|實際付款|[圖 26](#fig-26)|[3NF](#nf-26)|K|前置|匯款|合併、拆付、失敗與退匯|payment|
-|[`payout_lines`](#tbl-payout_lines)|實付明細|[圖 26](#fig-26)|[3NF](#nf-26)|K|起點|匯款|合併、拆付、失敗與退匯|payment|
-|[`payout_reversals`](#tbl-payout_reversals)|付款沖正|[圖 26](#fig-26)|[3NF](#nf-26)|K|關聯|匯款|合併、拆付、失敗與退匯|payment|
-|[`interest_returns`](#tbl-interest_returns)|溢付利息收回|[圖 26](#fig-26)|[3NF](#nf-26)|K|關聯|利息|停計、部分付款與溢息返還|settlement|
-|[`payout_effects`](#tbl-payout_effects)|實付引致承保效力異動|[圖 26a](#fig-26a)|[3NF](#nf-26a)|O|關聯|10|區分核定生效與實付生效|payment / extensions|
-|[`joint_instruments`](#tbl-joint_instruments)|聯名支付工具|[圖 26b](#fig-26b)|[3NF](#nf-26b)|K|關聯|[反證](#pc18)|每一聯名指示登錄一次，首位收款人沿用付款指示。|payment|
-|[`instrument_copayees`](#tbl-instrument_copayees)|共同收款人|[圖 26b](#fig-26b)|[3NF](#nf-26b)|K|關聯|[反證](#pc18)|每位額外具名人一列，不配置付款金額。|payment|
-|[`claim_recoveries`](#tbl-claim_recoveries)|理賠回收|[圖 27](#fig-27)|[3NF](#nf-27)|K|關聯|追收|追收來源、回款及解除逐筆核對|recovery|
-|[`decision_recoveries`](#tbl-decision_recoveries)|改判追收|[圖 27](#fig-27)|[3NF](#nf-27)|K|關聯|追收|追收來源、回款及解除逐筆核對|recovery|
-|[`recovery_sources`](#tbl-recovery_sources)|追收來源|[圖 27](#fig-27)|[3NF](#nf-27)|K|關聯|追收|追收來源、回款及解除逐筆核對|recovery|
-|[`decision_offsets`](#tbl-decision_offsets)|改判沖減|[圖 27](#fig-27)|[3NF](#nf-27)|K|關聯|移轉|分清原權利、期別與未付差額|entitlement|
-|[`collection_authorities`](#tbl-collection_authorities)|代領授權|[圖 27](#fig-27)|[3NF](#nf-27)|O|關聯|代領|授權收款人可不同於權利人|payment / finance|
-|[`recovery_releases`](#tbl-recovery_releases)|追收沖銷|[圖 27](#fig-27)|[3NF](#nf-27)|K|關聯|追收|追收來源、回款及解除逐筆核對|recovery|
-|[`recovery_receipts`](#tbl-recovery_receipts)|理賠回收款實收|[圖 27](#fig-27)|[3NF](#nf-27)|K|關聯|追收|追收來源、回款及解除逐筆核對|recovery|
-|[`recovery_applications`](#tbl-recovery_applications)|回收款分攤|[圖 27](#fig-27)|[3NF](#nf-27)|K|關聯|追收|追收來源、回款及解除逐筆核對|recovery|
-|[`entitlement_transfers`](#tbl-entitlement_transfers)|未付權利移轉明細|[圖 27a](#fig-27a)|[3NF](#nf-27a)|K|關聯|移轉|分清原權利、期別與未付差額|entitlement|
-|[`journal_entries`](#tbl-journal_entries)|會計分錄|[圖 28](#fig-28)|[3NF](#nf-28)|E|關聯|帳務|借貸平衡與原分錄核對|accounting|
-|[`journal_lines`](#tbl-journal_lines)|分錄明細|[圖 28](#fig-28)|[3NF](#nf-28)|E|關聯|帳務|借貸平衡與原分錄核對|accounting|
-|[`review_cases`](#tbl-review_cases)|審查事項|[圖 28](#fig-28)|[3NF](#nf-28)|K|關聯|申覆|原判、維持與取代皆留痕|claim|
-|[`review_evidence`](#tbl-review_evidence)|審查憑據|[圖 28](#fig-28)|[3NF](#nf-28)|K|關聯|申覆|原判、維持與取代皆留痕|claim|
-|[`review_decisions`](#tbl-review_decisions)|審查所涉原決定|[圖 28](#fig-28)|[3NF](#nf-28)|K|關聯|申覆|原判、維持與取代皆留痕|claim|
-|[`review_outcomes`](#tbl-review_outcomes)|審查結論|[圖 28](#fig-28)|[3NF](#nf-28)|K|關聯|申覆|原判、維持與取代皆留痕|claim|
+|英文表名|繁體中文名稱|關係圖|正規化|責任|反證|移除風險或待查事項|領域 / 選配模組|
+|---|---|---|---|---|---|---|---|
+|[`parties`](#tbl-parties)|主體|[圖 1](#fig-1)|[3NF](#nf-1)|E|核身|重號時區分主體與證件|party|
+|[`persons`](#tbl-persons)|自然人|[圖 1](#fig-1)|[3NF](#nf-1)|E|核身|同上|party|
+|[`party_identifiers`](#tbl-party_identifiers)|主體識別資料|[圖 1](#fig-1)|[3NF](#nf-1)|E|核身|同上|party|
+|[`organizations`](#tbl-organizations)|組織|[圖 1](#fig-1)|[3NF](#nf-1)|E|團險|回查轉調當日的組織及任期|party|
+|[`organization_units`](#tbl-organization_units)|組織單位|[圖 1](#fig-1)|[3NF](#nf-1)|E|團險|同上|party|
+|[`unit_names`](#tbl-unit_names)|單位名稱|[圖 1](#fig-1)|[3NF](#nf-1)|E|團險|同上|party|
+|[`organization_unit_relations`](#tbl-organization_unit_relations)|單位關聯|[圖 1](#fig-1)|[3NF](#nf-1)|E|團險|同上|party|
+|[`party_roles`](#tbl-party_roles)|組織角色|[圖 1](#fig-1)|[3NF](#nf-1)|E|團險|同上|party|
+|[`party_assignments`](#tbl-party_assignments)|任職及成員歸屬|[圖 1](#fig-1)|[3NF](#nf-1)|E|團險|同上|party|
+|[`evidence_sources`](#tbl-evidence_sources)|憑據來源|[圖 2](#fig-2)|[3NF](#nf-2)|S|原件|同一事實可由多份原件證明|evidence|
+|[`evidence_types`](#tbl-evidence_types)|憑據類別|[圖 2](#fig-2)|[3NF](#nf-2)|S|原件|同上|evidence|
+|[`evidence_records`](#tbl-evidence_records)|來源憑據|[圖 2](#fig-2)|[3NF](#nf-2)|S|原件|同上|evidence|
+|[`identity_evidence`](#tbl-identity_evidence)|待查證身分記載|[圖 2](#fig-2)|[3NF](#nf-2)|K|核身|重號時區分主體與證件|claim|
+|[`identity_reviews`](#tbl-identity_reviews)|身分查證結果|[圖 2](#fig-2)|[3NF](#nf-2)|K|核身|同上|claim|
+|[`identity_review_evidence`](#tbl-identity_review_evidence)|身分查證憑據|[圖 2](#fig-2)|[3NF](#nf-2)|K|核身|同上|claim|
+|[`fact_changes`](#tbl-fact_changes)|事實異動|[圖 2h](#fig-2h)|[3NF](#nf-2h)|K|[反證](#pc18)|一筆異動只對應一份強型別內容。|claim|
+|[`change_sources`](#tbl-change_sources)|異動依據|[圖 2h](#fig-2h)|[3NF](#nf-2h)|K|[反證](#pc18)|每份異動可引用多份不可變憑據。|claim|
+|[`h_parties`](#tbl-h_parties)|主體歷程|[圖 2a1](#fig-2a1)|[3NF](#nf-2a1)|K|[反證](#pc18)|版本追溯|claim|
+|[`h_persons`](#tbl-h_persons)|自然人歷程|[圖 2a1](#fig-2a1)|[3NF](#nf-2a1)|K|[反證](#pc18)|版本追溯|claim|
+|[`h_party_identifiers`](#tbl-h_party_identifiers)|主體識別資料歷程|[圖 2a1](#fig-2a1)|[3NF](#nf-2a1)|K|[反證](#pc18)|版本追溯|claim|
+|[`policies`](#tbl-policies)|保單|[圖 3](#fig-3)|[3NF](#nf-3)|E|02|區分契約與被保對象|policy|
+|[`policy_roles`](#tbl-policy_roles)|保險契約關係人|[圖 3](#fig-3)|[3NF](#nf-3)|E|02|同上|policy|
+|[`risk_objects`](#tbl-risk_objects)|實體財物|[圖 3](#fig-3)|[3NF](#nf-3)|E|標的|人、物、責任及利益分開識別|policy|
+|[`insured_subjects`](#tbl-insured_subjects)|保險標的|[圖 3](#fig-3)|[3NF](#nf-3)|E|標的|同上|policy|
+|[`subject_parties`](#tbl-subject_parties)|主體標的|[圖 3](#fig-3)|[3NF](#nf-3)|E|標的|同上|policy|
+|[`subject_properties`](#tbl-subject_properties)|財物標的|[圖 3](#fig-3)|[3NF](#nf-3)|E|標的|同上|policy|
+|[`subject_liabilities`](#tbl-subject_liabilities)|法律責任標的|[圖 3](#fig-3)|[3NF](#nf-3)|E|標的|同上|policy|
+|[`subject_interests`](#tbl-subject_interests)|經濟利益標的|[圖 3](#fig-3)|[3NF](#nf-3)|E|標的|同上|policy|
+|[`subject_groups`](#tbl-subject_groups)|群體標的|[圖 3](#fig-3)|[3NF](#nf-3)|E|標的|同上|policy|
+|[`policy_coverages`](#tbl-policy_coverages)|承保項目|[圖 4](#fig-4)|[3NF](#nf-4)|E|02|區分契約與被保對象|policy|
+|[`coverage_subjects`](#tbl-coverage_subjects)|承保對象|[圖 4](#fig-4)|[3NF](#nf-4)|E|02|同上|policy|
+|[`coverage_relations`](#tbl-coverage_relations)|承保項目關聯|[圖 4](#fig-4)|[3NF](#nf-4)|E|02|同上|policy|
+|[`coverage_effectivity`](#tbl-coverage_effectivity)|承保效力異動|[圖 4](#fig-4)|[3NF](#nf-4)|E|03|區分整體與個別終止時刻|policy|
+|[`benefit_types`](#tbl-benefit_types)|給付種類|[圖 4](#fig-4)|[3NF](#nf-4)|E|01|固定主附約項次及適用條文|product|
+|[`coverage_benefits`](#tbl-coverage_benefits)|保險給付項目|[圖 4](#fig-4)|[3NF](#nf-4)|E|01|同上|policy|
+|[`benefit_term_applications`](#tbl-benefit_term_applications)|給付條款適用|[圖 4](#fig-4)|[3NF](#nf-4)|E|01|同上|policy|
+|[`benefit_subjects`](#tbl-benefit_subjects)|給付適用對象|[圖 4](#fig-4)|[3NF](#nf-4)|E|02|區分契約與被保對象|policy|
+|[`clauses`](#tbl-clauses)|保險條款|[圖 4a](#fig-4a)|[3NF](#nf-4a)|E|01|固定主附約項次及適用條文|product|
+|[`clause_versions`](#tbl-clause_versions)|保險條款版本|[圖 4a](#fig-4a)|[3NF](#nf-4a)|E|01|同上|product|
+|[`clause_benefits`](#tbl-clause_benefits)|條款給付項目|[圖 4a](#fig-4a)|[3NF](#nf-4a)|E|01|同上|product|
+|[`coverage_clauses`](#tbl-coverage_clauses)|承保項目適用條款|[圖 4a](#fig-4a)|[3NF](#nf-4a)|E|01|同上|policy|
+|[`coverage_terms`](#tbl-coverage_terms)|承保條件歷程|[圖 4a](#fig-4a)|[3NF](#nf-4a)|E|04|按屆滿日取年度及保額|policy|
+|[`coverage_amounts`](#tbl-coverage_amounts)|承保金額|[圖 4a](#fig-4a)|[3NF](#nf-4a)|E|04|同上|policy|
+|[`policy_periods`](#tbl-policy_periods)|保險契約期間|[圖 4b](#fig-4b)|[3NF](#nf-4b)|E|04|同上|policy|
+|[`coverage_periods`](#tbl-coverage_periods)|承保期間|[圖 4b](#fig-4b)|[3NF](#nf-4b)|E|04|同上|policy|
+|[`premium_payment_terms`](#tbl-premium_payment_terms)|保費繳付約定|[圖 4b](#fig-4b)|[3NF](#nf-4b)|E|04|同上|policy|
+|[`contract_value_records`](#tbl-contract_value_records)|契約價值紀錄|[圖 4b](#fig-4b)|[3NF](#nf-4b)|E|價值|追溯估值日與採用價值|policy|
+|[`coverage_subject_effectivity`](#tbl-coverage_subject_effectivity)|承保對象效力歷程|[圖 4b](#fig-4b)|[3NF](#nf-4b)|E|03|區分整體與個別終止時刻|policy|
+|[`benefit_plans`](#tbl-benefit_plans)|給付計畫|[圖 4c](#fig-4c)|[3NF](#nf-4c)|E|01|區別計畫標準、選擇及單位|product|
+|[`benefit_plan_versions`](#tbl-benefit_plan_versions)|給付計畫版本|[圖 4c](#fig-4c)|[3NF](#nf-4c)|E|01|同上|product|
+|[`plan_benefit_terms`](#tbl-plan_benefit_terms)|計畫給付條件|[圖 4c](#fig-4c)|[3NF](#nf-4c)|E|01|同上|product|
+|[`coverage_plan_selections`](#tbl-coverage_plan_selections)|承保計畫選擇歷程|[圖 4c](#fig-4c)|[3NF](#nf-4c)|E|01|同上|policy|
+|[`group_coverage_units`](#tbl-group_coverage_units)|團險承保單位|[圖 5](#fig-5)|[3NF](#nf-5)|E|團險|兼任、眷屬加保或排除|policy|
+|[`group_enrollments`](#tbl-group_enrollments)|團險加退保|[圖 5](#fig-5)|[3NF](#nf-5)|E|團險|同上|policy|
+|[`enrollment_evidence`](#tbl-enrollment_evidence)|加退保憑據|[圖 5](#fig-5)|[3NF](#nf-5)|E|團險|同上|policy|
+|[`plan_benefits`](#tbl-plan_benefits)|團險方案給付|[圖 5](#fig-5)|[3NF](#nf-5)|E|01|區別計畫標準、選擇及單位|policy|
+|[`h_risk_objects`](#tbl-h_risk_objects)|實體財物歷程|[圖 5h1](#fig-5h1)|[3NF](#nf-5h1)|K|[反證](#pc18)|版本追溯|claim|
+|[`calculation_rule_versions`](#tbl-calculation_rule_versions)|理算規則版本|[圖 6](#fig-6)|[3NF](#nf-6)|E|08|條款改版不改舊實支結論|product|
+|[`benefit_rules`](#tbl-benefit_rules)|保險給付規則|[圖 6](#fig-6)|[3NF](#nf-6)|E|08|同上|product|
+|[`rule_modifiers`](#tbl-rule_modifiers)|規則包修改條款|[圖 6](#fig-6)|[3NF](#nf-6)|E|08|同上|product|
+|[`benefit_criteria`](#tbl-benefit_criteria)|給付要件|[圖 6](#fig-6)|[3NF](#nf-6)|E|10|同案各項採用不同判準|product|
+|[`criterion_outcomes`](#tbl-criterion_outcomes)|判準允許結果|[圖 6](#fig-6)|[3NF](#nf-6)|E|10|同上|product|
+|[`benefit_coordination_rules`](#tbl-benefit_coordination_rules)|給付項目協調規則|[圖 6](#fig-6)|[3NF](#nf-6)|E|改判|輕重度差額與獨立給付分流|product|
+|[`benefit_dependencies`](#tbl-benefit_dependencies)|給付項目間的扣抵與互斥|[圖 6](#fig-6)|[3NF](#nf-6)|E|改判|同上|policy|
+|[`benefit_deadline_rules`](#tbl-benefit_deadline_rules)|給付期限規則|[圖 6](#fig-6)|[3NF](#nf-6)|E|利息|個別齊備日決定給付期限|policy|
+|[`required_reviews`](#tbl-required_reviews)|必要覆核|[圖 6](#fig-6)|[3NF](#nf-6)|E|覆核|保留要件、例外與授權軌跡|product|
+|[`deductible_accounts`](#tbl-deductible_accounts)|自負額帳戶|[圖 6d](#fig-6d)|[3NF](#nf-6d)|K|[反證](#pc18)|每一累計範圍一列，避免同一約定重複扣抵。|adjudication|
+|[`deductible_terms`](#tbl-deductible_terms)|共用自負額適用約定|[圖 6d](#fig-6d)|[3NF](#nf-6d)|K|[反證](#pc18)|每個帳戶和適用的承保條件一列，允許多保障共用。|adjudication|
+|[`pc_rule_requirements`](#tbl-pc_rule_requirements)|產險事實要求|[圖 6p](#fig-6p)|[3NF](#nf-6p)|O|[反證](#pc18)|每版規則的必要事實種類一列，不需要時明列NONE。|product / loss|
+|[`limit_programs`](#tbl-limit_programs)|限額制度|[圖 7](#fig-7)|[3NF](#nf-7)|E|09|同年度不同人各有可用額度|product|
+|[`limit_scopes`](#tbl-limit_scopes)|限額歸屬範圍|[圖 7](#fig-7)|[3NF](#nf-7)|K|09|同上|adjudication|
+|[`limit_accounts`](#tbl-limit_accounts)|限額帳戶|[圖 7](#fig-7)|[3NF](#nf-7)|K|09|同上|adjudication|
+|[`coverage_limits`](#tbl-coverage_limits)|給付適用限額|[圖 7](#fig-7)|[3NF](#nf-7)|E|09|同上|policy|
+|[`claim_submissions`](#tbl-claim_submissions)|理賠申請|[圖 8](#fig-8)|[3NF](#nf-8)|K|受理|一次申請多項、拆案及併案|claim|
+|[`submission_items`](#tbl-submission_items)|理賠請求項目|[圖 8](#fig-8)|[3NF](#nf-8)|K|受理|同上|claim|
+|[`item_parties`](#tbl-item_parties)|請求項目關係人|[圖 8](#fig-8)|[3NF](#nf-8)|K|受理|同上|claim|
+|[`item_evidence`](#tbl-item_evidence)|請求項目憑據|[圖 8](#fig-8)|[3NF](#nf-8)|K|受理|同上|claim|
+|[`policy_claims`](#tbl-policy_claims)|理賠案件|[圖 8](#fig-8)|[3NF](#nf-8)|K|受理|同上|claim|
+|[`claim_item_assignments`](#tbl-claim_item_assignments)|請求項目分案|[圖 8](#fig-8)|[3NF](#nf-8)|K|受理|同上|claim|
+|[`claim_links`](#tbl-claim_links)|案件關聯|[圖 8](#fig-8)|[3NF](#nf-8)|K|受理|同上|claim|
+|[`claim_identities`](#tbl-claim_identities)|案件採用身分查證|[圖 8](#fig-8)|[3NF](#nf-8)|K|核身|重號時區分主體與證件|claim|
+|[`claim_targets`](#tbl-claim_targets)|案件比對對象|[圖 8](#fig-8)|[3NF](#nf-8)|K|標的|人、物、責任及利益分開識別|claim|
+|[`claim_events`](#tbl-claim_events)|案件狀態異動|[圖 8](#fig-8)|[3NF](#nf-8)|K|結案|分清案件與單項重開|claim|
+|[`claim_numbers`](#tbl-claim_numbers)|公司案號|[圖 8n](#fig-8n)|[3NF](#nf-8n)|K|[反證](#pc18)|一案在同一發號範圍最多一個正式案號，內部鍵另存。|claim|
+|[`claim_children`](#tbl-claim_children)|案件父子關係|[圖 8n](#fig-8n)|[3NF](#nf-8n)|K|[反證](#pc18)|每個子案一個直接父案，不與分拆及轉案事件混用。|claim|
+|[`incidents`](#tbl-incidents)|申報事故|[圖 9](#fig-9)|[3NF](#nf-9)|K|事故|多因、多角色、同案多事故|claim|
+|[`incident_parties`](#tbl-incident_parties)|事故關係人|[圖 9](#fig-9)|[3NF](#nf-9)|K|事故|同上|claim|
+|[`incident_roles`](#tbl-incident_roles)|事故角色|[圖 9](#fig-9)|[3NF](#nf-9)|K|事故|同上|claim|
+|[`incident_categories`](#tbl-incident_categories)|事故類別|[圖 9](#fig-9)|[3NF](#nf-9)|K|事故|同上|claim|
+|[`item_incidents`](#tbl-item_incidents)|請求項目與事故|[圖 9](#fig-9)|[3NF](#nf-9)|K|事故|同上|claim|
+|[`incident_links`](#tbl-incident_links)|事故關聯|[圖 9](#fig-9)|[3NF](#nf-9)|K|事故|確認跨事故關聯是否已有可替代的歷史鍵|claim|
+|[`incident_revisions`](#tbl-incident_revisions)|事故版本|[圖 9](#fig-9)|[3NF](#nf-9)|K|事故|改判後可還原原事故事實|claim|
+|[`revision_causes`](#tbl-revision_causes)|事故版本原因|[圖 9](#fig-9)|[3NF](#nf-9)|K|事故|同上|claim|
+|[`revision_evidence`](#tbl-revision_evidence)|事故版本憑據|[圖 9](#fig-9)|[3NF](#nf-9)|K|事故|同上|claim|
+|[`pc_facts`](#tbl-pc_facts)|產險事實紀錄|[圖 9p](#fig-9p)|[3NF](#nf-9p)|O|[反證](#pc18)|每次採集或更正一列，供多份憑據與理算共同引用。|evidence / loss|
+|[`pc_fact_evidence`](#tbl-pc_fact_evidence)|產險事實憑據|[圖 9p](#fig-9p)|[3NF](#nf-9p)|O|[反證](#pc18)|每份支持事實的來源一列。|evidence / loss|
+|[`object_positions`](#tbl-object_positions)|標的所在位置沿革|[圖 9p](#fig-9p)|[3NF](#nf-9p)|O|[反證](#pc18)|每次位置變動或補正一列。|property / loss|
+|[`object_components`](#tbl-object_components)|標的組成沿革|[圖 9p](#fig-9p)|[3NF](#nf-9p)|O|[反證](#pc18)|每次變更直接上層物件一列。|property / loss|
+|[`catastrophes`](#tbl-catastrophes)|巨災|[圖 9p](#fig-9p)|[3NF](#nf-9p)|O|[反證](#pc18)|每個跨案件災害一列，與條款歸併分開。|property / loss|
+|[`catastrophe_codes`](#tbl-catastrophe_codes)|巨災外部識別|[圖 9p](#fig-9p)|[3NF](#nf-9p)|O|[反證](#pc18)|各來源對巨災的識別各一列。|property / loss|
+|[`catastrophe_links`](#tbl-catastrophe_links)|巨災事故歸屬|[圖 9p](#fig-9p)|[3NF](#nf-9p)|O|[反證](#pc18)|同一巨災與事故每次歸入或撤銷一列。|property / loss|
+|[`benefit_occurrences`](#tbl-benefit_occurrences)|給付審理事由|[圖 10](#fig-10)|[3NF](#nf-10)|K|審理|反查漏審、主張人及期次|claim|
+|[`claim_review_units`](#tbl-claim_review_units)|理賠審理單元|[圖 10](#fig-10)|[3NF](#nf-10)|K|審理|同上|claim|
+|[`item_review_units`](#tbl-item_review_units)|請求與審理單元|[圖 10](#fig-10)|[3NF](#nf-10)|K|受理|一次申請多項、拆案及併案|claim|
+|[`review_unit_claimants`](#tbl-review_unit_claimants)|理賠請求人|[圖 10](#fig-10)|[3NF](#nf-10)|K|審理|反查漏審、主張人及期次|claim|
+|[`review_unit_incidents`](#tbl-review_unit_incidents)|審理單元與事故|[圖 10](#fig-10)|[3NF](#nf-10)|K|事故|多因、多角色、同案多事故|claim|
+|[`affected_parties`](#tbl-affected_parties)|第三人傷者|[圖 10](#fig-10)|[3NF](#nf-10)|O|標的|核實第三人及事故日成員資格|liability / loss|
+|[`benefit_due_events`](#tbl-benefit_due_events)|到期給付基準|[圖 10](#fig-10)|[3NF](#nf-10)|K|審理|反查漏審、主張人及期次|claim|
+|[`claim_unit_assignments`](#tbl-claim_unit_assignments)|案件承辦單位|[圖 10](#fig-10)|[3NF](#nf-10)|K|派案|還原各職務承辦單位|claim|
+|[`review_unit_events`](#tbl-review_unit_events)|審理單元狀態異動|[圖 10](#fig-10)|[3NF](#nf-10)|K|結案|分清案件與單項重開|claim|
+|[`review_unit_scopes`](#tbl-review_unit_scopes)|審理單元限額歸屬|[圖 10](#fig-10)|[3NF](#nf-10)|K|09|同年度不同人各有可用額度|claim|
+|[`claims_made_terms`](#tbl-claims_made_terms)|索賠提出制條件|[圖 10p](#fig-10p)|[3NF](#nf-10p)|O|[反證](#pc18)|每一適用承保條件的一項時間界線一列。|liability / loss|
+|[`legal_matters`](#tbl-legal_matters)|求償與法律程序|[圖 10p](#fig-10p)|[3NF](#nf-10p)|O|[反證](#pc18)|每個求償、協商、仲裁或訴訟程序一列，可跨案。|liability / loss|
+|[`matter_claims`](#tbl-matter_claims)|程序關聯理賠案件|[圖 10p](#fig-10p)|[3NF](#nf-10p)|O|[反證](#pc18)|每個程序對應的案件一列。|liability / loss|
+|[`liability_demands`](#tbl-liability_demands)|個別求償|[圖 10p](#fig-10p)|[3NF](#nf-10p)|O|[反證](#pc18)|一案內每個獨立求償一列，跨程序維持同一識別。|liability / loss|
+|[`unit_demands`](#tbl-unit_demands)|審理單元採審求償|[圖 10p](#fig-10p)|[3NF](#nf-10p)|O|[反證](#pc18)|每個審理單元與准予採審的求償一列，同人多請求仍分開。|liability / loss|
+|[`matter_roles`](#tbl-matter_roles)|程序當事人任期|[圖 10p](#fig-10p)|[3NF](#nf-10p)|O|[反證](#pc18)|每個案件在特定程序內的主體及角色任期各一列。|liability / loss|
+|[`legal_mandates`](#tbl-legal_mandates)|法律代理權|[圖 10p](#fig-10p)|[3NF](#nf-10p)|O|[反證](#pc18)|每個授權範圍及被授權人一列，可按行為分別授權。|liability / loss|
+|[`mandate_revocations`](#tbl-mandate_revocations)|代理權撤回|[圖 10p](#fig-10p)|[3NF](#nf-10p)|O|[反證](#pc18)|每個已撤回的授權一列，重新授權另發識別。|liability / loss|
+|[`legal_acts`](#tbl-legal_acts)|求償與法律行為|[圖 10p](#fig-10p)|[3NF](#nf-10p)|O|[反證](#pc18)|每次提出、通知、要約、回應或裁判一列。|liability / loss|
+|[`act_mandates`](#tbl-act_mandates)|行為採用代理權|[圖 10p](#fig-10p)|[3NF](#nf-10p)|O|[反證](#pc18)|僅由代理人作成時一列，沿授權取實際行為人。|liability / loss|
+|[`coverage_assessments`](#tbl-coverage_assessments)|承保比對結果|[圖 11](#fig-11)|[3NF](#nf-11)|K|受理|一次申請多項、拆案及併案|claim|
+|[`member_eligibility`](#tbl-member_eligibility)|成員承保資格|[圖 11](#fig-11)|[3NF](#nf-11)|O|標的|核實第三人及事故日成員資格|claim / extensions|
+|[`member_eligibility_evidence`](#tbl-member_eligibility_evidence)|成員資格憑據|[圖 11](#fig-11)|[3NF](#nf-11)|O|標的|同上|claim / extensions|
+|[`document_requirements`](#tbl-document_requirements)|理賠應備文件|[圖 12](#fig-12)|[3NF](#nf-12)|K|利息|個別齊備日決定給付期限|claim|
+|[`requirement_assessments`](#tbl-requirement_assessments)|文件需求審查|[圖 12](#fig-12)|[3NF](#nf-12)|K|利息|同上|claim|
+|[`requirement_evidence`](#tbl-requirement_evidence)|文件審查憑據|[圖 12](#fig-12)|[3NF](#nf-12)|K|利息|同上|claim|
+|[`completeness_assessments`](#tbl-completeness_assessments)|文件齊備認定|[圖 12](#fig-12)|[3NF](#nf-12)|K|利息|同上|claim|
+|[`claim_deadlines`](#tbl-claim_deadlines)|理賠期限|[圖 12](#fig-12)|[3NF](#nf-12)|K|利息|同上|claim|
+|[`deadline_evidence`](#tbl-deadline_evidence)|期限認定憑據|[圖 12](#fig-12)|[3NF](#nf-12)|K|利息|同上|claim|
+|[`change_scopes`](#tbl-change_scopes)|異動影響單元|[圖 12s](#fig-12s)|[3NF](#nf-12s)|K|[反證](#pc18)|按每次異動列出可能漏採的審理單元。|claim|
+|[`h_claim_submissions`](#tbl-h_claim_submissions)|理賠申請歷程|[圖 12h1](#fig-12h1)|[3NF](#nf-12h1)|K|[反證](#pc18)|版本追溯|claim|
+|[`h_submission_items`](#tbl-h_submission_items)|理賠請求項目歷程|[圖 12h1](#fig-12h1)|[3NF](#nf-12h1)|K|[反證](#pc18)|版本追溯|claim|
+|[`h_item_parties`](#tbl-h_item_parties)|請求項目關係人歷程|[圖 12h1](#fig-12h1)|[3NF](#nf-12h1)|K|[反證](#pc18)|版本追溯|claim|
+|[`h_incidents`](#tbl-h_incidents)|申報事故歷程|[圖 12h1](#fig-12h1)|[3NF](#nf-12h1)|K|[反證](#pc18)|版本追溯|claim|
+|[`h_incident_parties`](#tbl-h_incident_parties)|事故關係人歷程|[圖 12h1](#fig-12h1)|[3NF](#nf-12h1)|K|[反證](#pc18)|版本追溯|claim|
+|[`h_incident_roles`](#tbl-h_incident_roles)|事故角色歷程|[圖 12h2](#fig-12h2)|[3NF](#nf-12h2)|K|[反證](#pc18)|版本追溯|claim|
+|[`h_incident_categories`](#tbl-h_incident_categories)|事故類別歷程|[圖 12h2](#fig-12h2)|[3NF](#nf-12h2)|K|[反證](#pc18)|版本追溯|claim|
+|[`h_item_incidents`](#tbl-h_item_incidents)|請求項目與事故歷程|[圖 12h2](#fig-12h2)|[3NF](#nf-12h2)|K|[反證](#pc18)|版本追溯|claim|
+|[`h_incident_links`](#tbl-h_incident_links)|事故關聯歷程|[圖 12h2](#fig-12h2)|[3NF](#nf-12h2)|K|[反證](#pc18)|版本追溯|claim|
+|[`h_claim_review_units`](#tbl-h_claim_review_units)|理賠審理單元歷程|[圖 12h2](#fig-12h2)|[3NF](#nf-12h2)|K|[反證](#pc18)|版本追溯|claim|
+|[`h_item_review_units`](#tbl-h_item_review_units)|請求與審理單元歷程|[圖 12h3](#fig-12h3)|[3NF](#nf-12h3)|K|[反證](#pc18)|版本追溯|claim|
+|[`h_benefit_due_events`](#tbl-h_benefit_due_events)|到期給付基準歷程|[圖 12h3](#fig-12h3)|[3NF](#nf-12h3)|K|[反證](#pc18)|版本追溯|claim|
+|[`h_member_eligibility`](#tbl-h_member_eligibility)|成員承保資格歷程|[圖 12h3](#fig-12h3)|[3NF](#nf-12h3)|O|[反證](#pc18)|版本追溯|claim / extensions|
+|[`h_review_unit_claimants`](#tbl-h_review_unit_claimants)|理賠請求人歷程|[圖 12h3](#fig-12h3)|[3NF](#nf-12h3)|K|[反證](#pc18)|版本追溯|claim|
+|[`h_review_unit_incidents`](#tbl-h_review_unit_incidents)|審理單元與事故歷程|[圖 12h3](#fig-12h3)|[3NF](#nf-12h3)|K|[反證](#pc18)|版本追溯|claim|
+|[`h_losses`](#tbl-h_losses)|損失歷程|[圖 12h4](#fig-12h4)|[3NF](#nf-12h4)|O|[反證](#pc18)|版本追溯|claim / loss|
+|[`h_item_losses`](#tbl-h_item_losses)|請求項目與損失歷程|[圖 12h4](#fig-12h4)|[3NF](#nf-12h4)|O|[反證](#pc18)|版本追溯|claim / loss|
+|[`h_item_evidence`](#tbl-h_item_evidence)|請求項目憑據歷程|[圖 12h4](#fig-12h4)|[3NF](#nf-12h4)|K|[反證](#pc18)|版本追溯|claim|
+|[`h_review_unit_losses`](#tbl-h_review_unit_losses)|審理單元與損失歷程|[圖 12h4](#fig-12h4)|[3NF](#nf-12h4)|O|[反證](#pc18)|版本追溯|claim / loss|
+|[`reserve_categories`](#tbl-reserve_categories)|準備金類別|[圖 13](#fig-13)|[3NF](#nf-13)|O|準備|逐筆估列、調整及沖回|claim / reserves|
+|[`claim_reserve_lines`](#tbl-claim_reserve_lines)|個案賠款準備金明細|[圖 13](#fig-13)|[3NF](#nf-13)|O|準備|同上|claim / reserves|
+|[`reserve_movements`](#tbl-reserve_movements)|準備金異動|[圖 13](#fig-13)|[3NF](#nf-13)|O|準備|同上|claim / reserves|
+|[`reserve_reversals`](#tbl-reserve_reversals)|準備金沖正|[圖 13](#fig-13)|[3NF](#nf-13)|O|準備|同上|claim / reserves|
+|[`reserve_denominations`](#tbl-reserve_denominations)|準備金計價|[圖 13b](#fig-13b)|[3NF](#nf-13b)|O|[反證](#pc18)|每一準備金明細固定一種計價幣。|claim / reserves|
+|[`reserve_batches`](#tbl-reserve_batches)|準備金送核批次|[圖 13b](#fig-13b)|[3NF](#nf-13b)|O|[反證](#pc18)|每次送核一列，外部控制筆數防止漏行或追加。|claim / reserves|
+|[`reserve_proposals`](#tbl-reserve_proposals)|準備金提案行|[圖 13b](#fig-13b)|[3NF](#nf-13b)|O|[反證](#pc18)|每個預定過帳鍵對應一筆原幣異動。|claim / reserves|
+|[`reserve_conversions`](#tbl-reserve_conversions)|準備金換算步驟|[圖 13b](#fig-13b)|[3NF](#nf-13b)|O|[反證](#pc18)|每筆提案每一異幣轉換一步。起訖幣由步驟及提案決定。|claim / reserves|
+|[`reserve_authorities`](#tbl-reserve_authorities)|準備金審批授權|[圖 13b](#fig-13b)|[3NF](#nf-13b)|O|[反證](#pc18)|每份單案授權版本一列，依案件幣控制整批絕對額。|claim / reserves|
+|[`reserve_rulings`](#tbl-reserve_rulings)|準備金批次決議|[圖 13b](#fig-13b)|[3NF](#nf-13b)|O|[反證](#pc18)|每批一次決議，改送另開批次。|claim / reserves|
+|[`reserve_receipts`](#tbl-reserve_receipts)|準備金批次回執|[圖 13b](#fig-13b)|[3NF](#nf-13b)|O|[反證](#pc18)|每批最多一份成功過帳確認。|claim / reserves|
+|[`death_findings`](#tbl-death_findings)|身故查證|[圖 14](#fig-14)|[3NF](#nf-14)|K|查核|區別死亡、功能及生存查證|claim|
+|[`death_finding_evidence`](#tbl-death_finding_evidence)|身故查證憑據|[圖 14](#fig-14)|[3NF](#nf-14)|K|查核|同上|claim|
+|[`functional_findings`](#tbl-functional_findings)|失能及長照認定|[圖 14](#fig-14)|[3NF](#nf-14)|K|查核|同上|claim|
+|[`functional_finding_evidence`](#tbl-functional_finding_evidence)|失能及長照認定憑據|[圖 14](#fig-14)|[3NF](#nf-14)|K|查核|同上|claim|
+|[`survival_checks`](#tbl-survival_checks)|生存查證|[圖 14](#fig-14)|[3NF](#nf-14)|K|查核|同上|claim|
+|[`survival_check_evidence`](#tbl-survival_check_evidence)|生存查證憑據|[圖 14](#fig-14)|[3NF](#nf-14)|K|查核|同上|claim|
+|[`medical_encounters`](#tbl-medical_encounters)|就醫紀錄|[圖 15](#fig-15)|[3NF](#nf-15)|O|05|多段住院依不同時間窗分組|medical / medical|
+|[`ward_segments`](#tbl-ward_segments)|病房區段|[圖 15](#fig-15)|[3NF](#nf-15)|O|病房|同次住院跨病房時段|medical / medical|
+|[`item_stays`](#tbl-item_stays)|請求項目與住院|[圖 15](#fig-15)|[3NF](#nf-15)|O|05|多段住院依不同時間窗分組|medical / medical|
+|[`diagnoses`](#tbl-diagnoses)|診斷|[圖 15](#fig-15)|[3NF](#nf-15)|O|10|診斷更正、撤回及證據版本|medical / medical|
+|[`diagnosis_evidence`](#tbl-diagnosis_evidence)|診斷憑據|[圖 15](#fig-15)|[3NF](#nf-15)|O|10|確認有無尚未歸版的原件|medical / medical|
+|[`diagnosis_versions`](#tbl-diagnosis_versions)|診斷版本|[圖 15](#fig-15)|[3NF](#nf-15)|O|10|診斷更正、撤回及證據版本|medical / medical|
+|[`diagnosis_sources`](#tbl-diagnosis_sources)|診斷版本來源|[圖 15](#fig-15)|[3NF](#nf-15)|O|10|同上|medical / medical|
+|[`procedures`](#tbl-procedures)|手術及處置|[圖 15](#fig-15)|[3NF](#nf-15)|O|07|同場次同部位互斥與漏審|medical / medical|
+|[`assessments`](#tbl-assessments)|臨床評估|[圖 15](#fig-15)|[3NF](#nf-15)|O|10|量表版本、單項值與採信分開|medical / medical|
+|[`assessment_metrics`](#tbl-assessment_metrics)|量表指標|[圖 15](#fig-15)|[3NF](#nf-15)|O|10|同上|medical / medical|
+|[`assessment_results`](#tbl-assessment_results)|量測結果|[圖 15](#fig-15)|[3NF](#nf-15)|O|10|同上|medical / medical|
+|[`incident_windows`](#tbl-incident_windows)|事故時間區間|[圖 15a](#fig-15a)|[3NF](#nf-15a)|O|12|保留事故原始時間精度|claim / extensions|
+|[`procedure_sessions`](#tbl-procedure_sessions)|診療場次|[圖 15a](#fig-15a)|[3NF](#nf-15a)|O|07|同場次同部位互斥與漏審|medical / medical|
+|[`procedure_encounters`](#tbl-procedure_encounters)|處置場次歸屬|[圖 15a](#fig-15a)|[3NF](#nf-15a)|O|07|同上|medical / medical|
+|[`procedure_sites`](#tbl-procedure_sites)|處置部位|[圖 15a](#fig-15a)|[3NF](#nf-15a)|O|07|同上|medical / medical|
+|[`medical_receipts`](#tbl-medical_receipts)|醫療收據|[圖 16](#fig-16)|[3NF](#nf-16)|O|08|原收據跨段就醫及逐行認列|medical / medical|
+|[`receipt_lines`](#tbl-receipt_lines)|收據明細|[圖 16](#fig-16)|[3NF](#nf-16)|O|08|同上|medical / medical|
+|[`receipt_line_encounters`](#tbl-receipt_line_encounters)|收據明細與就醫|[圖 16](#fig-16)|[3NF](#nf-16)|O|08|同上|medical / medical|
+|[`item_receipt_lines`](#tbl-item_receipt_lines)|請求項目與收據明細|[圖 16](#fig-16)|[3NF](#nf-16)|O|08|同上|medical / medical|
+|[`expense_splits`](#tbl-expense_splits)|費用分攤|[圖 16](#fig-16)|[3NF](#nf-16)|O|08|同上|medical / medical|
+|[`h_medical_encounters`](#tbl-h_medical_encounters)|就醫紀錄歷程|[圖 16h1](#fig-16h1)|[3NF](#nf-16h1)|O|[反證](#pc18)|版本追溯|claim / medical|
+|[`h_ward_segments`](#tbl-h_ward_segments)|病房區段歷程|[圖 16h1](#fig-16h1)|[3NF](#nf-16h1)|O|[反證](#pc18)|版本追溯|claim / medical|
+|[`h_item_stays`](#tbl-h_item_stays)|請求項目與住院歷程|[圖 16h1](#fig-16h1)|[3NF](#nf-16h1)|O|[反證](#pc18)|版本追溯|claim / medical|
+|[`h_procedures`](#tbl-h_procedures)|手術及處置歷程|[圖 16h1](#fig-16h1)|[3NF](#nf-16h1)|O|[反證](#pc18)|版本追溯|claim / medical|
+|[`h_assessments`](#tbl-h_assessments)|臨床評估歷程|[圖 16h1](#fig-16h1)|[3NF](#nf-16h1)|O|[反證](#pc18)|版本追溯|claim / medical|
+|[`h_assessment_results`](#tbl-h_assessment_results)|量測結果歷程|[圖 16h2](#fig-16h2)|[3NF](#nf-16h2)|O|[反證](#pc18)|版本追溯|claim / medical|
+|[`h_medical_receipts`](#tbl-h_medical_receipts)|醫療收據歷程|[圖 16h2](#fig-16h2)|[3NF](#nf-16h2)|O|[反證](#pc18)|版本追溯|claim / medical|
+|[`h_receipt_lines`](#tbl-h_receipt_lines)|收據明細歷程|[圖 16h2](#fig-16h2)|[3NF](#nf-16h2)|O|[反證](#pc18)|版本追溯|claim / medical|
+|[`h_receipt_line_encounters`](#tbl-h_receipt_line_encounters)|收據明細與就醫歷程|[圖 16h2](#fig-16h2)|[3NF](#nf-16h2)|O|[反證](#pc18)|版本追溯|claim / medical|
+|[`h_item_receipt_lines`](#tbl-h_item_receipt_lines)|請求項目與收據明細歷程|[圖 16h2](#fig-16h2)|[3NF](#nf-16h2)|O|[反證](#pc18)|版本追溯|claim / medical|
+|[`losses`](#tbl-losses)|損失|[圖 17](#fig-17)|[3NF](#nf-17)|O|13|區分報損、核損及責任比例|property / loss|
+|[`item_losses`](#tbl-item_losses)|請求項目與損失|[圖 17](#fig-17)|[3NF](#nf-17)|O|13|同上|property / loss|
+|[`review_unit_losses`](#tbl-review_unit_losses)|審理單元與損失|[圖 17](#fig-17)|[3NF](#nf-17)|O|13|同上|property / loss|
+|[`loss_assessment_evidence`](#tbl-loss_assessment_evidence)|定損憑據|[圖 17](#fig-17)|[3NF](#nf-17)|O|13|同上|property / loss|
+|[`liability_shares`](#tbl-liability_shares)|賠償責任分攤|[圖 17](#fig-17)|[3NF](#nf-17)|O|13|同上|liability / loss|
+|[`assessment_cases`](#tbl-assessment_cases)|給付要件認定標的|[圖 18](#fig-18)|[3NF](#nf-18)|K|10|同次診斷可有多版契約認定|adjudication|
+|[`benefit_eligibility_assessments`](#tbl-benefit_eligibility_assessments)|保險給付要件認定|[圖 18](#fig-18)|[3NF](#nf-18)|K|10|同上|adjudication|
+|[`assessment_relations`](#tbl-assessment_relations)|認定前後關係|[圖 18](#fig-18)|[3NF](#nf-18)|K|10|同上|adjudication|
+|[`assessment_evidence`](#tbl-assessment_evidence)|給付要件認定憑據|[圖 18](#fig-18)|[3NF](#nf-18)|K|10|同上|adjudication|
+|[`assessment_diagnoses`](#tbl-assessment_diagnoses)|採信診斷|[圖 18](#fig-18)|[3NF](#nf-18)|O|10|診斷更正、撤回及證據版本|adjudication / medical|
+|[`assessment_procedures`](#tbl-assessment_procedures)|採信手術|[圖 18](#fig-18)|[3NF](#nf-18)|O|07|同場次同部位互斥與漏審|adjudication / medical|
+|[`assessment_observations`](#tbl-assessment_observations)|採信量測|[圖 18](#fig-18)|[3NF](#nf-18)|O|10|量表版本、單項值與採信分開|adjudication / medical|
+|[`benefit_event_groups`](#tbl-benefit_event_groups)|給付事件認定群組|[圖 18a](#fig-18a)|[3NF](#nf-18a)|K|05|多段住院依不同時間窗分組|adjudication|
+|[`benefit_event_encounters`](#tbl-benefit_event_encounters)|群組就醫明細|[圖 18a](#fig-18a)|[3NF](#nf-18a)|O|05|同上|adjudication / medical|
+|[`benefit_event_incidents`](#tbl-benefit_event_incidents)|群組事故明細|[圖 18a](#fig-18a)|[3NF](#nf-18a)|K|05|同上|adjudication|
+|[`benefit_event_procedures`](#tbl-benefit_event_procedures)|群組處置明細|[圖 18a](#fig-18a)|[3NF](#nf-18a)|O|07|同場次同部位互斥與漏審|adjudication / medical|
+|[`qualification_intervals`](#tbl-qualification_intervals)|持續資格認定期間|[圖 18a](#fig-18a)|[3NF](#nf-18a)|K|10|資格中斷重算與屆滿生存|adjudication|
+|[`election_scopes`](#tbl-election_scopes)|互斥給付範圍|[圖 18b](#fig-18b)|[3NF](#nf-18b)|O|06|撤回選擇後仍可重播前判|adjudication / coordination|
+|[`benefit_election_items`](#tbl-benefit_election_items)|給付選項明細|[圖 18b](#fig-18b)|[3NF](#nf-18b)|O|06|同上|adjudication / coordination|
+|[`benefit_elections`](#tbl-benefit_elections)|給付選擇歷程|[圖 18b](#fig-18b)|[3NF](#nf-18b)|O|06|同上|adjudication / coordination|
+|[`other_insurance_coverages`](#tbl-other_insurance_coverages)|其他保險承保資料|[圖 18c](#fig-18c)|[3NF](#nf-18c)|O|11|要保先後與同順位比例|adjudication / coordination|
+|[`other_insurance_payments`](#tbl-other_insurance_payments)|其他保險給付紀錄|[圖 18c](#fig-18c)|[3NF](#nf-18c)|O|08|通報撤銷後重算他保扣抵|adjudication / coordination|
+|[`other_payment_evidence`](#tbl-other_payment_evidence)|其他給付憑據|[圖 18c](#fig-18c)|[3NF](#nf-18c)|O|08|同上|adjudication / coordination|
+|[`other_payment_expenses`](#tbl-other_payment_expenses)|他保給付費用分攤|[圖 18c](#fig-18c)|[3NF](#nf-18c)|O|08|同上|adjudication / medical|
+|[`external_payment_events`](#tbl-external_payment_events)|他保付款事件|[圖 18d](#fig-18d)|[3NF](#nf-18d)|O|08|同上|adjudication / coordination|
+|[`claim_calculations`](#tbl-claim_calculations)|理賠理算|[圖 19](#fig-19)|[3NF](#nf-19)|K|重算|保留原輸入、知識截點及調整|adjudication|
+|[`run_basis_dates`](#tbl-run_basis_dates)|理算基準日|[圖 19](#fig-19)|[3NF](#nf-19)|K|重算|同上|adjudication|
+|[`run_coverage_terms`](#tbl-run_coverage_terms)|理算採用承保條件|[圖 19](#fig-19)|[3NF](#nf-19)|K|04|按屆滿日取年度及保額|adjudication|
+|[`run_clauses`](#tbl-run_clauses)|理算採用條款|[圖 19](#fig-19)|[3NF](#nf-19)|K|01|固定主附約項次及適用條文|adjudication|
+|[`run_terms`](#tbl-run_terms)|修改條款判斷|[圖 19](#fig-19)|[3NF](#nf-19)|K|01|同上|adjudication|
+|[`run_group_basis`](#tbl-run_group_basis)|團險理算依據|[圖 19](#fig-19)|[3NF](#nf-19)|K|團險|一次理算只能採認或排除|adjudication|
+|[`run_identities`](#tbl-run_identities)|理算採用身分查證|[圖 19](#fig-19)|[3NF](#nf-19)|K|核身|重號時區分主體與證件|adjudication|
+|[`run_incidents`](#tbl-run_incidents)|理算採用事故|[圖 19](#fig-19)|[3NF](#nf-19)|K|事故|改判後可還原原事故事實|adjudication|
+|[`run_evidence`](#tbl-run_evidence)|理算憑據|[圖 19](#fig-19)|[3NF](#nf-19)|K|重算|保留原輸入、知識截點及調整|adjudication|
+|[`run_assessments`](#tbl-run_assessments)|理算採信認定|[圖 19](#fig-19)|[3NF](#nf-19)|K|10|同次診斷可有多版契約認定|adjudication|
+|[`run_coverage_clocks`](#tbl-run_coverage_clocks)|理算保障時點|[圖 19a](#fig-19a)|[3NF](#nf-19a)|O|03|區分整體與個別終止時刻|adjudication / extensions|
+|[`run_periods`](#tbl-run_periods)|理算契約期間|[圖 19a](#fig-19a)|[3NF](#nf-19a)|K|04|按屆滿日取年度及保額|adjudication|
+|[`run_contract_values`](#tbl-run_contract_values)|理算契約價值|[圖 19a](#fig-19a)|[3NF](#nf-19a)|K|價值|追溯估值日與採用價值|adjudication|
+|[`run_event_groups`](#tbl-run_event_groups)|理算事件分組|[圖 19a](#fig-19a)|[3NF](#nf-19a)|K|05|多段住院依不同時間窗分組|adjudication|
+|[`run_qualifications`](#tbl-run_qualifications)|理算持續資格|[圖 19a](#fig-19a)|[3NF](#nf-19a)|K|10|資格中斷重算與屆滿生存|adjudication|
+|[`run_elections`](#tbl-run_elections)|理算給付選擇|[圖 19a](#fig-19a)|[3NF](#nf-19a)|O|06|撤回選擇後仍可重播前判|adjudication / coordination|
+|[`run_pc_facts`](#tbl-run_pc_facts)|理算採用產險事實|[圖 19p](#fig-19p)|[3NF](#nf-19p)|O|[反證](#pc18)|每次理算採用的事實各一列。|adjudication / loss|
+|[`run_act_exclusions`](#tbl-run_act_exclusions)|理算排除法律行為|[圖 19p](#fig-19p)|[3NF](#nf-19p)|O|[反證](#pc18)|每次理算逐筆說明未採候選的依據。|adjudication / loss|
+|[`run_object_dates`](#tbl-run_object_dates)|標的採用事故時點|[圖 19p](#fig-19p)|[3NF](#nf-19p)|O|[反證](#pc18)|每個理算採用的標的事實與事故版本一列。|adjudication / loss|
+|[`run_fact_changes`](#tbl-run_fact_changes)|理算事實版本|[圖 19h](#fig-19h)|[3NF](#nf-19h)|K|[反證](#pc18)|依每次理算與業務基準日固定採用版本。|adjudication|
+|[`calculation_inputs`](#tbl-calculation_inputs)|理算輸入|[圖 20](#fig-20)|[3NF](#nf-20)|K|重算|保留原輸入、知識截點及調整|adjudication|
+|[`input_evidence`](#tbl-input_evidence)|理算輸入憑據|[圖 20](#fig-20)|[3NF](#nf-20)|K|重算|同上|adjudication|
+|[`calculation_items`](#tbl-calculation_items)|理算明細|[圖 20](#fig-20)|[3NF](#nf-20)|K|重算|同上|adjudication|
+|[`calculation_prior_awards`](#tbl-calculation_prior_awards)|理算引用的其他項目核定|[圖 20](#fig-20)|[3NF](#nf-20)|K|改判|輕重度差額與獨立給付分流|adjudication|
+|[`calculation_adjustments`](#tbl-calculation_adjustments)|理算調整|[圖 20](#fig-20)|[3NF](#nf-20)|K|重算|保留原輸入、知識截點及調整|adjudication|
+|[`run_expenses`](#tbl-run_expenses)|理算認列費用|[圖 20](#fig-20)|[3NF](#nf-20)|O|08|原收據跨段就醫及逐行認列|adjudication / medical|
+|[`benefit_eligibility_periods`](#tbl-benefit_eligibility_periods)|持續給付資格期間|[圖 20](#fig-20)|[3NF](#nf-20)|K|10|資格中斷重算與屆滿生存|adjudication|
+|[`run_limits`](#tbl-run_limits)|理算限額用量|[圖 20](#fig-20)|[3NF](#nf-20)|K|09|保留轉正式時不得重扣|adjudication|
+|[`limit_bases`](#tbl-limit_bases)|限額分攤依據|[圖 20](#fig-20)|[3NF](#nf-20)|K|09|同上|adjudication|
+|[`run_other_payments`](#tbl-run_other_payments)|理算採用他保給付|[圖 20a](#fig-20a)|[3NF](#nf-20a)|O|08|通報撤銷後重算他保扣抵|adjudication / coordination|
+|[`coordination_shares`](#tbl-coordination_shares)|跨契約責任分攤|[圖 20a](#fig-20a)|[3NF](#nf-20a)|O|11|要保先後與同順位比例|adjudication / coordination|
+|[`calculation_steps`](#tbl-calculation_steps)|理算運算步驟|[圖 20a](#fig-20a)|[3NF](#nf-20a)|K|13|先後次序會改變給付金額|adjudication|
+|[`step_operands`](#tbl-step_operands)|理算運算元|[圖 20a](#fig-20a)|[3NF](#nf-20a)|K|13|同一位置可能需原值或前步結果|adjudication|
+|[`calculation_segments`](#tbl-calculation_segments)|理算期間明細|[圖 20b](#fig-20b)|[3NF](#nf-20b)|K|跨年|同次理算分段取不同條件|adjudication|
+|[`run_corrections`](#tbl-run_corrections)|理算採用更正|[圖 20b](#fig-20b)|[3NF](#nf-20b)|K|年齡|同份更正對不同險種影響不同|adjudication|
+|[`run_deductibles`](#tbl-run_deductibles)|自負額理算行|[圖 20d](#fig-20d)|[3NF](#nf-20d)|K|[反證](#pc18)|每筆共用自負額扣減明細對應一個帳戶。|adjudication|
+|[`review_candidates`](#tbl-review_candidates)|候選手術|[圖 21](#fig-21)|[3NF](#nf-21)|O|07|同場次同部位互斥與漏審|adjudication / medical|
+|[`candidate_results`](#tbl-candidate_results)|候選手術處理結果|[圖 21](#fig-21)|[3NF](#nf-21)|O|07|同上|adjudication / medical|
+|[`run_reviews`](#tbl-run_reviews)|理算覆核|[圖 21](#fig-21)|[3NF](#nf-21)|K|覆核|保留要件、例外與授權軌跡|adjudication|
+|[`rule_conclusions`](#tbl-rule_conclusions)|規則建議結果|[圖 21](#fig-21)|[3NF](#nf-21)|K|覆核|同上|adjudication|
+|[`decision_exceptions`](#tbl-decision_exceptions)|例外核准|[圖 21](#fig-21)|[3NF](#nf-21)|K|覆核|同上|adjudication|
+|[`claim_decisions`](#tbl-claim_decisions)|理賠決定|[圖 22](#fig-22)|[3NF](#nf-22)|K|核賠|已核賠、尚未分配仍可追查|adjudication|
+|[`decision_evidence`](#tbl-decision_evidence)|理賠決定憑據|[圖 22](#fig-22)|[3NF](#nf-22)|K|核賠|同上|adjudication|
+|[`decision_deaths`](#tbl-decision_deaths)|核賠採用身故查證|[圖 22](#fig-22)|[3NF](#nf-22)|K|查核|記錄核賠及各期採用的查核|adjudication|
+|[`decision_causes`](#tbl-decision_causes)|核賠採用事故原因|[圖 22](#fig-22)|[3NF](#nf-22)|K|事故|改判後可還原原事故事實|adjudication|
+|[`decision_findings`](#tbl-decision_findings)|核賠採用失能與長照認定|[圖 22](#fig-22)|[3NF](#nf-22)|K|查核|記錄核賠及各期採用的查核|adjudication|
+|[`decision_survival`](#tbl-decision_survival)|核賠採用生存查證|[圖 22](#fig-22)|[3NF](#nf-22)|K|查核|同上|adjudication|
+|[`decision_losses`](#tbl-decision_losses)|核定損失|[圖 22](#fig-22)|[3NF](#nf-22)|O|13|區分報損、核損及責任比例|property / loss|
+|[`decision_seals`](#tbl-decision_seals)|理賠決定封存|[圖 22](#fig-22)|[3NF](#nf-22)|K|核賠|已核賠、尚未分配仍可追查|adjudication|
+|[`decision_notices`](#tbl-decision_notices)|理賠決定通知|[圖 22](#fig-22)|[3NF](#nf-22)|K|核賠|同上|adjudication|
+|[`limit_movements`](#tbl-limit_movements)|限額異動|[圖 22](#fig-22)|[3NF](#nf-22)|K|09|保留轉正式時不得重扣|adjudication|
+|[`limit_holds`](#tbl-limit_holds)|額度預占與保留|[圖 22a](#fig-22a)|[3NF](#nf-22a)|O|09|同上|adjudication / extensions|
+|[`limit_hold_events`](#tbl-limit_hold_events)|額度保留異動|[圖 22a](#fig-22a)|[3NF](#nf-22a)|O|09|同上|adjudication / extensions|
+|[`coverage_amount_movements`](#tbl-coverage_amount_movements)|承保金額異動|[圖 22a](#fig-22a)|[3NF](#nf-22a)|K|14|逐次耗用與復額|adjudication|
+|[`decision_effects`](#tbl-decision_effects)|給付引致承保效力異動|[圖 22a](#fig-22a)|[3NF](#nf-22a)|O|10|區分核定生效與實付生效|adjudication / extensions|
+|[`allocation_decisions`](#tbl-allocation_decisions)|分配決定|[圖 22b](#fig-22b)|[3NF](#nf-22b)|K|失權|原核賠不動，重分保留前版|entitlement|
+|[`allocation_evidence`](#tbl-allocation_evidence)|分配決定憑據|[圖 22b](#fig-22b)|[3NF](#nf-22b)|K|失權|同上|entitlement|
+|[`allocation_seals`](#tbl-allocation_seals)|分配封存|[圖 22b](#fig-22b)|[3NF](#nf-22b)|K|失權|同上|entitlement|
+|[`beneficiary_findings`](#tbl-beneficiary_findings)|給付權利人認定|[圖 23](#fig-23)|[3NF](#nf-23)|K|失權|同上|entitlement|
+|[`beneficiary_finding_evidence`](#tbl-beneficiary_finding_evidence)|給付權利認定憑據|[圖 23](#fig-23)|[3NF](#nf-23)|K|失權|同上|entitlement|
+|[`benefit_obligations`](#tbl-benefit_obligations)|保險給付義務|[圖 23](#fig-23)|[3NF](#nf-23)|K|移轉|分清原權利、期別與未付差額|entitlement|
+|[`period_rights`](#tbl-period_rights)|各版給付權利|[圖 23](#fig-23)|[3NF](#nf-23)|K|移轉|同上|entitlement|
+|[`awarded_benefits`](#tbl-awarded_benefits)|核定給付內容|[圖 23](#fig-23)|[3NF](#nf-23)|K|移轉|同上|entitlement|
+|[`premium_waivers`](#tbl-premium_waivers)|保費豁免|[圖 23](#fig-23)|[3NF](#nf-23)|O|豁免|應豁免與實際執行分開|entitlement / finance|
+|[`waiver_events`](#tbl-waiver_events)|豁免狀態異動|[圖 23](#fig-23)|[3NF](#nf-23)|O|豁免|同上|entitlement / finance|
+|[`fund_redemptions`](#tbl-fund_redemptions)|基金贖回|[圖 23](#fig-23)|[3NF](#nf-23)|O|贖回|未見贖回條款，確認交易系統是否已完整留存|entitlement / finance|
+|[`security_interests`](#tbl-security_interests)|標的擔保權|[圖 23a](#fig-23a)|[3NF](#nf-23a)|O|15|抵押權人優先於被保險人|liability / loss|
+|[`priority_settlements`](#tbl-priority_settlements)|優先清償明細|[圖 23a](#fig-23a)|[3NF](#nf-23a)|O|15|同上|liability / loss|
+|[`benefit_installments`](#tbl-benefit_installments)|保險給付期次|[圖 24](#fig-24)|[3NF](#nf-24)|K|移轉|分清原權利、期別與未付差額|entitlement|
+|[`installment_survival`](#tbl-installment_survival)|期次生存查證|[圖 24](#fig-24)|[3NF](#nf-24)|K|查核|記錄核賠及各期採用的查核|entitlement|
+|[`installment_findings`](#tbl-installment_findings)|期次失能與長照認定|[圖 24](#fig-24)|[3NF](#nf-24)|K|查核|同上|entitlement|
+|[`installment_events`](#tbl-installment_events)|期次付款管制|[圖 24](#fig-24)|[3NF](#nf-24)|K|移轉|分清原權利、期別與未付差額|entitlement|
+|[`benefit_allocations`](#tbl-benefit_allocations)|給付權利人分配明細|[圖 24](#fig-24)|[3NF](#nf-24)|K|移轉|同上|entitlement|
+|[`settlement_adjustments`](#tbl-settlement_adjustments)|給付結算調整|[圖 24](#fig-24)|[3NF](#nf-24)|K|結算|核准餘額與後續付款分開|settlement|
+|[`late_interest_calculations`](#tbl-late_interest_calculations)|遲延利息理算|[圖 25](#fig-25)|[3NF](#nf-25)|K|利息|停計、部分付款與溢息返還|settlement|
+|[`interest_suspensions`](#tbl-interest_suspensions)|停計期間|[圖 25](#fig-25)|[3NF](#nf-25)|K|利息|同上|settlement|
+|[`interest_segments`](#tbl-interest_segments)|計息區段|[圖 25](#fig-25)|[3NF](#nf-25)|K|利息|同上|settlement|
+|[`late_interest_decisions`](#tbl-late_interest_decisions)|遲延利息核定|[圖 25](#fig-25)|[3NF](#nf-25)|K|利息|同上|settlement|
+|[`offset_debts`](#tbl-offset_debts)|可抵銷債權|[圖 25a](#fig-25a)|[3NF](#nf-25a)|O|抵銷|跨項抵銷不能超出債權餘額|settlement / finance|
+|[`offset_applications`](#tbl-offset_applications)|債權抵銷明細|[圖 25a](#fig-25a)|[3NF](#nf-25a)|O|抵銷|同上|settlement / finance|
+|[`settlements`](#tbl-settlements)|結算核准|[圖 25a](#fig-25a)|[3NF](#nf-25a)|K|結算|核准餘額與後續付款分開|settlement|
+|[`settlement_items`](#tbl-settlement_items)|結算明細|[圖 25a](#fig-25a)|[3NF](#nf-25a)|K|結算|同上|settlement|
+|[`settlement_authorizations`](#tbl-settlement_authorizations)|結算調整授權|[圖 26](#fig-26)|[3NF](#nf-26)|K|結算|同上|settlement|
+|[`fx_confirmations`](#tbl-fx_confirmations)|匯率確認|[圖 26](#fig-26)|[3NF](#nf-26)|O|換匯|保存匯率與進位依據|payment / finance|
+|[`payment_instructions`](#tbl-payment_instructions)|付款指示|[圖 26](#fig-26)|[3NF](#nf-26)|K|匯款|合併、拆付、失敗與退匯|payment|
+|[`instruction_lines`](#tbl-instruction_lines)|付款指示明細|[圖 26](#fig-26)|[3NF](#nf-26)|K|匯款|同上|payment|
+|[`payment_events`](#tbl-payment_events)|付款狀態異動|[圖 26](#fig-26)|[3NF](#nf-26)|K|匯款|同上|payment|
+|[`payouts`](#tbl-payouts)|實際付款|[圖 26](#fig-26)|[3NF](#nf-26)|K|匯款|同上|payment|
+|[`payout_lines`](#tbl-payout_lines)|實付明細|[圖 26](#fig-26)|[3NF](#nf-26)|K|匯款|同上|payment|
+|[`payout_reversals`](#tbl-payout_reversals)|付款沖正|[圖 26](#fig-26)|[3NF](#nf-26)|K|匯款|同上|payment|
+|[`interest_returns`](#tbl-interest_returns)|溢付利息收回|[圖 26](#fig-26)|[3NF](#nf-26)|K|利息|停計、部分付款與溢息返還|settlement|
+|[`payout_effects`](#tbl-payout_effects)|實付引致承保效力異動|[圖 26a](#fig-26a)|[3NF](#nf-26a)|O|10|區分核定生效與實付生效|payment / extensions|
+|[`joint_instruments`](#tbl-joint_instruments)|聯名支付工具|[圖 26b](#fig-26b)|[3NF](#nf-26b)|K|[反證](#pc18)|每一聯名指示登錄一次，首位收款人沿用付款指示。|payment|
+|[`instrument_copayees`](#tbl-instrument_copayees)|共同收款人|[圖 26b](#fig-26b)|[3NF](#nf-26b)|K|[反證](#pc18)|每位額外具名人一列，不配置付款金額。|payment|
+|[`claim_recoveries`](#tbl-claim_recoveries)|理賠回收|[圖 27](#fig-27)|[3NF](#nf-27)|K|追收|追收來源、回款及解除逐筆核對|recovery|
+|[`decision_recoveries`](#tbl-decision_recoveries)|改判追收|[圖 27](#fig-27)|[3NF](#nf-27)|K|追收|同上|recovery|
+|[`recovery_sources`](#tbl-recovery_sources)|追收來源|[圖 27](#fig-27)|[3NF](#nf-27)|K|追收|同上|recovery|
+|[`decision_offsets`](#tbl-decision_offsets)|改判沖減|[圖 27](#fig-27)|[3NF](#nf-27)|K|移轉|分清原權利、期別與未付差額|entitlement|
+|[`collection_authorities`](#tbl-collection_authorities)|代領授權|[圖 27](#fig-27)|[3NF](#nf-27)|O|代領|授權收款人可不同於權利人|payment / finance|
+|[`recovery_releases`](#tbl-recovery_releases)|追收沖銷|[圖 27](#fig-27)|[3NF](#nf-27)|K|追收|追收來源、回款及解除逐筆核對|recovery|
+|[`recovery_receipts`](#tbl-recovery_receipts)|理賠回收款實收|[圖 27](#fig-27)|[3NF](#nf-27)|K|追收|同上|recovery|
+|[`recovery_applications`](#tbl-recovery_applications)|回收款分攤|[圖 27](#fig-27)|[3NF](#nf-27)|K|追收|同上|recovery|
+|[`entitlement_transfers`](#tbl-entitlement_transfers)|未付權利移轉明細|[圖 27a](#fig-27a)|[3NF](#nf-27a)|K|移轉|分清原權利、期別與未付差額|entitlement|
+|[`change_reviews`](#tbl-change_reviews)|異動複查來源|[圖 27h](#fig-27h)|[3NF](#nf-27h)|K|[反證](#pc18)|同一次複查可合併多項更正。|claim|
+|[`journal_entries`](#tbl-journal_entries)|會計分錄|[圖 28](#fig-28)|[3NF](#nf-28)|E|帳務|借貸平衡與原分錄核對|accounting|
+|[`journal_lines`](#tbl-journal_lines)|分錄明細|[圖 28](#fig-28)|[3NF](#nf-28)|E|帳務|同上|accounting|
+|[`review_cases`](#tbl-review_cases)|審查事項|[圖 28](#fig-28)|[3NF](#nf-28)|K|申覆|原判、維持與取代皆留痕|claim|
+|[`review_evidence`](#tbl-review_evidence)|審查憑據|[圖 28](#fig-28)|[3NF](#nf-28)|K|申覆|同上|claim|
+|[`review_decisions`](#tbl-review_decisions)|審查所涉原決定|[圖 28](#fig-28)|[3NF](#nf-28)|K|申覆|同上|claim|
+|[`review_outcomes`](#tbl-review_outcomes)|審查結論|[圖 28](#fig-28)|[3NF](#nf-28)|K|申覆|同上|claim|
+
 
 <a id="dict-1"></a>
 
@@ -4798,9 +5331,9 @@ erDiagram
 
 一位自然人或一個組織
 
-可更新，須比對更新鎖版次。PK `(party_id)`
+現況由 [`h_parties`](#tbl-h_parties) 投影，只許直接遞增更新鎖。PK `(party_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`party_id` PK|`uuid`|是|主體鍵|同名同號仍能分戶|
 |`party_kind`|`text`|是|主體類別|身分查證時分流自然人與組織|
@@ -4813,9 +5346,9 @@ erDiagram
 
 一位自然人的身分查證資料
 
-可更新，須比對更新鎖版次。PK `(party_id)`
+現況由 [`h_persons`](#tbl-h_persons) 投影，只許直接遞增更新鎖。PK `(party_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`party_id` PK FK|`uuid`|是|自然人鍵|以共用主體鍵承接身分查證與生存查核|
 |`birth_date`|`date`|否|出生日期|自然人重號時比對，缺漏須覆核|
@@ -4830,9 +5363,9 @@ erDiagram
 
 一個主體在一個核發範圍持有的一個有效識別
 
-配對增刪，父列更新鎖取自 `parties`。PK `(party_id, identifier_scheme, identifier_value)`
+由 [`h_party_identifiers`](#tbl-h_party_identifiers) 投影，承辦人僅能追加建立或撤銷事件。PK `(party_id, identifier_scheme, identifier_value)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`party_id` PK FK|`uuid`|是|持有人|允許同號對應不同主體|
 |`identifier_scheme` PK|`text`|是|證件制度碼|限定核發法域、機構及證件種類的號碼空間|
@@ -4846,9 +5379,9 @@ erDiagram
 
 一個以組織身分參與保險業務的主體
 
-僅新增，保留原紀錄。PK `(party_id)`
+僅新增。PK `(party_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`party_id` PK FK|`uuid`|是|組織鍵|讓部門只能隸屬組織，名稱沿用主體主檔|
 
@@ -4860,9 +5393,9 @@ erDiagram
 
 一個組織內具穩定識別的單位
 
-僅新增，保留原紀錄。PK `(unit_id)`　UK `(organization_id, unit_code)`
+僅新增。PK `(unit_id)`　UK `(organization_id, unit_code)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`unit_id` PK|`uuid`|是|單位鍵|改名或改隸後仍可辨認原單位|
 |`organization_id` FK UK|`uuid`|是|所屬組織|區分不同公司內的同碼部門|
@@ -4876,9 +5409,9 @@ erDiagram
 
 一個單位自某日起使用的名稱版本
 
-僅新增，保留原紀錄。PK `(unit_id, valid_from, recorded_at)`
+僅新增。PK `(unit_id, valid_from, recorded_at)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`unit_id` PK FK|`uuid`|是|單位鍵|沿用組織歸屬與代碼|
 |`valid_from` PK|`date`|是|名稱生效日|還原改名前的部門名稱|
@@ -4893,9 +5426,9 @@ erDiagram
 
 一個單位自某日起的直接上級版本
 
-僅新增，保留原紀錄。PK `(child_unit_id, valid_from, recorded_at)`
+僅新增。PK `(child_unit_id, valid_from, recorded_at)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`child_unit_id` PK FK|`uuid`|是|下級單位|限定此次異動影響的節點|
 |`valid_from` PK|`date`|是|異動生效日|判斷事故或派案當時的層級|
@@ -4911,9 +5444,9 @@ erDiagram
 
 一個主體在特定組織情境下的一段業務角色版本
 
-僅新增，保留原紀錄。PK `(party_id, organization_id, role_code, valid_from, recorded_at)`
+僅新增。PK `(party_id, organization_id, role_code, valid_from, recorded_at)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`party_id` PK FK|`uuid`|是|角色持有人|個人或組織均可擔任多個角色|
 |`organization_id` PK FK|`uuid`|是|角色所屬組織|區分同一人對不同機構的代理或服務關係|
@@ -4931,9 +5464,9 @@ erDiagram
 
 一位自然人在一個單位的一段任職或成員歸屬版本
 
-僅新增，保留原紀錄。PK `(assignment_id)`　UK `(party_id, unit_id, assignment_code, valid_from, recorded_at)`
+僅新增。PK `(assignment_id)`　UK `(party_id, unit_id, assignment_code, valid_from, recorded_at)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`assignment_id` PK|`uuid`|是|任職版本鍵|供理算固定引用當時採用的紀錄|
 |`party_id` FK UK|`uuid`|是|人員鍵|同一人可兼任或分期調任|
@@ -4958,7 +5491,7 @@ erDiagram
 
 可更新，須比對更新鎖版次。PK `(source_code)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`source_code` PK|`text`|是|來源代碼|區分不同系統的同號紀錄|
 |`source_name`|`text`|是|來源名稱|讓覆核者辨識原件由哪個管道取得|
@@ -4972,7 +5505,7 @@ erDiagram
 
 可更新，須比對更新鎖版次。PK `(type_code)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`type_code` PK|`text`|是|類型碼|以資料新增診斷書、通報或其他文件種類|
 |`type_name`|`text`|是|類型名稱|供身分查證與理賠顯示憑據意義|
@@ -4984,9 +5517,9 @@ erDiagram
 
 一份來源文件或訊息的一個不可變版本
 
-僅新增，保留原紀錄。PK `(evidence_id)`　UK `(source_code, source_ref, version_ref)`
+僅新增。PK `(evidence_id)`　UK `(source_code, source_ref, version_ref)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`evidence_id` PK|`uuid`|是|憑據鍵|讓不同業務共用同一版本，不複製來源資料|
 |`source_code` FK UK|`text`|是|來源代碼|指定原件查詢管道與號碼範圍|
@@ -5006,9 +5539,9 @@ erDiagram
 
 一份待歸戶的來源身分記載
 
-僅新增，保留原紀錄。PK `(identity_entry_id)`　UK `(evidence_id, entry_no)`
+僅新增。PK `(identity_entry_id)`　UK `(evidence_id, entry_no)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`identity_entry_id` PK|`uuid`|是|身分記載鍵|定位同一份批次通報內的一名申報對象|
 |`evidence_id` FK UK|`uuid`|是|原始憑據|取得這項申報實際出自的來源版本|
@@ -5027,9 +5560,9 @@ erDiagram
 
 對一筆來源所作的一次人工決定
 
-僅新增，保留原紀錄。PK `(identity_entry_id, reviewed_at)`
+僅新增。PK `(identity_entry_id, reviewed_at)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`identity_entry_id` PK FK|`uuid`|是|來源鍵|指明覆核哪份申報|
 |`reviewed_at` PK|`timestamptz`|是|裁定時間|保留歷次改判並定位最新結果|
@@ -5046,9 +5579,9 @@ erDiagram
 
 一筆身分查證引用的一份憑據
 
-僅新增，保留原紀錄。PK `(identity_entry_id, reviewed_at, evidence_id)`
+僅新增。PK `(identity_entry_id, reviewed_at, evidence_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`identity_entry_id` PK FK|`uuid`|是|身分記載鍵|辨認批次通報中的受查項目|
 |`reviewed_at` PK FK|`timestamptz`|是|裁定時間|區分初核與後續改判所見的資料|
@@ -5056,6 +5589,85 @@ erDiagram
 
 - `(evidence_id)` → `evidence_records(evidence_id)`
 - `(identity_entry_id, reviewed_at)` → `identity_reviews(identity_entry_id, reviewed_at)`
+
+<a id="dict-2h"></a>
+
+### 2h　事實與關聯更正
+
+BR-54　每筆異動保留前版、業務起日、登錄時間、登錄人及來源。
+
+<a id="tbl-fact_changes"></a>
+
+#### `fact_changes`　事實異動
+
+一筆異動只對應一份強型別內容。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|異動鍵|—|
+|`entity_name`|`text`|是|指定唯一內容表|—|
+|`prior_id`|`uuid`|否|前一版且不得分叉|fact_changes.change_id|
+|`operation`|`text`|是|區分初登更正重發撤銷及恢復|—|
+|`effective_on`|`date`|是|業務適用起日|—|
+|`recorded_at`|`timestamptz`|是|資料庫登錄時間|—|
+|`actor_ref`|`text`|是|責任人或服務|—|
+|`reason`|`text`|是|說明異動理由|—|
+
+<a id="tbl-change_sources"></a>
+
+#### `change_sources`　異動依據
+
+每份異動可引用多份不可變憑據。 僅新增。候選鍵 (change_id, evidence_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|指定異動|fact_changes.change_id|
+|`evidence_id`|`uuid`|是|固定來源版本|evidence_records.evidence_id|
+
+<a id="dict-2a1"></a>
+
+### 2a1　主體版本明細 1
+
+BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
+
+<a id="tbl-h_parties"></a>
+
+#### `h_parties`　主體歷程
+
+保存 parties 每次完整事實。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`party_id`|`uuid`|是|主體鍵|—|
+|`party_kind`|`text`|是|主體類別|—|
+|`display_name`|`text`|是|登錄名稱|—|
+
+<a id="tbl-h_persons"></a>
+
+#### `h_persons`　自然人歷程
+
+保存 persons 每次完整事實。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`party_id`|`uuid`|是|自然人鍵|parties.party_id|
+|`birth_date`|`date`|否|出生日期|—|
+|`gender_code`|`text`|否|證載性別碼|—|
+
+<a id="tbl-h_party_identifiers"></a>
+
+#### `h_party_identifiers`　主體識別資料歷程
+
+保存 party_identifiers 每次建立與撤銷。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`party_id`|`uuid`|是|持有人|parties.party_id|
+|`identifier_scheme`|`text`|是|證件制度碼|—|
+|`identifier_value`|`text`|是|標準化識別號碼|—|
 
 <a id="dict-3"></a>
 
@@ -5102,9 +5714,9 @@ erDiagram
 
 一件可識別的實體財物
 
-可更新，須比對更新鎖版次。PK `(object_id)`　UK `(object_kind, object_ref)`
+現況由 [`h_risk_objects`](#tbl-h_risk_objects) 投影，只許直接遞增更新鎖。PK `(object_id)`　UK `(object_kind, object_ref)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`object_id` PK|`uuid`|是|財物鍵|同一標的可跨保單或事故追蹤|
 |`object_kind` UK|`text`|是|財物類別|辨別車輛、建物、設備與貨物等|
@@ -5117,9 +5729,9 @@ erDiagram
 
 保險標的，可由多個承保項目引用
 
-僅新增，保留原紀錄。PK `(subject_id)`
+僅新增。PK `(subject_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`subject_id` PK|`uuid`|是|標的鍵|統一識別人、財物、審理單元、利益或群體|
 |`subject_type`|`text`|是|標的類別|指定唯一適用的子型並檢查歸屬|
@@ -5130,9 +5742,9 @@ erDiagram
 
 一個以具名主體為對象的標的
 
-僅新增，保留原紀錄。PK `(subject_id)`　UK `(party_id)`
+僅新增。PK `(subject_id)`　UK `(party_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`subject_id` PK FK|`uuid`|是|標的鍵|讓保障指向該具名主體|
 |`party_id` FK UK|`uuid`|是|主體鍵|直接沿用既有自然人或組織，不複製身分|
@@ -5146,9 +5758,9 @@ erDiagram
 
 一個實體財物標的
 
-僅新增，保留原紀錄。PK `(subject_id)`　UK `(object_id)`
+僅新增。PK `(subject_id)`　UK `(object_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`subject_id` PK FK|`uuid`|是|標的鍵|為承保財物提供共用參照|
 |`object_id` FK UK|`uuid`|是|財物鍵|核對列明車輛、房屋或設備|
@@ -5162,9 +5774,9 @@ erDiagram
 
 一方在特定範圍內的法律責任
 
-僅新增，保留原紀錄。PK `(subject_id)`　UK `(party_id, scope_ref)`
+僅新增。PK `(subject_id)`　UK `(party_id, scope_ref)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`subject_id` PK FK|`uuid`|是|標的鍵|將審理單元與受損物分開|
 |`party_id` FK UK|`uuid`|是|賠償責任主體|指出法律責任歸屬的自然人或組織|
@@ -5179,9 +5791,9 @@ erDiagram
 
 一方持有的一項經濟利益
 
-僅新增，保留原紀錄。PK `(subject_id)`　UK `(party_id, interest_ref)`
+僅新增。PK `(subject_id)`　UK `(party_id, interest_ref)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`subject_id` PK FK|`uuid`|是|標的鍵|辨識可獨立承保的利益|
 |`party_id` FK UK|`uuid`|是|利益持有人|辨認利益歸屬|
@@ -5196,9 +5808,9 @@ erDiagram
 
 一組以資格條件界定的未具名標的
 
-僅新增，保留原紀錄。PK `(subject_id)`　UK `(rule_ref)`
+僅新增。PK `(subject_id)`　UK `(rule_ref)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`subject_id` PK FK|`uuid`|是|標的鍵|承保時無須預建成員名單|
 |`rule_ref` UK|`text`|是|資格規則版本鍵|回查適用的乘客、員工或眷屬定義|
@@ -5234,9 +5846,9 @@ erDiagram
 
 某項保障承保的一個標的
 
-僅新增，保留原紀錄。PK `(coverage_id, subject_id)`
+僅新增。PK `(coverage_id, subject_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`coverage_id` PK FK|`uuid`|是|承保項目鍵|同一標的可適用多個保障|
 |`subject_id` PK FK|`uuid`|是|標的鍵|同一保障可同時承保多個標的|
@@ -5250,9 +5862,9 @@ erDiagram
 
 一條契約依附或修改關係
 
-僅新增，保留原紀錄。PK `(coverage_id, related_coverage_id, relation_code)`
+僅新增。PK `(coverage_id, related_coverage_id, relation_code)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`coverage_id` PK FK|`uuid`|是|承保項目鍵|識別新增條件的契約項次|
 |`related_coverage_id` PK FK|`uuid`|是|被作用項次|一條款可修改多個險種|
@@ -5285,9 +5897,9 @@ erDiagram
 
 跨商品共用的一種給付
 
-僅新增，保留原紀錄。PK `(benefit_code)`
+僅新增。PK `(benefit_code)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`benefit_code` PK|`text`|是|給付種類碼|讓不同商品相同類型可彙整|
 |`benefit_name`|`text`|是|顯示名稱|讓審查員辨讀給付種類|
@@ -5318,9 +5930,9 @@ erDiagram
 
 修改既有給付的條款
 
-僅新增，保留原紀錄。PK `(coverage_id, benefit_ref, modifier_id)`
+僅新增。PK `(coverage_id, benefit_ref, modifier_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`coverage_id` PK FK|`uuid`|是|承保項目鍵|界定被修改的契約項次|
 |`benefit_ref` PK FK|`text`|是|項次|同險種不同給付可受不同條款影響|
@@ -5335,9 +5947,9 @@ erDiagram
 
 可適用某一契約給付的承保對象
 
-僅新增，保留原紀錄。PK `(coverage_id, benefit_ref, subject_id)`
+僅新增。PK `(coverage_id, benefit_ref, subject_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`coverage_id` PK FK|`uuid`|是|承保項目鍵|核對同一保障的給付及標的|
 |`benefit_ref` PK FK|`text`|是|項次|限定同險種不同給付的適用對象|
@@ -5659,9 +6271,9 @@ erDiagram
 
 一項保障適用的一個團體單位
 
-僅新增，保留原紀錄。PK `(coverage_id, unit_id)`
+僅新增。PK `(coverage_id, unit_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`coverage_id` PK FK|`uuid`|是|承保項目鍵|定位承保項目與適用條款|
 |`unit_id` PK FK|`uuid`|是|承保單位|限定哪些單位的成員可適用|
@@ -5676,9 +6288,9 @@ erDiagram
 
 一名被保險人在一項團體保障下的一段加保版本
 
-僅新增，保留原紀錄。PK `(enrollment_id)`　UK `(coverage_id, insured_id, member_id, valid_from, recorded_at)`
+僅新增。PK `(enrollment_id)`　UK `(coverage_id, insured_id, member_id, valid_from, recorded_at)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`enrollment_id` PK|`uuid`|是|加保版本鍵|固定引用核賠時採認的投保名冊|
 |`coverage_id` FK UK|`uuid`|是|承保項目鍵|區分同人不同主附約的保障期間|
@@ -5698,9 +6310,9 @@ erDiagram
 
 一筆加保版本所採用的一份來源文件
 
-僅新增，保留原紀錄。PK `(enrollment_id, evidence_id)`
+僅新增。PK `(enrollment_id, evidence_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`enrollment_id` PK FK|`uuid`|是|加保版本鍵|分開原名冊與更正名冊的佐證|
 |`evidence_id` PK FK|`uuid`|是|憑據鍵|同一份名冊可供多位成員引用|
@@ -5714,15 +6326,34 @@ erDiagram
 
 團險方案內實際開放的給付
 
-僅新增，保留原紀錄。PK `(plan_ref, coverage_id, benefit_ref)`
+僅新增。PK `(plan_ref, coverage_id, benefit_ref)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`plan_ref` PK|`text`|是|方案版本|區分單位及職等適用方案|
 |`coverage_id` PK FK|`uuid`|是|承保項目鍵|限定該方案使用的實際投保項次|
 |`benefit_ref` PK FK|`text`|是|給付項次|辨別同方案內的保障差異|
 
 - `(coverage_id, benefit_ref)` → `coverage_benefits(coverage_id, benefit_ref)`
+
+<a id="dict-5h1"></a>
+
+### 5h1　財物版本明細 1
+
+BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
+
+<a id="tbl-h_risk_objects"></a>
+
+#### `h_risk_objects`　實體財物歷程
+
+保存 risk_objects 每次完整事實。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`object_id`|`uuid`|是|財物鍵|—|
+|`object_kind`|`text`|是|財物類別|—|
+|`object_ref`|`text`|是|類別內的財物識別|—|
 
 <a id="dict-6"></a>
 
@@ -5734,9 +6365,9 @@ erDiagram
 
 一項給付規則的不可變版本
 
-僅新增，保留原紀錄。PK `(rule_version_id)`　UK `(rule_code, version_code)`
+僅新增。PK `(rule_version_id)`　UK `(rule_code, version_code)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`rule_version_id` PK|`uuid`|是|規則版本鍵|定位公式與條款的確切版本|
 |`rule_code` UK|`text`|是|規則碼|區分不同契約判斷及理算方式|
@@ -5850,9 +6481,9 @@ erDiagram
 
 規則包要求的一個審查關卡
 
-僅新增，保留原紀錄。PK `(rule_version_id, stage_code)`
+僅新增。PK `(rule_version_id, stage_code)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`rule_version_id` PK FK|`uuid`|是|規則包|固定本版強制流程|
 |`stage_code` PK|`text`|是|關卡碼|對應審查歷程並要求完成|
@@ -5920,9 +6551,9 @@ BR-46　商品給付規則在首次使用前明列必備事實。
 
 一種契約額度規則
 
-僅新增，保留原紀錄。PK `(program_ref)`
+僅新增。PK `(program_ref)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`program_ref` PK|`text`|是|規則版本|讓跨險種或跨契約共用同一額度制度|
 |`scope_kind`|`text`|是|歸屬種類|區分個人、標的、家庭、保單、團體或每次事故等|
@@ -5936,9 +6567,9 @@ BR-46　商品給付規則在首次使用前明列必備事實。
 
 一個實際共享額度的對象集合
 
-僅新增，保留原紀錄。PK `(scope_ref)`
+僅新增。PK `(scope_ref)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`scope_ref` PK|`text`|是|範圍鍵|同戶或同團體跨案件持續共用|
 |`scope_kind`|`text`|是|對象類別|驗證與額度制度相容|
@@ -5956,9 +6587,9 @@ BR-46　商品給付規則在首次使用前明列必備事實。
 
 同一制度、共享對象與期間的實際額度
 
-僅新增，保留原紀錄。PK `(account_ref)`　UK `(program_ref, scope_ref, valid_from)`
+僅新增。PK `(account_ref)`　UK `(program_ref, scope_ref, valid_from)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`account_ref` PK|`text`|是|額度交易帳號|讓歷次耗用有固定歸屬|
 |`program_ref` FK UK|`text`|是|制度鍵|決定耗用單位及核對方式|
@@ -5976,9 +6607,9 @@ BR-46　商品給付規則在首次使用前明列必備事實。
 
 契約給付適用的額度制度
 
-僅新增，保留原紀錄。PK `(coverage_id, benefit_ref, program_ref)`
+僅新增。PK `(coverage_id, benefit_ref, program_ref)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`coverage_id` PK FK|`uuid`|是|承保項目鍵|區分險種|
 |`benefit_ref` PK FK|`text`|是|項次|不同給付可共同受限|
@@ -5997,9 +6628,9 @@ BR-46　商品給付規則在首次使用前明列必備事實。
 
 理賠申請，一次收件可包含多項請求
 
-可更新，須比對更新鎖版次。PK `(submission_id)`
+現況由 [`h_claim_submissions`](#tbl-h_claim_submissions) 投影，只許直接遞增更新鎖。PK `(submission_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`submission_id` PK|`uuid`|是|送件鍵|串起同一份申請的所有項目|
 |`received_at`|`timestamptz`|是|收件時間|確定處理期限起點|
@@ -6011,9 +6642,9 @@ BR-46　商品給付規則在首次使用前明列必備事實。
 
 理賠請求項目，記錄申請人主張的單項請求
 
-可更新，須比對更新鎖版次。PK `(item_id)`
+現況由 [`h_submission_items`](#tbl-h_submission_items) 投影，只許直接遞增更新鎖。PK `(item_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`item_id` PK|`uuid`|是|理賠請求項目鍵|同類給付可分次或分人提出|
 |`submission_id` FK|`uuid`|是|送件鍵|還原原件包含哪些項目|
@@ -6028,9 +6659,9 @@ BR-46　商品給付規則在首次使用前明列必備事實。
 
 某項申請的一名關係人及其角色
 
-配對增刪，父列更新鎖取自 `submission_items`。PK `(item_id, party_id, role_code)`
+由 [`h_item_parties`](#tbl-h_item_parties) 投影，承辦人僅能追加建立或撤銷事件。PK `(item_id, party_id, role_code)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`item_id` PK FK|`uuid`|是|理賠請求項目鍵|同一送件各項當事人可不同|
 |`party_id` PK FK|`uuid`|是|當事人|確認實際申請或代理主體|
@@ -6045,9 +6676,9 @@ BR-46　商品給付規則在首次使用前明列必備事實。
 
 一筆理賠請求項目引用的一份憑據
 
-配對增刪，父列更新鎖取自 `submission_items`。PK `(item_id, evidence_id)`
+由 [`h_item_evidence`](#tbl-h_item_evidence) 投影，承辦人僅能追加建立或撤銷事件。PK `(item_id, evidence_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`item_id` PK FK|`uuid`|是|理賠請求項目鍵|同份送件中只有部分項目可能附有此件|
 |`evidence_id` PK FK|`uuid`|是|憑據鍵|申請人檢附的原件|
@@ -6078,9 +6709,9 @@ BR-46　商品給付規則在首次使用前明列必備事實。
 
 一案對一次理賠請求項目的分派
 
-僅新增，保留原紀錄。PK `(claim_id, item_id)`
+僅新增。PK `(claim_id, item_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`claim_id` PK FK|`uuid`|是|案件鍵|允許同一請求分送不同保單|
 |`item_id` PK FK|`uuid`|是|理賠請求項目鍵|未開始比對前即可找出漏件|
@@ -6095,9 +6726,9 @@ BR-46　商品給付規則在首次使用前明列必備事實。
 
 兩個案件間的業務關係
 
-僅新增，保留原紀錄。PK `(claim_id, related_id)`
+僅新增。PK `(claim_id, related_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`claim_id` PK FK|`uuid`|是|原案|保留撤轉前來源|
 |`related_id` PK FK|`uuid`|是|目的案|分拆、合併或批改後重開後追溯|
@@ -6112,9 +6743,9 @@ BR-46　商品給付規則在首次使用前明列必備事實。
 
 一案採用的一次身分查證裁定
 
-僅新增，保留原紀錄。PK `(claim_id, identity_entry_id, reviewed_at)`
+僅新增。PK `(claim_id, identity_entry_id, reviewed_at)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`claim_id` PK FK|`uuid`|是|案件鍵|不同案件可採用不同覆核|
 |`identity_entry_id` PK FK|`uuid`|是|申報鍵|定位同號候選的原始申報|
@@ -6129,9 +6760,9 @@ BR-46　商品給付規則在首次使用前明列必備事實。
 
 一案納入保障比對的一個對象
 
-僅新增，保留原紀錄。PK `(claim_id, subject_id)`
+僅新增。PK `(claim_id, subject_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`claim_id` PK FK|`uuid`|是|案件鍵|限定保單|
 |`subject_id` PK FK|`uuid`|是|標的鍵|找出已投保卻未建立審理單元的給付|
@@ -6145,9 +6776,9 @@ BR-46　商品給付規則在首次使用前明列必備事實。
 
 案件的一次狀態轉移
 
-僅新增，保留原紀錄。PK `(claim_id, event_no)`
+僅新增。PK `(claim_id, event_no)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`claim_id` PK FK|`uuid`|是|管理對象|隔離各自的生命週期|
 |`event_no` PK|`integer`|是|事件序號|按提交順序還原狀態|
@@ -6198,9 +6829,9 @@ BR-41　公司案號依發號範圍唯一，子案號只在父案內唯一。
 
 申報事故，可涉及多人及多項財物
 
-可更新，須比對更新鎖版次。PK `(incident_id)`
+現況由 [`h_incidents`](#tbl-h_incidents) 投影，只許直接遞增更新鎖。PK `(incident_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`incident_id` PK|`uuid`|是|事故鍵|同日同地仍可發生不同事故|
 |`reported_on_date`|`date`|是|首報所載事件日|判斷適用的承保期間|
@@ -6212,9 +6843,9 @@ BR-41　公司案號依發號範圍唯一，子案號只在父案內唯一。
 
 一個主體參與一次事故
 
-可更新，須比對更新鎖版次。PK `(incident_party_id)`　UK `(incident_id, party_id)`
+現況由 [`h_incident_parties`](#tbl-h_incident_parties) 投影，只許直接遞增更新鎖。PK `(incident_party_id)`　UK `(incident_id, party_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`incident_party_id` PK|`uuid`|是|事故關係人鍵|讓醫療、身故及損失精確指向事件內的特定主體|
 |`incident_id` FK UK|`uuid`|是|事故鍵|同一次事故可涉及多位當事人|
@@ -6230,9 +6861,9 @@ BR-41　公司案號依發號範圍唯一，子案號只在父案內唯一。
 
 一名事故關係人所具的一項角色
 
-配對增刪，父列更新鎖取自 `incident_parties`。PK `(incident_party_id, role_code)`
+由 [`h_incident_roles`](#tbl-h_incident_roles) 投影，承辦人僅能追加建立或撤銷事件。PK `(incident_party_id, role_code)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`incident_party_id` PK FK|`uuid`|是|事故關係人鍵|限定角色所屬的事故及主體|
 |`role_code` PK|`text`|是|事故角色|區分車主、駕駛、受害人、責任方及其他身分|
@@ -6245,9 +6876,9 @@ BR-41　公司案號依發號範圍唯一，子案號只在父案內唯一。
 
 一次事故具有的一項性質
 
-配對增刪，父列更新鎖取自 `incidents`。PK `(incident_id, category_code)`
+由 [`h_incident_categories`](#tbl-h_incident_categories) 投影，承辦人僅能追加建立或撤銷事件。PK `(incident_id, category_code)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`incident_id` PK FK|`uuid`|是|事故鍵|同一事件可並列多種性質|
 |`category_code` PK|`text`|是|性質碼|辨別身故、受傷等客觀事件|
@@ -6260,9 +6891,9 @@ BR-41　公司案號依發號範圍唯一，子案號只在父案內唯一。
 
 理賠請求項目涵蓋的一次事故
 
-配對增刪，父列更新鎖取自 `submission_items`。PK `(item_id, incident_id)`
+由 [`h_item_incidents`](#tbl-h_item_incidents) 投影，承辦人僅能追加建立或撤銷事件。PK `(item_id, incident_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`item_id` PK FK|`uuid`|是|理賠請求項目鍵|一項給付可引用多起事實|
 |`incident_id` PK FK|`uuid`|是|事故鍵|一次事故可用於多項請求|
@@ -6276,9 +6907,9 @@ BR-41　公司案號依發號範圍唯一，子案號只在父案內唯一。
 
 一個先行事件與後續事件的事實關係
 
-配對增刪，父列更新鎖取自 `incidents`。PK `(prior_id, subsequent_id)`
+由 [`h_incident_links`](#tbl-h_incident_links) 投影，承辦人僅能追加建立或撤銷事件。PK `(prior_id, subsequent_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`prior_id` PK FK|`uuid`|是|先行事件|定位原傷害或失蹤事件|
 |`subsequent_id` PK FK|`uuid`|是|後續事件|連到後續失能或身故|
@@ -6292,9 +6923,9 @@ BR-41　公司案號依發號範圍唯一，子案號只在父案內唯一。
 
 一次事件發生日及原因的一次認定或更正
 
-僅新增，保留原紀錄。PK `(revision_id)`　UK `(incident_id, recorded_at)`
+僅新增。PK `(revision_id)`　UK `(incident_id, recorded_at)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`revision_id` PK|`uuid`|是|認定鍵|鎖定理算當時採信的版本|
 |`incident_id` FK UK|`uuid`|是|事件鍵|串起同一事件所有更正|
@@ -6309,9 +6940,9 @@ BR-41　公司案號依發號範圍唯一，子案號只在父案內唯一。
 
 事故版本採認的一個原因
 
-僅新增，保留原紀錄。PK `(revision_id, cause_code)`
+僅新增。PK `(revision_id, cause_code)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`revision_id` PK FK|`uuid`|是|版本鍵|更正時不改寫舊原因|
 |`cause_code` PK|`text`|是|原因碼|同一版可有多因|
@@ -6324,9 +6955,9 @@ BR-41　公司案號依發號範圍唯一，子案號只在父案內唯一。
 
 事故版本採用的一份憑據
 
-僅新增，保留原紀錄。PK `(revision_id, evidence_id)`
+僅新增。PK `(revision_id, evidence_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`revision_id` PK FK|`uuid`|是|認定鍵|鎖定該次判斷|
 |`evidence_id` PK FK|`uuid`|是|原件鍵|同版可採多份來源|
@@ -6433,9 +7064,9 @@ BR-38　憑據可支持多項事實。關係異動依生效時點及當時已知
 
 給付審理事由，依條款須獨立審查的一次發生
 
-僅新增，保留原紀錄。PK `(claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref)`
+僅新增。PK `(claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`claim_id` PK FK|`uuid`|是|案件鍵|分案後各自展開|
 |`coverage_id` PK FK|`uuid`|是|承保項目鍵|同名項目可屬不同附約|
@@ -6454,9 +7085,9 @@ BR-38　憑據可支持多項事實。關係異動依生效時點及當時已知
 
 理賠審理單元，可獨立核賠的申報事由與給付項目組合
 
-可更新，須比對更新鎖版次。PK `(review_unit_id)`　UK `(claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref)`
+現況由 [`h_claim_review_units`](#tbl-h_claim_review_units) 投影，只許直接遞增更新鎖。PK `(review_unit_id)`　UK `(claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`review_unit_id` PK|`uuid`|是|審理單元鍵|同一保障可分事件審定|
 |`claim_id` FK UK|`uuid`|是|案件鍵|回查適用契約及幣別|
@@ -6474,9 +7105,9 @@ BR-38　憑據可支持多項事實。關係異動依生效時點及當時已知
 
 理賠請求項目與實際建立的審理單元的一個配對
 
-配對增刪，父列更新鎖取自 `submission_items`。PK `(item_id, review_unit_id)`
+由 [`h_item_review_units`](#tbl-h_item_review_units) 投影，承辦人僅能追加建立或撤銷事件。PK `(item_id, review_unit_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`item_id` PK FK|`uuid`|是|理賠請求項目鍵|可分送多張保單|
 |`review_unit_id` PK FK|`uuid`|是|審理單元鍵|允許多個請求合併審查|
@@ -6490,9 +7121,9 @@ BR-38　憑據可支持多項事實。關係異動依生效時點及當時已知
 
 理賠請求人，主張該審理單元請求權的當事人
 
-配對增刪，父列更新鎖取自 `claim_review_units`。PK `(review_unit_id)`
+由 [`h_review_unit_claimants`](#tbl-h_review_unit_claimants) 投影，承辦人僅能追加建立或撤銷事件。PK `(review_unit_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`review_unit_id` PK FK|`uuid`|是|審理單元鍵|按保障分辨同一人的不同請求|
 |`party_id` FK|`uuid`|是|主張人|權利待查時也能受理，與核定受益人分開|
@@ -6506,9 +7137,9 @@ BR-38　憑據可支持多項事實。關係異動依生效時點及當時已知
 
 一項審理單元實際審查的一次事件
 
-配對增刪，父列更新鎖取自 `claim_review_units`。PK `(review_unit_id, incident_id)`
+由 [`h_review_unit_incidents`](#tbl-h_review_unit_incidents) 投影，承辦人僅能追加建立或撤銷事件。PK `(review_unit_id, incident_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`review_unit_id` PK FK|`uuid`|是|審理單元鍵|同一申請拆案後精確選用事件|
 |`incident_id` PK FK|`uuid`|是|事件鍵|防止由整份送件誤推所有事件|
@@ -6533,9 +7164,9 @@ BR-38　憑據可支持多項事實。關係異動依生效時點及當時已知
 
 一個審理單元依約到期的給付基準
 
-可更新，須比對更新鎖版次。PK `(review_unit_id)`
+現況由 [`h_benefit_due_events`](#tbl-h_benefit_due_events) 投影，只許直接遞增更新鎖。PK `(review_unit_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`review_unit_id` PK FK|`uuid`|是|審理單元鍵|定位不依賴事故的契約給付|
 |`due_on`|`date`|是|約定到期日|核對滿期、生存或年金起領資格|
@@ -6551,9 +7182,9 @@ BR-38　憑據可支持多項事實。關係異動依生效時點及當時已知
 
 一案某項職責自指定時刻起的承辦單位記載
 
-僅新增，保留原紀錄。PK `(claim_id, duty_code, effective_at, recorded_at)`
+僅新增。PK `(claim_id, duty_code, effective_at, recorded_at)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`claim_id` PK FK|`uuid`|是|案件鍵|同案收件、審查與核決可由不同單位處理|
 |`duty_code` PK|`text`|是|職責|分開受理、理賠與核決的各自流轉|
@@ -6570,9 +7201,9 @@ BR-38　憑據可支持多項事實。關係異動依生效時點及當時已知
 
 審理單元的一次狀態轉移
 
-僅新增，保留原紀錄。PK `(review_unit_id, event_no)`
+僅新增。PK `(review_unit_id, event_no)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`review_unit_id` PK FK|`uuid`|是|審理單元鍵|隔離各自的生命週期|
 |`event_no` PK|`integer`|是|事件序號|按提交順序還原狀態|
@@ -6590,9 +7221,9 @@ BR-38　憑據可支持多項事實。關係異動依生效時點及當時已知
 
 一個審理單元在某額度制度下的歸屬
 
-僅新增，保留原紀錄。PK `(review_unit_id, program_ref)`
+僅新增。PK `(review_unit_id, program_ref)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`review_unit_id` PK FK|`uuid`|是|審理單元鍵|區分同保障的團員與事故|
 |`program_ref` PK FK|`text`|是|制度鍵|同一審理單元可同時有個人及家庭上限|
@@ -6755,9 +7386,9 @@ BR-39　契約時窗、請求、協商及司法行為各自留存。
 
 理賠請求項目在一案中的一次篩選結果
 
-僅新增，保留原紀錄。PK `(claim_id, item_id, assessed_at)`
+僅新增。PK `(claim_id, item_id, assessed_at)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`claim_id` PK FK|`uuid`|是|案件鍵|同一請求可送多份保單|
 |`item_id` PK FK|`uuid`|是|理賠請求項目|未承保仍可保留處理結果|
@@ -6775,9 +7406,9 @@ BR-39　契約時窗、請求、協商及司法行為各自留存。
 
 一個群體審理單元實際查核的成員資格
 
-可更新，須比對更新鎖版次。PK `(review_unit_id)`
+現況由 [`h_member_eligibility`](#tbl-h_member_eligibility) 投影，只許直接遞增更新鎖。PK `(review_unit_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`review_unit_id` PK FK|`uuid`|是|審理單元鍵|限定所適用的契約與保障|
 |`party_id` FK|`uuid`|是|實際成員|從未具名群體定位本次受查者|
@@ -6794,9 +7425,9 @@ BR-39　契約時窗、請求、協商及司法行為各自留存。
 
 一筆成員資格引用的一份憑據
 
-僅新增，保留原紀錄。PK `(review_unit_id, evidence_id)`
+僅新增。PK `(review_unit_id, evidence_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`review_unit_id` PK FK|`uuid`|是|審理單元鍵|確認受查成員與適用保障|
 |`evidence_id` PK FK|`uuid`|是|憑據鍵|該成員的投保或資格證明|
@@ -6900,6 +7531,287 @@ BR-39　契約時窗、請求、協商及司法行為各自留存。
 |`deadline_id`|uuid|是|適用的期限版本|
 |`evidence_id`|uuid|是|憑據版本，保留原件來源|
 
+<a id="dict-12s"></a>
+
+### 12s　補件影響範圍
+
+BR-56　新發現且舊理算未採用的資料，逐單元指定影響範圍。
+
+<a id="tbl-change_scopes"></a>
+
+#### `change_scopes`　異動影響單元
+
+按每次異動列出可能漏採的審理單元。 僅新增。候選鍵 (change_id, review_unit_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|指定更正或新事實|fact_changes.change_id|
+|`review_unit_id`|`uuid`|是|定位可能受影響的原案|claim_review_units.review_unit_id|
+
+<a id="dict-12h1"></a>
+
+### 12h1　案件版本明細 1
+
+BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
+
+<a id="tbl-h_claim_submissions"></a>
+
+#### `h_claim_submissions`　理賠申請歷程
+
+保存 claim_submissions 每次完整事實。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`submission_id`|`uuid`|是|送件鍵|—|
+|`received_at`|`timestamptz`|是|收件時間|—|
+
+<a id="tbl-h_submission_items"></a>
+
+#### `h_submission_items`　理賠請求項目歷程
+
+保存 submission_items 每次完整事實。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`item_id`|`uuid`|是|理賠請求項目鍵|—|
+|`submission_id`|`uuid`|是|送件鍵|claim_submissions.submission_id|
+|`request_code`|`text`|否|申請分類|—|
+
+<a id="tbl-h_item_parties"></a>
+
+#### `h_item_parties`　請求項目關係人歷程
+
+保存 item_parties 每次建立與撤銷。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`item_id`|`uuid`|是|理賠請求項目鍵|submission_items.item_id|
+|`party_id`|`uuid`|是|當事人|parties.party_id|
+|`role_code`|`text`|是|申請角色|—|
+
+<a id="tbl-h_incidents"></a>
+
+#### `h_incidents`　申報事故歷程
+
+保存 incidents 每次完整事實。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`incident_id`|`uuid`|是|事故鍵|—|
+|`reported_on_date`|`date`|是|首報所載事件日|—|
+
+<a id="tbl-h_incident_parties"></a>
+
+#### `h_incident_parties`　事故關係人歷程
+
+保存 incident_parties 每次完整事實。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`incident_party_id`|`uuid`|是|事故關係人鍵|—|
+|`incident_id`|`uuid`|是|事故鍵|incidents.incident_id|
+|`party_id`|`uuid`|是|主體鍵|parties.party_id|
+
+<a id="dict-12h2"></a>
+
+### 12h2　案件版本明細 2
+
+BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
+
+<a id="tbl-h_incident_roles"></a>
+
+#### `h_incident_roles`　事故角色歷程
+
+保存 incident_roles 每次建立與撤銷。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`incident_party_id`|`uuid`|是|事故關係人鍵|incident_parties.incident_party_id|
+|`role_code`|`text`|是|事故角色|—|
+
+<a id="tbl-h_incident_categories"></a>
+
+#### `h_incident_categories`　事故類別歷程
+
+保存 incident_categories 每次建立與撤銷。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`incident_id`|`uuid`|是|事故鍵|incidents.incident_id|
+|`category_code`|`text`|是|性質碼|—|
+
+<a id="tbl-h_item_incidents"></a>
+
+#### `h_item_incidents`　請求項目與事故歷程
+
+保存 item_incidents 每次建立與撤銷。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`item_id`|`uuid`|是|理賠請求項目鍵|submission_items.item_id|
+|`incident_id`|`uuid`|是|事故鍵|incidents.incident_id|
+
+<a id="tbl-h_incident_links"></a>
+
+#### `h_incident_links`　事故關聯歷程
+
+保存 incident_links 每次建立與撤銷。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`prior_id`|`uuid`|是|先行事件|incidents.incident_id|
+|`subsequent_id`|`uuid`|是|後續事件|incidents.incident_id|
+
+<a id="tbl-h_claim_review_units"></a>
+
+#### `h_claim_review_units`　理賠審理單元歷程
+
+保存 claim_review_units 每次完整事實。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`review_unit_id`|`uuid`|是|審理單元鍵|—|
+|`claim_id`|`uuid`|是|案件鍵|benefit_occurrences.claim_id|
+|`coverage_id`|`uuid`|是|承保項目鍵|benefit_occurrences.coverage_id|
+|`subject_id`|`uuid`|是|適用標的|benefit_occurrences.subject_id|
+|`benefit_ref`|`text`|是|契約給付項次|benefit_occurrences.benefit_ref|
+|`occurrence_ref`|`text`|是|發生鍵|benefit_occurrences.occurrence_ref|
+
+<a id="dict-12h3"></a>
+
+### 12h3　案件版本明細 3
+
+BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
+
+<a id="tbl-h_item_review_units"></a>
+
+#### `h_item_review_units`　請求與審理單元歷程
+
+保存 item_review_units 每次建立與撤銷。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`item_id`|`uuid`|是|理賠請求項目鍵|submission_items.item_id|
+|`review_unit_id`|`uuid`|是|審理單元鍵|claim_review_units.review_unit_id|
+
+<a id="tbl-h_benefit_due_events"></a>
+
+#### `h_benefit_due_events`　到期給付基準歷程
+
+保存 benefit_due_events 每次完整事實。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`review_unit_id`|`uuid`|是|審理單元鍵|claim_review_units.review_unit_id|
+|`due_on`|`date`|是|約定到期日|—|
+|`party_id`|`uuid`|是|契約對象|parties.party_id|
+
+<a id="tbl-h_member_eligibility"></a>
+
+#### `h_member_eligibility`　成員承保資格歷程
+
+保存 member_eligibility 每次完整事實。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`review_unit_id`|`uuid`|是|審理單元鍵|claim_review_units.review_unit_id|
+|`party_id`|`uuid`|是|實際成員|parties.party_id|
+|`covered_from`|`date`|否|加保生效日|—|
+|`covered_until`|`date`|否|退保生效日|—|
+
+<a id="tbl-h_review_unit_claimants"></a>
+
+#### `h_review_unit_claimants`　理賠請求人歷程
+
+保存 review_unit_claimants 每次建立與撤銷。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`review_unit_id`|`uuid`|是|審理單元鍵|claim_review_units.review_unit_id|
+|`party_id`|`uuid`|是|主張人|parties.party_id|
+
+<a id="tbl-h_review_unit_incidents"></a>
+
+#### `h_review_unit_incidents`　審理單元與事故歷程
+
+保存 review_unit_incidents 每次建立與撤銷。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`review_unit_id`|`uuid`|是|審理單元鍵|claim_review_units.review_unit_id|
+|`incident_id`|`uuid`|是|事件鍵|incidents.incident_id|
+
+<a id="dict-12h4"></a>
+
+### 12h4　案件版本明細 4
+
+BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
+
+<a id="tbl-h_losses"></a>
+
+#### `h_losses`　損失歷程
+
+保存 losses 每次完整事實。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`loss_id`|`uuid`|是|損失鍵|—|
+|`incident_party_id`|`uuid`|是|受損當事人|incident_parties.incident_party_id|
+|`object_id`|`uuid`|否|受損財物|risk_objects.object_id|
+|`loss_kind`|`text`|是|損失種類|—|
+
+<a id="tbl-h_item_losses"></a>
+
+#### `h_item_losses`　請求項目與損失歷程
+
+保存 item_losses 每次建立與撤銷。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`item_id`|`uuid`|是|項目鍵|submission_items.item_id|
+|`loss_id`|`uuid`|是|損失鍵|losses.loss_id|
+
+<a id="tbl-h_item_evidence"></a>
+
+#### `h_item_evidence`　請求項目憑據歷程
+
+保存 item_evidence 每次建立與撤銷。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`item_id`|`uuid`|是|理賠請求項目鍵|submission_items.item_id|
+|`evidence_id`|`uuid`|是|憑據鍵|evidence_records.evidence_id|
+
+<a id="tbl-h_review_unit_losses"></a>
+
+#### `h_review_unit_losses`　審理單元與損失歷程
+
+保存 review_unit_losses 每次建立與撤銷。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`review_unit_id`|`uuid`|是|審理單元鍵|claim_review_units.review_unit_id|
+|`loss_id`|`uuid`|是|損失鍵|losses.loss_id|
+
 <a id="dict-13"></a>
 
 ### 13　準備金
@@ -6910,9 +7822,9 @@ BR-39　契約時窗、請求、協商及司法行為各自留存。
 
 一種準備金用途
 
-僅新增，保留原紀錄。PK `(category_code)`
+僅新增。PK `(category_code)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`category_code` PK|`text`|是|準備金分類|區分修復、醫療、查勘及訴訟等|
 |`cost_type`|`text`|是|成本性質|分列賠款與處理費|
@@ -6923,9 +7835,9 @@ BR-39　契約時窗、請求、協商及司法行為各自留存。
 
 個案賠款準備金明細，一個審理單元的一種估列類別
 
-僅新增，保留原紀錄。PK `(reserve_line_id)`　UK `(review_unit_id, category_code)`
+僅新增。PK `(reserve_line_id)`　UK `(review_unit_id, category_code)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`reserve_line_id` PK|`uuid`|是|準備金明細鍵|使多次過帳只引用同一分類|
 |`review_unit_id` FK UK|`uuid`|是|審理單元鍵|區別不同審理單元的獨立餘額|
@@ -6940,9 +7852,9 @@ BR-39　契約時窗、請求、協商及司法行為各自留存。
 
 個案賠款準備金異動，記錄單次提存或釋放
 
-僅新增，保留原紀錄。PK `(posting_ref)`
+僅新增。PK `(posting_ref)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`posting_ref` PK|`text`|是|過帳鍵|防止同筆異動重複入帳|
 |`reserve_line_id` FK|`uuid`|是|準備金明細鍵|將過帳限定在一個審理單元與用途內|
@@ -6957,9 +7869,9 @@ BR-39　契約時窗、請求、協商及司法行為各自留存。
 
 原準備金異動與對沖過帳的一對一關聯
 
-僅新增，保留原紀錄。PK `(original_ref)`　UK `(reversing_ref)`
+僅新增。PK `(original_ref)`　UK `(reversing_ref)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`original_ref` PK FK|`text`|是|原過帳鍵|避免同一筆遭重複沖正|
 |`reversing_ref` FK UK|`text`|是|對沖過帳鍵|定位反向金額所在的實際過帳|
@@ -7078,9 +7990,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一次死亡事件的一次查證
 
-僅新增，保留原紀錄。PK `(incident_party_id, checked_at)`
+僅新增。PK `(incident_party_id, checked_at)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`incident_party_id` PK FK|`uuid`|是|身故當事人|定位特定死者及其死亡事件|
 |`checked_at` PK|`timestamptz`|是|查證時點|區分通報、確認及日後撤銷|
@@ -7094,9 +8006,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一筆身故查證引用的一份憑據
 
-僅新增，保留原紀錄。PK `(incident_party_id, checked_at, evidence_id)`
+僅新增。PK `(incident_party_id, checked_at, evidence_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`incident_party_id` PK FK|`uuid`|是|身故當事人|避免將同一事故不同人的文件混用|
 |`checked_at` PK FK|`timestamptz`|是|查證時點|隔離初次通報與後續確認所採用的版本|
@@ -7111,9 +8023,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一次失能或照護狀態的事實認定
 
-僅新增，保留原紀錄。PK `(finding_id)`
+僅新增。PK `(finding_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`finding_id` PK|`uuid`|是|認定鍵|同一事件可多次複查或按多項標準判定|
 |`incident_party_id` FK|`uuid`|是|事件鍵|取得失能或照護對象|
@@ -7129,9 +8041,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一筆功能認定引用的一份憑據
 
-僅新增，保留原紀錄。PK `(finding_id, evidence_id)`
+僅新增。PK `(finding_id, evidence_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`finding_id` PK FK|`uuid`|是|認定鍵|分開保存各次複評的採信依據|
 |`evidence_id` PK FK|`uuid`|是|憑據鍵|判定失能或照護狀態的依據|
@@ -7145,9 +8057,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一人於一個基準日的一次生存查核
 
-僅新增，保留原紀錄。PK `(check_id)`
+僅新增。PK `(check_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`check_id` PK|`uuid`|是|查核鍵|同日可有多份查證與更正|
 |`party_id` FK|`uuid`|是|查核對象|區分被保險人與年金受領人|
@@ -7162,9 +8074,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一筆生存查核引用的一份憑據
 
-僅新增，保留原紀錄。PK `(check_id, evidence_id)`
+僅新增。PK `(check_id, evidence_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`check_id` PK FK|`uuid`|是|查核鍵|區別不同期次採用的生存證明|
 |`evidence_id` PK FK|`uuid`|是|憑據鍵|認定生存狀態的憑據|
@@ -7182,9 +8094,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一次實際就醫
 
-可更新，須比對更新鎖版次。PK `(encounter_id)`
+現況由 [`h_medical_encounters`](#tbl-h_medical_encounters) 投影，只許直接遞增更新鎖。PK `(encounter_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`encounter_id` PK|`uuid`|是|就醫鍵|區分同一事故的多次就醫|
 |`incident_party_id` FK|`uuid`|是|事故鍵|定位該次就醫的原因事件|
@@ -7202,9 +8114,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一次住院內有精確時間證據的一段病房使用
 
-可更新，須比對更新鎖版次。PK `(encounter_id, started_at)`
+現況由 [`h_ward_segments`](#tbl-h_ward_segments) 投影，只許直接遞增更新鎖。PK `(encounter_id, started_at)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`encounter_id` PK FK|`uuid`|是|住院鍵|限制在同一入院期間內分段|
 |`started_at` PK|`timestamptz`|是|入房時間|區分同日多次轉房|
@@ -7220,9 +8132,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 申請明確指定的一次住院
 
-配對增刪，父列更新鎖取自 `submission_items`。PK `(item_id, encounter_id)`
+由 [`h_item_stays`](#tbl-h_item_stays) 投影，承辦人僅能追加建立或撤銷事件。PK `(item_id, encounter_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`item_id` PK FK|`uuid`|是|理賠請求項目鍵|同一事件可分次請領|
 |`encounter_id` PK FK|`uuid`|是|住院鍵|排除同事件內未申請的其他住院|
@@ -7236,9 +8148,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一名事故關係人的一項確診
 
-僅新增，保留原紀錄。PK `(incident_party_id, diagnosis_code, confirmed_on)`
+僅新增。PK `(incident_party_id, diagnosis_code, confirmed_on)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`incident_party_id` PK FK|`uuid`|是|事故鍵|指明診斷屬於哪一事件|
 |`diagnosis_code` PK|`text`|是|診斷碼|對照條款承保疾病|
@@ -7252,9 +8164,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一筆確診紀錄引用的一份憑據
 
-僅新增，保留原紀錄。PK `(incident_party_id, diagnosis_code, confirmed_on, evidence_id)`
+僅新增。PK `(incident_party_id, diagnosis_code, confirmed_on, evidence_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`incident_party_id` PK FK|`uuid`|是|事故關係人鍵|同一事件可能有多名傷者|
 |`diagnosis_code` PK FK|`text`|是|診斷碼|限定文件支持的疾病項目|
@@ -7297,9 +8209,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一次實際處置或手術
 
-可更新，須比對更新鎖版次。PK `(procedure_id)`
+現況由 [`h_procedures`](#tbl-h_procedures) 投影，只許直接遞增更新鎖。PK `(procedure_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`procedure_id` PK|`uuid`|是|處置鍵|同日同術式可重複實施|
 |`incident_party_id` FK|`uuid`|是|事故鍵|連到受術者及事件|
@@ -7315,9 +8227,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一次臨床評估
 
-可更新，須比對更新鎖版次。PK `(assessment_id)`
+現況由 [`h_assessments`](#tbl-h_assessments) 投影，只許直接遞增更新鎖。PK `(assessment_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`assessment_id` PK|`uuid`|是|評估鍵|同日重測仍需區別|
 |`incident_party_id` FK|`uuid`|是|事故鍵|確認被評估人及事件|
@@ -7332,9 +8244,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 某版量表的一項指標
 
-僅新增，保留原紀錄。PK `(instrument_code, version_code, metric_code)`
+僅新增。PK `(instrument_code, version_code, metric_code)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`instrument_code` PK|`text`|是|量表碼|辨別採用哪一套量表|
 |`version_code` PK|`text`|是|版次|避免不同計分規則混用|
@@ -7346,9 +8258,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一次評估的一項量測結果
 
-可更新，須比對更新鎖版次。PK `(assessment_id, instrument_code, version_code, metric_code)`
+現況由 [`h_assessment_results`](#tbl-h_assessment_results) 投影，只許直接遞增更新鎖。PK `(assessment_id, instrument_code, version_code, metric_code)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`assessment_id` PK FK|`uuid`|是|評估鍵|同次評估可有多項量測|
 |`instrument_code` PK FK|`text`|是|量表碼|同一次評估可使用不同量表|
@@ -7439,9 +8351,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一張醫療費用憑證
 
-可更新，須比對更新鎖版次。PK `(receipt_ref)`
+現況由 [`h_medical_receipts`](#tbl-h_medical_receipts) 投影，只許直接遞增更新鎖。PK `(receipt_ref)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`receipt_ref` PK|`text`|是|憑證鍵|跨次申請核對同一張收據|
 |`incident_party_id` FK|`uuid`|是|事故鍵|驗證費用屬於哪次事故|
@@ -7456,9 +8368,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一張收據的一行費用
 
-可更新，須比對更新鎖版次。PK `(receipt_ref, line_no)`
+現況由 [`h_receipt_lines`](#tbl-h_receipt_lines) 投影，只許直接遞增更新鎖。PK `(receipt_ref, line_no)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`receipt_ref` PK FK|`text`|是|憑證鍵|重建同一張收據的費用|
 |`line_no` PK|`integer`|是|原件行號|同類費用可出現多次|
@@ -7475,9 +8387,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一行原件費用對應一次就醫
 
-配對增刪，父列更新鎖取自 `receipt_lines`。PK `(receipt_ref, line_no, encounter_id)`
+由 [`h_receipt_line_encounters`](#tbl-h_receipt_line_encounters) 投影，承辦人僅能追加建立或撤銷事件。PK `(receipt_ref, line_no, encounter_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`receipt_ref` PK FK|`text`|是|收據鍵|連同原件行號識別費用|
 |`line_no` PK FK|`integer`|是|原件行號|避免把同張其他費用一併採用|
@@ -7492,9 +8404,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一項申請採用的一行醫療費用
 
-配對增刪，父列更新鎖取自 `submission_items`。PK `(item_id, receipt_ref, line_no)`
+由 [`h_item_receipt_lines`](#tbl-h_item_receipt_lines) 投影，承辦人僅能追加建立或撤銷事件。PK `(item_id, receipt_ref, line_no)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`item_id` PK FK|`uuid`|是|理賠請求項目鍵|同張收據可分別申請住院與門診|
 |`receipt_ref` PK FK|`text`|是|憑證鍵|指明原始收據|
@@ -7509,9 +8421,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一筆原件費用歸屬某次就醫的分項
 
-僅新增，保留原紀錄。PK `(receipt_ref, line_no, encounter_id)`
+僅新增。PK `(receipt_ref, line_no, encounter_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`receipt_ref` PK FK|`text`|是|原收據鍵|追溯原件|
 |`line_no` PK FK|`integer`|是|行號|分攤總和不得超出原行|
@@ -7519,6 +8431,156 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 |`amount`|`numeric(22,4)`|是|原幣金額|部分申請時保留分項依據|
 
 - `(receipt_ref, line_no, encounter_id)` → `receipt_line_encounters(receipt_ref, line_no, encounter_id)`
+
+<a id="dict-16h1"></a>
+
+### 16h1　醫療版本明細 1
+
+BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
+
+<a id="tbl-h_medical_encounters"></a>
+
+#### `h_medical_encounters`　就醫紀錄歷程
+
+保存 medical_encounters 每次完整事實。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`encounter_id`|`uuid`|是|就醫鍵|—|
+|`incident_party_id`|`uuid`|是|事故鍵|incident_parties.incident_party_id|
+|`encounter_type`|`text`|是|就醫類別|—|
+|`facility_ref`|`text`|否|院所參照|—|
+|`started_on`|`date`|是|就醫起日|—|
+|`ended_on`|`date`|否|就醫迄日|—|
+
+<a id="tbl-h_ward_segments"></a>
+
+#### `h_ward_segments`　病房區段歷程
+
+保存 ward_segments 每次完整事實。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`encounter_id`|`uuid`|是|住院鍵|medical_encounters.encounter_id|
+|`started_at`|`timestamptz`|是|入房時間|—|
+|`ended_at`|`timestamptz`|否|離房時間|—|
+|`ward_code`|`text`|是|病房類別|—|
+
+<a id="tbl-h_item_stays"></a>
+
+#### `h_item_stays`　請求項目與住院歷程
+
+保存 item_stays 每次建立與撤銷。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`item_id`|`uuid`|是|理賠請求項目鍵|submission_items.item_id|
+|`encounter_id`|`uuid`|是|住院鍵|medical_encounters.encounter_id|
+
+<a id="tbl-h_procedures"></a>
+
+#### `h_procedures`　手術及處置歷程
+
+保存 procedures 每次完整事實。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`procedure_id`|`uuid`|是|處置鍵|—|
+|`incident_party_id`|`uuid`|是|事故鍵|incident_parties.incident_party_id|
+|`procedure_code`|`text`|是|處置碼|—|
+|`performed_on`|`date`|是|實施日|—|
+
+<a id="tbl-h_assessments"></a>
+
+#### `h_assessments`　臨床評估歷程
+
+保存 assessments 每次完整事實。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`assessment_id`|`uuid`|是|評估鍵|—|
+|`incident_party_id`|`uuid`|是|事故鍵|incident_parties.incident_party_id|
+|`assessed_on`|`date`|是|評估日|—|
+
+<a id="dict-16h2"></a>
+
+### 16h2　醫療版本明細 2
+
+BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
+
+<a id="tbl-h_assessment_results"></a>
+
+#### `h_assessment_results`　量測結果歷程
+
+保存 assessment_results 每次完整事實。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`assessment_id`|`uuid`|是|評估鍵|assessments.assessment_id|
+|`instrument_code`|`text`|是|量表碼|assessment_metrics.instrument_code|
+|`version_code`|`text`|是|版次|assessment_metrics.version_code|
+|`metric_code`|`text`|是|指標碼|assessment_metrics.metric_code|
+|`measured_value`|`numeric(16,6)`|是|實測數值|—|
+
+<a id="tbl-h_medical_receipts"></a>
+
+#### `h_medical_receipts`　醫療收據歷程
+
+保存 medical_receipts 每次完整事實。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`receipt_ref`|`text`|是|憑證鍵|—|
+|`incident_party_id`|`uuid`|是|事故鍵|incident_parties.incident_party_id|
+|`currency_code`|`text`|是|收據幣別|—|
+
+<a id="tbl-h_receipt_lines"></a>
+
+#### `h_receipt_lines`　收據明細歷程
+
+保存 receipt_lines 每次完整事實。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`receipt_ref`|`text`|是|憑證鍵|medical_receipts.receipt_ref|
+|`line_no`|`integer`|是|原件行號|—|
+|`reported_care_code`|`text`|否|原件就醫分類|—|
+|`expense_code`|`text`|是|費用碼|—|
+|`self_paid`|`numeric(22,4)`|是|實付額|—|
+
+<a id="tbl-h_receipt_line_encounters"></a>
+
+#### `h_receipt_line_encounters`　收據明細與就醫歷程
+
+保存 receipt_line_encounters 每次建立與撤銷。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`receipt_ref`|`text`|是|收據鍵|receipt_lines.receipt_ref|
+|`line_no`|`integer`|是|原件行號|receipt_lines.line_no|
+|`encounter_id`|`uuid`|是|就醫鍵|medical_encounters.encounter_id|
+
+<a id="tbl-h_item_receipt_lines"></a>
+
+#### `h_item_receipt_lines`　請求項目與收據明細歷程
+
+保存 item_receipt_lines 每次建立與撤銷。 僅新增。候選鍵 (change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
+|`item_id`|`uuid`|是|理賠請求項目鍵|submission_items.item_id|
+|`receipt_ref`|`text`|是|憑證鍵|receipt_lines.receipt_ref|
+|`line_no`|`integer`|是|原件行號|receipt_lines.line_no|
 
 <a id="dict-17"></a>
 
@@ -7530,9 +8592,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一名事故關係人主張的一項損失
 
-可更新，須比對更新鎖版次。PK `(loss_id)`
+現況由 [`h_losses`](#tbl-h_losses) 投影，只許直接遞增更新鎖。PK `(loss_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`loss_id` PK|`uuid`|是|損失鍵|同人同物同類損失可分多項查勘|
 |`incident_party_id` FK|`uuid`|是|受損當事人|串聯同次事故的自然人或組織|
@@ -7549,9 +8611,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一項給付請求涉及的一項損失
 
-配對增刪，父列更新鎖取自 `submission_items`。PK `(item_id, loss_id)`
+由 [`h_item_losses`](#tbl-h_item_losses) 投影，承辦人僅能追加建立或撤銷事件。PK `(item_id, loss_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`item_id` PK FK|`uuid`|是|項目鍵|同份送件可分人傷及財損提出|
 |`loss_id` PK FK|`uuid`|是|損失鍵|同一損失可涉及多種保障|
@@ -7565,9 +8627,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一個審理單元審查的一項損失
 
-配對增刪，父列更新鎖取自 `claim_review_units`。PK `(review_unit_id, loss_id)`
+由 [`h_review_unit_losses`](#tbl-h_review_unit_losses) 投影，承辦人僅能追加建立或撤銷事件。PK `(review_unit_id, loss_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`review_unit_id` PK FK|`uuid`|是|審理單元鍵|一案內不同保障分別審定|
 |`loss_id` PK FK|`uuid`|是|損失鍵|只載入該項審理單元涵蓋的損害|
@@ -7581,9 +8643,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一筆定損項目引用的一份憑據
 
-僅新增，保留原紀錄。PK `(decision_id, loss_id, evidence_id)`
+僅新增。PK `(decision_id, loss_id, evidence_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`decision_id` PK FK|`uuid`|是|理賠決定鍵|區別原理賠決定與重估所見憑據|
 |`loss_id` PK FK|`uuid`|是|損失鍵|區分同案不同標的之估價與照片|
@@ -7598,9 +8660,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一次定損對一位責任方的認定
 
-僅新增，保留原紀錄。PK `(decision_id, loss_id, party_id)`
+僅新增。PK `(decision_id, loss_id, party_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`decision_id` PK FK|`uuid`|是|理賠決定鍵|對應該次裁決|
 |`loss_id` PK FK|`uuid`|是|損失鍵|各項損失的責任分攤可能不同|
@@ -7971,9 +9033,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 理賠理算，一個審理單元的一次試算或正式理算
 
-僅新增，保留原紀錄。PK `(run_id)`
+僅新增。PK `(run_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`run_id` PK|`uuid`|是|理算版本鍵|重算另建並保留舊結果|
 |`review_unit_id` FK|`uuid`|是|審理單元鍵|核對適用保障及理賠幣別|
@@ -7994,9 +9056,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 本次理算採用的一個具名判斷日
 
-僅新增，保留原紀錄。PK `(run_id, purpose, basis_on)`
+僅新增。PK `(run_id, purpose, basis_on)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`run_id` PK FK|`uuid`|是|理算版本鍵|同一審理單元可因更正重算|
 |`purpose` PK|`text`|是|用途|保障、團險及其他非額度判斷|
@@ -8044,9 +9106,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 理算對一個修改條款的判斷
 
-僅新增，保留原紀錄。PK `(run_id, modifier_id)`
+僅新增。PK `(run_id, modifier_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`run_id` PK FK|`uuid`|是|理算版本鍵|凍結採用時點|
 |`modifier_id` PK FK|`uuid`|是|條款鍵|逐條核對適用關係|
@@ -8079,9 +9141,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 理算採用的身分查證裁定
 
-僅新增，保留原紀錄。PK `(run_id, identity_entry_id, reviewed_at)`
+僅新增。PK `(run_id, identity_entry_id, reviewed_at)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`run_id` PK FK|`uuid`|是|理算版本鍵|排除他次採用的不同結果|
 |`identity_entry_id` PK FK|`uuid`|是|申報鍵|定位身分查證來源|
@@ -8096,9 +9158,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一次理算引用的事件認定
 
-僅新增，保留原紀錄。PK `(run_id, revision_id)`
+僅新增。PK `(run_id, revision_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`run_id` PK FK|`uuid`|是|理算版本鍵|重算可採不同版本|
 |`revision_id` PK FK|`uuid`|是|事件認定鍵|日後更正不改當時採用的日期|
@@ -8112,9 +9174,9 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一次理算使用的一份輸入原件
 
-僅新增，保留原紀錄。PK `(run_id, evidence_id)`
+僅新增。PK `(run_id, evidence_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`run_id` PK FK|`uuid`|是|理算版本鍵|保留各次計算使用的憑據集合|
 |`evidence_id` PK FK|`uuid`|是|憑據鍵|定位當時原件版本|
@@ -8280,6 +9342,24 @@ BR-40　保留每次理算實際使用的事實版本。
 |`fact_id`|`uuid`|是|位置或組成事實|run_pc_facts.fact_id|
 |`revision_id`|`uuid`|是|已採事故版本以取得發生時點|run_incidents.revision_id|
 
+<a id="dict-19h"></a>
+
+### 19h　理算採用事實歷程
+
+BR-55　同一次理算可以比較多個業務基準日。
+
+<a id="tbl-run_fact_changes"></a>
+
+#### `run_fact_changes`　理算事實版本
+
+依每次理算與業務基準日固定採用版本。 僅新增。候選鍵 (run_id, change_id, used_on)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`run_id`|`uuid`|是|鎖定理算知識截止|claim_calculations.run_id|
+|`change_id`|`uuid`|是|指向確切內容|fact_changes.change_id|
+|`used_on`|`date`|是|判定業務有效版本|—|
+
 <a id="dict-20"></a>
 
 ### 20　理算與前項給付
@@ -8290,9 +9370,9 @@ BR-40　保留每次理算實際使用的事實版本。
 
 一次理算的一個具名輸入值
 
-僅新增，保留原紀錄。PK `(run_id, input_code, item_no)`
+僅新增。PK `(run_id, input_code, item_no)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`run_id` PK FK|`uuid`|是|理算版本鍵|與歷次重算隔離|
 |`input_code` PK|`text`|是|輸入項目|由規則定義日數、費率、限額或資格等語意與單位|
@@ -8308,9 +9388,9 @@ BR-40　保留每次理算實際使用的事實版本。
 
 逐項理算輸入的來源
 
-僅新增，保留原紀錄。PK `(run_id, input_code, item_no, evidence_id)`
+僅新增。PK `(run_id, input_code, item_no, evidence_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`run_id` PK FK|`uuid`|是|理算版本鍵|定位輸入集合|
 |`input_code` PK FK|`text`|是|輸入碼|辨別工作能力、日數或其他輸入|
@@ -8326,9 +9406,9 @@ BR-40　保留每次理算實際使用的事實版本。
 
 理算明細，一筆有正負號的給付或扣減
 
-僅新增，保留原紀錄。PK `(run_id, line_no)`
+僅新增。PK `(run_id, line_no)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`run_id` PK FK|`uuid`|是|理算版本鍵|限定該次計算|
 |`line_no` PK|`integer`|是|步驟序號|保留規則執行順序|
@@ -8355,9 +9435,9 @@ BR-40　保留每次理算實際使用的事實版本。
 
 一次理算的一筆人工修正
 
-僅新增，保留原紀錄。PK `(run_id, adjustment_no)`
+僅新增。PK `(run_id, adjustment_no)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`run_id` PK FK|`uuid`|是|理算版本鍵|限定人工修正適用的計算|
 |`adjustment_no` PK|`integer`|是|調整序號|同次理算可多次調整|
@@ -8373,9 +9453,9 @@ BR-40　保留每次理算實際使用的事實版本。
 
 某次理算採用的費用
 
-僅新增，保留原紀錄。PK `(run_id, receipt_ref, line_no, encounter_id)`
+僅新增。PK `(run_id, receipt_ref, line_no, encounter_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`run_id` PK FK|`uuid`|是|理算版本鍵|區別不同給付與改判|
 |`receipt_ref` PK FK|`text`|是|收據鍵|追溯同一費用跨案使用|
@@ -8392,9 +9472,9 @@ BR-40　保留每次理算實際使用的事實版本。
 
 一次理算所採用的一段持續給付資格
 
-僅新增，保留原紀錄。PK `(run_id, valid_from)`
+僅新增。PK `(run_id, valid_from)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`run_id` PK FK|`uuid`|是|理算版本鍵|定位採認的時點、證據與規則|
 |`valid_from` PK|`date`|是|資格起日|區分同案多段停復付|
@@ -8409,9 +9489,9 @@ BR-40　保留每次理算實際使用的事實版本。
 
 一次理算決定的額度應占用量
 
-僅新增，保留原紀錄。PK `(run_id, account_ref)`
+僅新增。PK `(run_id, account_ref)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`run_id` PK FK|`uuid`|是|理算版本鍵|凍結核定前的額度依據|
 |`account_ref` PK FK|`text`|是|帳戶鍵|每項上限各自處理|
@@ -8621,9 +9701,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 一次理算的審查及授權歷程
 
-僅新增，保留原紀錄。PK `(run_id, step_no)`
+僅新增。PK `(run_id, step_no)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`run_id` PK FK|`uuid`|是|理算版本鍵|不同給付及重算分別授權|
 |`step_no` PK|`integer`|是|順序|退回後可重新送審|
@@ -8671,9 +9751,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 理賠決定，一個審理單元的一版核賠結果
 
-僅新增，保留原紀錄。PK `(decision_id)`　UK `(run_id)`
+僅新增。PK `(decision_id)`　UK `(run_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`decision_id` PK|`uuid`|是|理賠決定鍵|讓各項採信依據與給付引用同一版本|
 |`cash_entitlement`|`numeric(22,4)`|否|裁定現金權利總額|改判以本次總額與前版相減，純豁免留空、撤銷現金權利填零|
@@ -8693,9 +9773,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 一筆核定引用的一份憑據
 
-僅新增，保留原紀錄。PK `(decision_id, evidence_id)`
+僅新增。PK `(decision_id, evidence_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`decision_id` PK FK|`uuid`|是|理賠決定鍵|留存特定核定版本直接引用的證明|
 |`evidence_id` PK FK|`uuid`|是|憑據鍵|裁定直接援引的其他憑據|
@@ -8711,9 +9791,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 一次裁定採用的特定身故查證版本
 
-僅新增，保留原紀錄。PK `(decision_id)`
+僅新增。PK `(decision_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`decision_id` PK FK|`uuid`|是|理賠決定鍵|保留當次身故金裁定依據|
 |`incident_party_id` FK|`uuid`|是|身故當事人|同一事故分開核定各人的身故|
@@ -8728,9 +9808,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 一次核定對一個原因的契約判斷
 
-僅新增，保留原紀錄。PK `(decision_id, revision_id, cause_code)`
+僅新增。PK `(decision_id, revision_id, cause_code)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`decision_id` PK FK|`uuid`|是|理賠決定鍵|區分各契約或改判對同一原因的認定|
 |`revision_id` PK FK|`uuid`|是|採用的事故版本鍵|與成因碼共同指定當次採用事實|
@@ -8746,9 +9826,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 一次核定採用的一項失能或長照認定
 
-僅新增，保留原紀錄。PK `(decision_id, finding_id)`
+僅新增。PK `(decision_id, finding_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`decision_id` PK FK|`uuid`|是|理賠決定鍵|保留當次適用的判斷版本|
 |`finding_id` PK FK|`uuid`|是|認定鍵|區分前次失能與此次加重|
@@ -8763,9 +9843,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 一次核定採用的生存查核
 
-僅新增，保留原紀錄。PK `(decision_id)`
+僅新增。PK `(decision_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`decision_id` PK FK|`uuid`|是|理賠決定鍵|保留核准或拒賠時的生存依據|
 |`check_id` FK|`uuid`|是|查核鍵|多次查核只引用本次採信的紀錄|
@@ -8779,9 +9859,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 一次核定對一項損失的定損
 
-僅新增，保留原紀錄。PK `(decision_id, loss_id)`
+僅新增。PK `(decision_id, loss_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`decision_id` PK FK|`uuid`|是|理賠決定鍵|區分不同保障與改判版本|
 |`loss_id` PK FK|`uuid`|是|損失鍵|將核損結果精確指回受損主體與標的|
@@ -8797,9 +9877,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 理賠決定封存，固定該版決定與採信資料
 
-僅新增，保留原紀錄。PK `(decision_id)`
+僅新增。PK `(decision_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`decision_id` PK FK|`uuid`|是|理賠決定鍵|每一版只可封存一次|
 |`sealed_at`|`timestamptz`|是|封存時間|核對此後不可追加的界線|
@@ -8812,9 +9892,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 理賠決定通知，保留對一名對象的通知證明
 
-僅新增，保留原紀錄。PK `(decision_id, recipient_id, evidence_id)`
+僅新增。PK `(decision_id, recipient_id, evidence_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`decision_id` PK FK|`uuid`|是|理賠決定鍵|重核須重新通知|
 |`recipient_id` PK FK|`uuid`|是|對象|同次裁定可有多人|
@@ -8830,9 +9910,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 一次核定對某額度的淨異動
 
-僅新增，保留原紀錄。PK `(decision_id, account_ref)`
+僅新增。PK `(decision_id, account_ref)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`decision_id` PK FK|`uuid`|是|理賠決定鍵|改判另記差額並防重|
 |`account_ref` PK FK|`text`|是|額度鍵|一次核定可同受數個上限約束|
@@ -9075,9 +10155,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 一次核定免繳的一段保費
 
-僅新增，保留原紀錄。PK `(benefit_id, premium_ref, starts_on)`
+僅新增。PK `(benefit_id, premium_ref, starts_on)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`benefit_id` PK FK|`uuid`|是|給付鍵|回查適用保單及豁免條款|
 |`premium_ref` PK|`text`|是|保費項目|分辨主約及不同附約的免繳範圍|
@@ -9092,9 +10172,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 一段保費豁免的履行異動
 
-僅新增，保留原紀錄。PK `(benefit_id, premium_ref, starts_on, effective_on)`
+僅新增。PK `(benefit_id, premium_ref, starts_on, effective_on)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`benefit_id` PK FK|`uuid`|是|義務鍵|追溯原理賠決定|
 |`premium_ref` PK FK|`text`|是|費項|同次核定可含不同保費|
@@ -9112,9 +10192,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 一次核定所採用的一筆投資標的贖回成交
 
-僅新增，保留原紀錄。PK `(trade_ref)`
+僅新增。PK `(trade_ref)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`trade_ref` PK|`text`|是|成交識別|避免同筆成交重複列入給付|
 |`decision_id` FK|`uuid`|是|理賠決定鍵|歸屬該次投資型給付核算|
@@ -9181,9 +10261,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 保險給付期次，含一次金的單一期次
 
-僅新增，保留原紀錄。PK `(installment_id)`　UK `(benefit_id, installment_no)`
+僅新增。PK `(installment_id)`　UK `(benefit_id, installment_no)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`installment_id` PK|`uuid`|是|應付鍵|同一期可分給多位權利人|
 |`benefit_id` FK UK|`uuid`|是|給付鍵|追溯本次現金給付依據|
@@ -9201,9 +10281,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 一期付款採用的生存證明
 
-僅新增，保留原紀錄。PK `(installment_id, check_id)`
+僅新增。PK `(installment_id, check_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`installment_id` PK FK|`uuid`|是|應付鍵|界定查證適用期次|
 |`check_id` PK FK|`uuid`|是|生存查核|按期確認生存年金受領資格|
@@ -9217,9 +10297,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 一期付款採用的持續失能或長照認定
 
-僅新增，保留原紀錄。PK `(installment_id, finding_id)`
+僅新增。PK `(installment_id, finding_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`installment_id` PK FK|`uuid`|是|應付鍵|定位當期查驗結果|
 |`finding_id` PK FK|`uuid`|是|功能認定|支持多項照護或工作能力查驗|
@@ -9233,9 +10313,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 一期給付的付款管制歷程
 
-僅新增，保留原紀錄。PK `(installment_id, event_no)`
+僅新增。PK `(installment_id, event_no)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`installment_id` PK FK|`uuid`|是|期款鍵|可單獨暫停一期|
 |`event_no` PK|`integer`|是|順序|保留停復付次序|
@@ -9251,9 +10331,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 給付權利人分配明細，一期給付中一位權利人的應得本金
 
-僅新增，保留原紀錄。PK `(allocation_id)`　UK `(installment_id, beneficiary_id)`
+僅新增。PK `(allocation_id)`　UK `(installment_id, beneficiary_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`allocation_id` PK|`uuid`|是|權利人分配鍵|供扣款及分次支付引用|
 |`installment_id` FK UK|`uuid`|是|應付鍵|按期確認權利分配|
@@ -9269,9 +10349,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 給付結算調整，一筆本金修正、利息、扣繳或抵銷
 
-僅新增，保留原紀錄。PK `(allocation_id, adjustment_ref)`
+僅新增。PK `(allocation_id, adjustment_ref)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`allocation_id` PK FK|`uuid`|是|權利人分配鍵|確定款項歸屬的權利人|
 |`adjustment_ref` PK|`text`|是|結算明細鍵|同一分配內定位多筆同類加減款及計算憑據|
@@ -9429,9 +10509,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 一次分配的已授權非本金加減款
 
-僅新增，保留原紀錄。PK `(authorization_ref)`
+僅新增。PK `(authorization_ref)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`authorization_ref` PK|`text`|是|授權交易鍵|避免重用同一次授權|
 |`allocation_id` FK|`uuid`|是|權利人分配鍵|不能挪用到其他人|
@@ -9451,9 +10531,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 一筆跨幣指令採用的換匯結果
 
-僅新增，保留原紀錄。PK `(instruction_id)`
+僅新增。PK `(instruction_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`instruction_id` PK FK|`uuid`|是|指令鍵|僅跨幣須提供|
 |`rate`|`numeric(16,6)`|是|匯率|一單位理賠幣換得的實付幣|
@@ -9469,9 +10549,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 付款指示，送交支付端的一筆指令
 
-僅新增，保留原紀錄。PK `(instruction_id)`　UK `(idempotency_key)`
+僅新增。PK `(instruction_id)`　UK `(idempotency_key)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`instruction_id` PK|`uuid`|是|指令鍵|在尚無銀行交易時即可追蹤|
 |`idempotency_key` UK|`text`|是|冪等鍵|重送同一業務指令不重複出款|
@@ -9506,9 +10586,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 支付指令的一次狀態轉移
 
-僅新增，保留原紀錄。PK `(instruction_id, event_no)`
+僅新增。PK `(instruction_id, event_no)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`instruction_id` PK FK|`uuid`|是|管理對象|隔離各自的生命週期|
 |`event_no` PK|`integer`|是|事件序號|按提交順序還原狀態|
@@ -9525,9 +10605,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 一筆實際完成的撥款
 
-僅新增，保留原紀錄。PK `(payment_ref)`　UK `(instruction_id)`
+僅新增。PK `(payment_ref)`　UK `(instruction_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`payment_ref` PK|`text`|是|支付交易鍵|回查支付指令並防止重複記帳|
 |`instruction_id` FK UK|`uuid`|是|支付指令|一筆指令至多一次成功入帳|
@@ -9545,9 +10625,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 一筆支付沖銷一筆受益分配的部分
 
-僅新增，保留原紀錄。PK `(payment_ref, allocation_id)`
+僅新增。PK `(payment_ref, allocation_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`payment_ref` PK FK|`text`|是|支付鍵|支持合併撥款|
 |`allocation_id` PK FK|`uuid`|是|權利人分配鍵|支持同一分配分次支付|
@@ -9562,9 +10642,9 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 一筆成功支付的全額退匯或沖正
 
-僅新增，保留原紀錄。PK `(payment_ref)`　UK `(reversal_ref)`
+僅新增。PK `(payment_ref)`　UK `(reversal_ref)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`payment_ref` PK FK|`text`|是|原支付鍵|同一筆只容許一次全額沖正|
 |`reversal_ref` UK|`text`|是|退匯交易鍵|防止銀行回報重複入帳|
@@ -9652,9 +10732,9 @@ BR-52　單一付款指示的全體具名收款人共用同一實付。
 
 理賠回收，一個審理單元下的一筆應收權利
 
-僅新增，保留原紀錄。PK `(recovery_id)`
+僅新增。PK `(recovery_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`recovery_id` PK|`uuid`|是|理賠回收鍵|容許分次回收|
 |`review_unit_id` FK|`uuid`|是|審理單元鍵|歸屬該保障與理賠幣別|
@@ -9688,9 +10768,9 @@ BR-52　單一付款指示的全體具名收款人共用同一實付。
 
 溢付追收所依據的原實付部分
 
-僅新增，保留原紀錄。PK `(recovery_id, payment_ref, allocation_id)`
+僅新增。PK `(recovery_id, payment_ref, allocation_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`recovery_id` PK FK|`uuid`|是|應收鍵|一筆追收可涉及多次實付|
 |`payment_ref` PK FK|`text`|是|支付鍵|排除未付或已沖正款|
@@ -9723,9 +10803,9 @@ BR-52　單一付款指示的全體具名收款人共用同一實付。
 
 一筆預占的代領授權
 
-僅新增，保留原紀錄。PK `(instruction_id, allocation_id, evidence_id)`
+僅新增。PK `(instruction_id, allocation_id, evidence_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`instruction_id` PK FK|`uuid`|是|指令鍵|指定本次收款人|
 |`allocation_id` PK FK|`uuid`|是|權利人分配鍵|逐位核對授權|
@@ -9760,9 +10840,9 @@ BR-52　單一付款指示的全體具名收款人共用同一實付。
 
 理賠回收款實收，一次入帳的金額
 
-僅新增，保留原紀錄。PK `(receipt_key)`
+僅新增。PK `(receipt_key)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`receipt_key` PK|`text`|是|入帳明細鍵|避免重複登錄同筆回收|
 |`recovery_id` FK|`uuid`|是|理賠回收鍵|核對回收對象與權利|
@@ -9806,6 +10886,23 @@ BR-52　單一付款指示的全體具名收款人共用同一實付。
 - `(destination_id)` → [`benefit_allocations` 給付權利人分配明細](#tbl-benefit_allocations)
 - `(allocation_id, adjustment_ref)` → [`decision_offsets` 改判沖減](#tbl-decision_offsets)
 
+<a id="dict-27h"></a>
+
+### 27h　異動影響複查
+
+BR-56　將異動與受影響的舊決定交付既有複查流程。
+
+<a id="tbl-change_reviews"></a>
+
+#### `change_reviews`　異動複查來源
+
+同一次複查可合併多項更正。 僅新增。候選鍵 (review_id, change_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`review_id`|`uuid`|是|沿用複查及原決定|review_decisions.review_id|
+|`change_id`|`uuid`|是|觸發複查的更正|fact_changes.change_id|
+
 <a id="dict-28"></a>
 
 ### 28　會計與結案後複查
@@ -9816,9 +10913,9 @@ BR-52　單一付款指示的全體具名收款人共用同一實付。
 
 一筆理賠會計傳票
 
-僅新增，保留原紀錄。PK `(journal_id)`　UK `(source_ref)`
+僅新增。PK `(journal_id)`　UK `(source_ref)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`journal_id` PK|`uuid`|是|傳票鍵|彙集同一過帳的借貸行|
 |`source_ref` UK|`text`|是|來源過帳識別|依來源對帳，防止整筆重送|
@@ -9830,9 +10927,9 @@ BR-52　單一付款指示的全體具名收款人共用同一實付。
 
 傳票的一筆借貸分錄
 
-僅新增，保留原紀錄。PK `(journal_id, line_no)`
+僅新增。PK `(journal_id, line_no)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`journal_id` PK FK|`uuid`|是|傳票鍵|定位會計交易|
 |`line_no` PK|`integer`|是|行次|同科目可多筆|
@@ -9848,9 +10945,9 @@ BR-52　單一付款指示的全體具名收款人共用同一實付。
 
 一項審理單元的一次調查、補件、申覆或爭議
 
-僅新增，保留原紀錄。PK `(review_id)`
+僅新增。PK `(review_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`review_id` PK|`uuid`|是|作業鍵|同一審理單元可平行辦理不同事項|
 |`review_unit_id` FK|`uuid`|是|審理單元鍵|連回案件及所涉保障|
@@ -9865,9 +10962,9 @@ BR-52　單一付款指示的全體具名收款人共用同一實付。
 
 作業終結採用的一份證據
 
-僅新增，保留原紀錄。PK `(review_id, evidence_id)`
+僅新增。PK `(review_id, evidence_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`review_id` PK FK|`uuid`|是|作業鍵|一項申覆或調查可有多份來源|
 |`evidence_id` PK FK|`uuid`|是|憑據鍵|保留各份原件版本|
@@ -9881,9 +10978,9 @@ BR-52　單一付款指示的全體具名收款人共用同一實付。
 
 一次審查針對的原理賠決定
 
-僅新增，保留原紀錄。PK `(review_id)`
+僅新增。PK `(review_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`review_id` PK FK|`uuid`|是|審查鍵|申覆必須識別標的|
 |`decision_id` FK|`uuid`|是|理賠決定鍵|多次改判後仍能回查|
@@ -9897,9 +10994,9 @@ BR-52　單一付款指示的全體具名收款人共用同一實付。
 
 一次作業的終結結果
 
-僅新增，保留原紀錄。PK `(review_id)`
+僅新增。PK `(review_id)`
 
-|欄位|型別|必填|用途|刪除後失去的能力|
+|欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
 |`review_id` PK FK|`uuid`|是|作業鍵|每次只保留一份終結記錄|
 |`closed_at`|`timestamptz`|是|終結時間|判定是否仍待處理|
@@ -9936,15 +11033,15 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`parties`](#tbl-parties)　主體|(party_id)|party_kind, display_name, lock_version|BR-01 條件成立時符合|
-|[`persons`](#tbl-persons)　自然人|(party_id)|birth_date, gender_code, lock_version|BR-01 條件成立時符合|
-|[`party_identifiers`](#tbl-party_identifiers)　主體識別資料|(party_id, identifier_scheme, identifier_value)|全為主屬性|BR-01 條件成立時符合|
-|[`organizations`](#tbl-organizations)　組織|(party_id)|全為主屬性|BR-15 條件成立時符合|
-|[`organization_units`](#tbl-organization_units)　組織單位|(unit_id)、(organization_id, unit_code)|全為主屬性|BR-15 條件成立時符合|
-|[`unit_names`](#tbl-unit_names)　單位名稱|(unit_id, valid_from, recorded_at)|unit_name|BR-15 條件成立時符合|
-|[`organization_unit_relations`](#tbl-organization_unit_relations)　單位關聯|(child_unit_id, valid_from, recorded_at)|parent_unit_id|BR-15 條件成立時符合|
-|[`party_roles`](#tbl-party_roles)　組織角色|(party_id, organization_id, role_code, valid_from, recorded_at)|valid_until|BR-15 條件成立時符合|
-|[`party_assignments`](#tbl-party_assignments)　任職及成員歸屬|(assignment_id)、(party_id, unit_id, assignment_code, valid_from, recorded_at)|valid_until|BR-15 條件成立時符合|
+|`parties`　主體|(party_id)|party_kind, display_name, lock_version|BR-01 依約通過|
+|`persons`　自然人|(party_id)|birth_date, gender_code, lock_version|BR-01 依約通過|
+|`party_identifiers`　主體識別資料|(party_id, identifier_scheme, identifier_value)|全為主屬性|BR-01 依約通過|
+|`organizations`　組織|(party_id)|全為主屬性|BR-15 依約通過|
+|`organization_units`　組織單位|(unit_id)、(organization_id, unit_code)|全為主屬性|BR-15 依約通過|
+|`unit_names`　單位名稱|(unit_id, valid_from, recorded_at)|unit_name|BR-15 依約通過|
+|`organization_unit_relations`　單位關聯|(child_unit_id, valid_from, recorded_at)|parent_unit_id|BR-15 依約通過|
+|`party_roles`　組織角色|(party_id, organization_id, role_code, valid_from, recorded_at)|valid_until|BR-15 依約通過|
+|`party_assignments`　任職及成員歸屬|(assignment_id)、(party_id, unit_id, assignment_code, valid_from, recorded_at)|valid_until|BR-15 依約通過|
 
 <a id="nf-2"></a>
 
@@ -9952,12 +11049,35 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`evidence_sources`](#tbl-evidence_sources)　憑據來源|(source_code)|source_name, lock_version|BR-10 條件成立時符合|
-|[`evidence_types`](#tbl-evidence_types)　憑據類別|(type_code)|type_name, lock_version|BR-10 條件成立時符合|
-|[`evidence_records`](#tbl-evidence_records)　來源憑據|(evidence_id)、(source_code, source_ref, version_ref)|type_code, issuer_party_id, received_at|BR-10 條件成立時符合|
-|[`identity_evidence`](#tbl-identity_evidence)　待查證身分記載|(identity_entry_id)、(evidence_id, entry_no)|party_kind, identifier_scheme, identifier_value, birth_date, gender_code|BR-01 條件成立時符合|
-|[`identity_reviews`](#tbl-identity_reviews)　身分查證結果|(identity_entry_id, reviewed_at)|party_id, reviewer_ref, reason|BR-01 條件成立時符合|
-|[`identity_review_evidence`](#tbl-identity_review_evidence)　身分查證憑據|(identity_entry_id, reviewed_at, evidence_id)|全為主屬性|BR-10 條件成立時符合|
+|`evidence_sources`　憑據來源|(source_code)|source_name, lock_version|BR-10 依約通過|
+|`evidence_types`　憑據類別|(type_code)|type_name, lock_version|BR-10 依約通過|
+|`evidence_records`　來源憑據|(evidence_id)、(source_code, source_ref, version_ref)|type_code, issuer_party_id, received_at|BR-10 依約通過|
+|`identity_evidence`　待查證身分記載|(identity_entry_id)、(evidence_id, entry_no)|party_kind, identifier_scheme, identifier_value, birth_date, gender_code|BR-01 依約通過|
+|`identity_reviews`　身分查證結果|(identity_entry_id, reviewed_at)|party_id, reviewer_ref, reason|BR-01 依約通過|
+|`identity_review_evidence`　身分查證憑據|(identity_entry_id, reviewed_at, evidence_id)|全為主屬性|BR-10 依約通過|
+
+<a id="nf-2h"></a>
+
+### 2h　事實與關聯更正
+
+依照本節粒度，候選鍵各自決定所有非鍵欄，未假設其他非平凡決定項。只有鍵欄時無非主屬性。
+
+|表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
+|---|---|---|---|
+|`fact_changes`　事實異動|(change_id)|entity_name, prior_id, operation, effective_on, recorded_at, actor_ref, reason|符合 3NF|
+|`change_sources`　異動依據|(change_id, evidence_id)|無|符合 3NF|
+
+<a id="nf-2a1"></a>
+
+### 2a1　主體版本明細 1
+
+依照本節粒度，候選鍵各自決定所有非鍵欄，未假設其他非平凡決定項。只有鍵欄時無非主屬性。
+
+|表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
+|---|---|---|---|
+|`h_parties`　主體歷程|(change_id)|party_id, party_kind, display_name|符合 3NF|
+|`h_persons`　自然人歷程|(change_id)|party_id, birth_date, gender_code|符合 3NF|
+|`h_party_identifiers`　主體識別資料歷程|(change_id)|party_id, identifier_scheme, identifier_value|符合 3NF|
 
 <a id="nf-3"></a>
 
@@ -9965,15 +11085,15 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`policies`](#tbl-policies)　保單|(policy_id) 或 (policy_no)|lock_version|BR-31 條件成立時符合|
-|[`policy_roles`](#tbl-policy_roles)　保險契約關係人|(policy_id, party_id, role_code, effective_on, recorded_at)|is_active|BR-31 條件成立時符合|
-|[`risk_objects`](#tbl-risk_objects)　實體財物|(object_id)、(object_kind, object_ref)|lock_version|BR-09 條件成立時符合|
-|[`insured_subjects`](#tbl-insured_subjects)　保險標的|(subject_id)|subject_type|BR-09 條件成立時符合|
-|[`subject_parties`](#tbl-subject_parties)　主體標的|(subject_id)、(party_id)|全為主屬性|BR-09 條件成立時符合|
-|[`subject_properties`](#tbl-subject_properties)　財物標的|(subject_id)、(object_id)|全為主屬性|BR-09 條件成立時符合|
-|[`subject_liabilities`](#tbl-subject_liabilities)　法律責任標的|(subject_id)、(party_id, scope_ref)|全為主屬性|BR-09 條件成立時符合|
-|[`subject_interests`](#tbl-subject_interests)　經濟利益標的|(subject_id)、(party_id, interest_ref)|全為主屬性|BR-09 條件成立時符合|
-|[`subject_groups`](#tbl-subject_groups)　群體標的|(subject_id)、(rule_ref)|全為主屬性|BR-09 條件成立時符合|
+|`policies`　保單|(policy_id) 或 (policy_no)|lock_version|BR-31 依約通過|
+|`policy_roles`　保險契約關係人|(policy_id, party_id, role_code, effective_on, recorded_at)|is_active|BR-31 依約通過|
+|`risk_objects`　實體財物|(object_id)、(object_kind, object_ref)|lock_version|BR-09 依約通過|
+|`insured_subjects`　保險標的|(subject_id)|subject_type|BR-09 依約通過|
+|`subject_parties`　主體標的|(subject_id)、(party_id)|全為主屬性|BR-09 依約通過|
+|`subject_properties`　財物標的|(subject_id)、(object_id)|全為主屬性|BR-09 依約通過|
+|`subject_liabilities`　法律責任標的|(subject_id)、(party_id, scope_ref)|全為主屬性|BR-09 依約通過|
+|`subject_interests`　經濟利益標的|(subject_id)、(party_id, interest_ref)|全為主屬性|BR-09 依約通過|
+|`subject_groups`　群體標的|(subject_id)、(rule_ref)|全為主屬性|BR-09 依約通過|
 
 <a id="nf-4"></a>
 
@@ -9981,14 +11101,14 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`policy_coverages`](#tbl-policy_coverages)　承保項目|(coverage_id) 或 (policy_id, coverage_no)|coverage_scope, component_kind, product_ref|BR-31 條件成立時符合|
-|[`coverage_subjects`](#tbl-coverage_subjects)　承保對象|(coverage_id, subject_id)|全為主屬性|BR-09 條件成立時符合|
-|[`coverage_relations`](#tbl-coverage_relations)　承保項目關聯|(coverage_id, related_coverage_id, relation_code)|全為主屬性|BR-17 條件成立時符合|
-|[`coverage_effectivity`](#tbl-coverage_effectivity)　承保效力異動|(coverage_id, effective_on, recorded_at)|effective_time, status_code|BR-32 條件成立時符合|
-|[`benefit_types`](#tbl-benefit_types)　給付種類|(benefit_code)|benefit_name|BR-17 條件成立時符合|
-|[`coverage_benefits`](#tbl-coverage_benefits)　保險給付項目|(coverage_id, benefit_ref)|clause_id, benefit_code, expense_pool|BR-31 條件成立時符合|
-|[`benefit_term_applications`](#tbl-benefit_term_applications)　給付條款適用|(coverage_id, benefit_ref, modifier_id)|全為主屬性|BR-17 條件成立時符合|
-|[`benefit_subjects`](#tbl-benefit_subjects)　給付適用對象|(coverage_id, benefit_ref, subject_id)|全為主屬性|BR-17 條件成立時符合|
+|`policy_coverages`　承保項目|(coverage_id) 或 (policy_id, coverage_no)|coverage_scope, component_kind, product_ref|BR-31 依約通過|
+|`coverage_subjects`　承保對象|(coverage_id, subject_id)|全為主屬性|BR-09 依約通過|
+|`coverage_relations`　承保項目關聯|(coverage_id, related_coverage_id, relation_code)|全為主屬性|BR-17 依約通過|
+|`coverage_effectivity`　承保效力異動|(coverage_id, effective_on, recorded_at)|effective_time, status_code|BR-32 依約通過|
+|`benefit_types`　給付種類|(benefit_code)|benefit_name|BR-17 依約通過|
+|`coverage_benefits`　保險給付項目|(coverage_id, benefit_ref)|clause_id, benefit_code, expense_pool|BR-31 依約通過|
+|`benefit_term_applications`　給付條款適用|(coverage_id, benefit_ref, modifier_id)|全為主屬性|BR-17 依約通過|
+|`benefit_subjects`　給付適用對象|(coverage_id, benefit_ref, subject_id)|全為主屬性|BR-17 依約通過|
 
 <a id="nf-4a"></a>
 
@@ -9996,12 +11116,12 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`clauses`](#tbl-clauses)　保險條款|(clause_id) 或 (clause_code)|clause_name|BR-31 條件成立時符合|
-|[`clause_versions`](#tbl-clause_versions)　保險條款版本|(clause_version_id) 或 (clause_id, version_code)|document_id|BR-31 條件成立時符合|
-|[`clause_benefits`](#tbl-clause_benefits)　條款給付項目|(clause_version_id, benefit_code)|全為主屬性|BR-31 條件成立時符合|
-|[`coverage_clauses`](#tbl-coverage_clauses)　承保項目適用條款|(coverage_clause_id) 或 (coverage_id, clause_version_id, valid_from, recorded_at)|valid_until, evidence_id|BR-31 條件成立時符合|
-|[`coverage_terms`](#tbl-coverage_terms)　承保條件歷程|(coverage_term_id)|coverage_id, clause_id, subject_id, benefit_ref, valid_from, valid_until, recorded_at, evidence_id|BR-31 條件成立時符合|
-|[`coverage_amounts`](#tbl-coverage_amounts)　承保金額|(coverage_term_id, amount_type)|amount, currency_code|BR-31 條件成立時符合|
+|`clauses`　保險條款|(clause_id) 或 (clause_code)|clause_name|BR-31 依約通過|
+|`clause_versions`　保險條款版本|(clause_version_id) 或 (clause_id, version_code)|document_id|BR-31 依約通過|
+|`clause_benefits`　條款給付項目|(clause_version_id, benefit_code)|全為主屬性|BR-31 依約通過|
+|`coverage_clauses`　承保項目適用條款|(coverage_clause_id) 或 (coverage_id, clause_version_id, valid_from, recorded_at)|valid_until, evidence_id|BR-31 依約通過|
+|`coverage_terms`　承保條件歷程|(coverage_term_id)|coverage_id, clause_id, subject_id, benefit_ref, valid_from, valid_until, recorded_at, evidence_id|BR-31 依約通過|
+|`coverage_amounts`　承保金額|(coverage_term_id, amount_type)|amount, currency_code|BR-31 依約通過|
 
 <a id="nf-4b"></a>
 
@@ -10009,11 +11129,11 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`policy_periods`](#tbl-policy_periods)　保險契約期間|(period_id) 或 (policy_id, valid_from, recorded_at)|anniversary_on, valid_until, evidence_id|BR-32 條件成立時符合|
-|[`coverage_periods`](#tbl-coverage_periods)　承保期間|(span_id) 或 (coverage_id, valid_from, recorded_at)|period_id, span_kind, valid_until, evidence_id|BR-32 條件成立時符合|
-|[`premium_payment_terms`](#tbl-premium_payment_terms)　保費繳付約定|(schedule_id) 或 (coverage_id, valid_from, recorded_at)|payment_until, payment_mode, valid_until, evidence_id|BR-32 條件成立時符合|
-|[`contract_value_records`](#tbl-contract_value_records)　契約價值紀錄|(value_id) 或 (coverage_id, value_kind, as_of_on, recorded_at)|quantity, unit_code, evidence_id|BR-32 條件成立時符合|
-|[`coverage_subject_effectivity`](#tbl-coverage_subject_effectivity)　承保對象效力歷程|(coverage_id, subject_id, effective_on, recorded_at)|effective_time, status_code, evidence_id|BR-32 條件成立時符合|
+|`policy_periods`　保險契約期間|(period_id) 或 (policy_id, valid_from, recorded_at)|anniversary_on, valid_until, evidence_id|BR-32 依約通過|
+|`coverage_periods`　承保期間|(span_id) 或 (coverage_id, valid_from, recorded_at)|period_id, span_kind, valid_until, evidence_id|BR-32 依約通過|
+|`premium_payment_terms`　保費繳付約定|(schedule_id) 或 (coverage_id, valid_from, recorded_at)|payment_until, payment_mode, valid_until, evidence_id|BR-32 依約通過|
+|`contract_value_records`　契約價值紀錄|(value_id) 或 (coverage_id, value_kind, as_of_on, recorded_at)|quantity, unit_code, evidence_id|BR-32 依約通過|
+|`coverage_subject_effectivity`　承保對象效力歷程|(coverage_id, subject_id, effective_on, recorded_at)|effective_time, status_code, evidence_id|BR-32 依約通過|
 
 <a id="nf-4c"></a>
 
@@ -10021,10 +11141,10 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`benefit_plans`](#tbl-benefit_plans)　給付計畫|(plan_id) 或 (plan_code)|全為主屬性|BR-32 條件成立時符合|
-|[`benefit_plan_versions`](#tbl-benefit_plan_versions)　給付計畫版本|(plan_version_id) 或 (plan_id, version_code)|evidence_id|BR-32 條件成立時符合|
-|[`plan_benefit_terms`](#tbl-plan_benefit_terms)　計畫給付條件|(plan_version_id, scope_code, term_code)|quantity, unit_code|BR-32 條件成立時符合|
-|[`coverage_plan_selections`](#tbl-coverage_plan_selections)　承保計畫選擇歷程|(coverage_term_id)|plan_version_id, units|BR-32 條件成立時符合|
+|`benefit_plans`　給付計畫|(plan_id) 或 (plan_code)|全為主屬性|BR-32 依約通過|
+|`benefit_plan_versions`　給付計畫版本|(plan_version_id) 或 (plan_id, version_code)|evidence_id|BR-32 依約通過|
+|`plan_benefit_terms`　計畫給付條件|(plan_version_id, scope_code, term_code)|quantity, unit_code|BR-32 依約通過|
+|`coverage_plan_selections`　承保計畫選擇歷程|(coverage_term_id)|plan_version_id, units|BR-32 依約通過|
 
 <a id="nf-5"></a>
 
@@ -10032,10 +11152,20 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`group_coverage_units`](#tbl-group_coverage_units)　團險承保單位|(coverage_id, unit_id)|plan_ref|BR-16 條件成立時符合|
-|[`group_enrollments`](#tbl-group_enrollments)　團險加退保|(enrollment_id)、(coverage_id, insured_id, member_id, valid_from, recorded_at)|valid_until|BR-16 條件成立時符合|
-|[`enrollment_evidence`](#tbl-enrollment_evidence)　加退保憑據|(enrollment_id, evidence_id)|全為主屬性|BR-16 條件成立時符合|
-|[`plan_benefits`](#tbl-plan_benefits)　團險方案給付|(plan_ref, coverage_id, benefit_ref)|全為主屬性|BR-20 條件成立時符合|
+|`group_coverage_units`　團險承保單位|(coverage_id, unit_id)|plan_ref|BR-16 依約通過|
+|`group_enrollments`　團險加退保|(enrollment_id)、(coverage_id, insured_id, member_id, valid_from, recorded_at)|valid_until|BR-16 依約通過|
+|`enrollment_evidence`　加退保憑據|(enrollment_id, evidence_id)|全為主屬性|BR-16 依約通過|
+|`plan_benefits`　團險方案給付|(plan_ref, coverage_id, benefit_ref)|全為主屬性|BR-20 依約通過|
+
+<a id="nf-5h1"></a>
+
+### 5h1　財物版本明細 1
+
+依照本節粒度，候選鍵各自決定所有非鍵欄，未假設其他非平凡決定項。只有鍵欄時無非主屬性。
+
+|表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
+|---|---|---|---|
+|`h_risk_objects`　實體財物歷程|(change_id)|object_id, object_kind, object_ref|符合 3NF|
 
 <a id="nf-6"></a>
 
@@ -10043,15 +11173,15 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`calculation_rule_versions`](#tbl-calculation_rule_versions)　理算規則版本|(rule_version_id)、(rule_code, version_code)|valid_from, valid_until, recorded_at, artifact_ref|BR-11 條件成立時符合|
-|[`benefit_rules`](#tbl-benefit_rules)　保險給付規則|(rule_version_id)|product_ref, clause_version_id, benefit_code, expense_limited|BR-36 所列相依下符合|
-|[`rule_modifiers`](#tbl-rule_modifiers)　規則包修改條款|(rule_version_id,modifier_clause_version_id)|全為主屬性|BR-36 所列相依下符合|
-|[`benefit_criteria`](#tbl-benefit_criteria)　給付要件|(rule_version_id,criterion_ref)|全為主屬性|BR-36 所列相依下符合|
-|[`criterion_outcomes`](#tbl-criterion_outcomes)　判準允許結果|(criterion_ref,result_code)|全為主屬性|通過¹|
-|[`benefit_coordination_rules`](#tbl-benefit_coordination_rules)　給付項目協調規則|(rule_version_id)|mode_code|BR-36 所列相依下符合|
-|[`benefit_dependencies`](#tbl-benefit_dependencies)　給付項目間的扣抵與互斥|(coverage_id,benefit_ref,rule_version_id,source_coverage_id,source_benefit_ref)|全為主屬性|BR-36 所列相依下符合|
-|[`benefit_deadline_rules`](#tbl-benefit_deadline_rules)　給付期限規則|(coverage_id,benefit_ref,rule_ref)|全為主屬性|通過¹|
-|[`required_reviews`](#tbl-required_reviews)　必要覆核|(rule_version_id, stage_code)|全為主屬性|BR-20 條件成立時符合|
+|`calculation_rule_versions`　理算規則版本|(rule_version_id)、(rule_code, version_code)|valid_from, valid_until, recorded_at, artifact_ref|BR-11 依約通過|
+|`benefit_rules`　保險給付規則|(rule_version_id)|product_ref, clause_version_id, benefit_code, expense_limited|BR-36 所列相依下符合|
+|`rule_modifiers`　規則包修改條款|(rule_version_id,modifier_clause_version_id)|全為主屬性|BR-36 所列相依下符合|
+|`benefit_criteria`　給付要件|(rule_version_id,criterion_ref)|全為主屬性|BR-36 所列相依下符合|
+|`criterion_outcomes`　判準允許結果|(criterion_ref,result_code)|全為主屬性|通過¹|
+|`benefit_coordination_rules`　給付項目協調規則|(rule_version_id)|mode_code|BR-36 所列相依下符合|
+|`benefit_dependencies`　給付項目間的扣抵與互斥|(coverage_id,benefit_ref,rule_version_id,source_coverage_id,source_benefit_ref)|全為主屬性|BR-36 所列相依下符合|
+|`benefit_deadline_rules`　給付期限規則|(coverage_id,benefit_ref,rule_ref)|全為主屬性|通過¹|
+|`required_reviews`　必要覆核|(rule_version_id, stage_code)|全為主屬性|BR-20 依約通過|
 
 <a id="nf-6d"></a>
 
@@ -10061,8 +11191,8 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
 |---|---|---|---|
-|[`deductible_accounts`](#tbl-deductible_accounts)　自負額帳戶|(deductible_id)、(policy_id, scope_key)|basis_code, valid_from, valid_until, currency_code, ceiling|上述相依下符合 3NF|
-|[`deductible_terms`](#tbl-deductible_terms)　共用自負額適用約定|(deductible_id, coverage_term_id)|無|上述相依下符合 3NF|
+|`deductible_accounts`　自負額帳戶|(deductible_id)、(policy_id, scope_key)|basis_code, valid_from, valid_until, currency_code, ceiling|符合 3NF|
+|`deductible_terms`　共用自負額適用約定|(deductible_id, coverage_term_id)|無|符合 3NF|
 
 <a id="nf-6p"></a>
 
@@ -10072,7 +11202,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
 |---|---|---|---|
-|[`pc_rule_requirements`](#tbl-pc_rule_requirements)　產險事實要求|(rule_version_id, fact_kind)|無|上述相依下符合 3NF|
+|`pc_rule_requirements`　產險事實要求|(rule_version_id, fact_kind)|無|符合 3NF|
 
 <a id="nf-7"></a>
 
@@ -10080,10 +11210,10 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`limit_programs`](#tbl-limit_programs)　限額制度|(program_ref)|scope_kind, unit_code, currency_code, mode_code|BR-22 條件成立時符合|
-|[`limit_scopes`](#tbl-limit_scopes)　限額歸屬範圍|(scope_ref)|scope_kind, party_id, incident_id, subject_id|BR-22 條件成立時符合|
-|[`limit_accounts`](#tbl-limit_accounts)　限額帳戶|(account_ref)、(program_ref, scope_ref, valid_from)|valid_until, ceiling|BR-22 條件成立時符合|
-|[`coverage_limits`](#tbl-coverage_limits)　給付適用限額|(coverage_id, benefit_ref, program_ref)|全為主屬性|BR-22 條件成立時符合|
+|`limit_programs`　限額制度|(program_ref)|scope_kind, unit_code, currency_code, mode_code|BR-22 依約通過|
+|`limit_scopes`　限額歸屬範圍|(scope_ref)|scope_kind, party_id, incident_id, subject_id|BR-22 依約通過|
+|`limit_accounts`　限額帳戶|(account_ref)、(program_ref, scope_ref, valid_from)|valid_until, ceiling|BR-22 依約通過|
+|`coverage_limits`　給付適用限額|(coverage_id, benefit_ref, program_ref)|全為主屬性|BR-22 依約通過|
 
 <a id="nf-8"></a>
 
@@ -10091,16 +11221,16 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`claim_submissions`](#tbl-claim_submissions)　理賠申請|(submission_id)|received_at, lock_version|BR-02 條件成立時符合|
-|[`submission_items`](#tbl-submission_items)　理賠請求項目|(item_id)|submission_id, request_code, lock_version|BR-02 條件成立時符合|
-|[`item_parties`](#tbl-item_parties)　請求項目關係人|(item_id, party_id, role_code)|全為主屬性|BR-02 條件成立時符合|
-|[`item_evidence`](#tbl-item_evidence)　請求項目憑據|(item_id, evidence_id)|全為主屬性|BR-10 條件成立時符合|
-|[`policy_claims`](#tbl-policy_claims)　理賠案件|(claim_id)|policy_id, currency_code, lock_version|BR-31 條件成立時符合|
-|[`claim_item_assignments`](#tbl-claim_item_assignments)　請求項目分案|(claim_id, item_id)|assigned_at|BR-20 條件成立時符合|
-|[`claim_links`](#tbl-claim_links)　案件關聯|(claim_id, related_id)|link_code|BR-20 條件成立時符合|
-|[`claim_identities`](#tbl-claim_identities)　案件採用身分查證|(claim_id, identity_entry_id, reviewed_at)|全為主屬性|BR-18 條件成立時符合|
-|[`claim_targets`](#tbl-claim_targets)　案件比對對象|(claim_id, subject_id)|全為主屬性|BR-18 條件成立時符合|
-|[`claim_events`](#tbl-claim_events)　案件狀態異動|(claim_id, event_no)|state_code, occurred_at, actor_ref, reason|BR-12 條件成立時符合|
+|`claim_submissions`　理賠申請|(submission_id)|received_at, lock_version|BR-02 依約通過|
+|`submission_items`　理賠請求項目|(item_id)|submission_id, request_code, lock_version|BR-02 依約通過|
+|`item_parties`　請求項目關係人|(item_id, party_id, role_code)|全為主屬性|BR-02 依約通過|
+|`item_evidence`　請求項目憑據|(item_id, evidence_id)|全為主屬性|BR-10 依約通過|
+|`policy_claims`　理賠案件|(claim_id)|policy_id, currency_code, lock_version|BR-31 依約通過|
+|`claim_item_assignments`　請求項目分案|(claim_id, item_id)|assigned_at|BR-20 依約通過|
+|`claim_links`　案件關聯|(claim_id, related_id)|link_code|BR-20 依約通過|
+|`claim_identities`　案件採用身分查證|(claim_id, identity_entry_id, reviewed_at)|全為主屬性|BR-18 依約通過|
+|`claim_targets`　案件比對對象|(claim_id, subject_id)|全為主屬性|BR-18 依約通過|
+|`claim_events`　案件狀態異動|(claim_id, event_no)|state_code, occurred_at, actor_ref, reason|BR-12 依約通過|
 
 <a id="nf-8n"></a>
 
@@ -10110,8 +11240,8 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
 |---|---|---|---|
-|[`claim_numbers`](#tbl-claim_numbers)　公司案號|(claim_id, issuer_scope)、(issuer_scope, claim_no)|無|上述相依下符合 3NF|
-|[`claim_children`](#tbl-claim_children)　案件父子關係|(child_id)、(parent_id, subclaim_no)|無|上述相依下符合 3NF|
+|`claim_numbers`　公司案號|(claim_id, issuer_scope)、(issuer_scope, claim_no)|無|符合 3NF|
+|`claim_children`　案件父子關係|(child_id)、(parent_id, subclaim_no)|無|符合 3NF|
 
 <a id="nf-9"></a>
 
@@ -10119,15 +11249,15 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`incidents`](#tbl-incidents)　申報事故|(incident_id)|reported_on_date, lock_version|BR-02 條件成立時符合|
-|[`incident_parties`](#tbl-incident_parties)　事故關係人|(incident_party_id)、(incident_id, party_id)|lock_version|BR-02 條件成立時符合|
-|[`incident_roles`](#tbl-incident_roles)　事故角色|(incident_party_id, role_code)|全為主屬性|BR-02 條件成立時符合|
-|[`incident_categories`](#tbl-incident_categories)　事故類別|(incident_id, category_code)|全為主屬性|BR-02 條件成立時符合|
-|[`item_incidents`](#tbl-item_incidents)　請求項目與事故|(item_id, incident_id)|全為主屬性|BR-02 條件成立時符合|
-|[`incident_links`](#tbl-incident_links)　事故關聯|(prior_id, subsequent_id)|全為主屬性|BR-03 條件成立時符合|
-|[`incident_revisions`](#tbl-incident_revisions)　事故版本|(revision_id)、(incident_id, recorded_at)|effective_on|BR-11 條件成立時符合|
-|[`revision_causes`](#tbl-revision_causes)　事故版本原因|(revision_id, cause_code)|全為主屬性|BR-18 條件成立時符合|
-|[`revision_evidence`](#tbl-revision_evidence)　事故版本憑據|(revision_id, evidence_id)|全為主屬性|BR-18 條件成立時符合|
+|`incidents`　申報事故|(incident_id)|reported_on_date, lock_version|BR-02 依約通過|
+|`incident_parties`　事故關係人|(incident_party_id)、(incident_id, party_id)|lock_version|BR-02 依約通過|
+|`incident_roles`　事故角色|(incident_party_id, role_code)|全為主屬性|BR-02 依約通過|
+|`incident_categories`　事故類別|(incident_id, category_code)|全為主屬性|BR-02 依約通過|
+|`item_incidents`　請求項目與事故|(item_id, incident_id)|全為主屬性|BR-02 依約通過|
+|`incident_links`　事故關聯|(prior_id, subsequent_id)|全為主屬性|BR-03 依約通過|
+|`incident_revisions`　事故版本|(revision_id)、(incident_id, recorded_at)|effective_on|BR-11 依約通過|
+|`revision_causes`　事故版本原因|(revision_id, cause_code)|全為主屬性|BR-18 依約通過|
+|`revision_evidence`　事故版本憑據|(revision_id, evidence_id)|全為主屬性|BR-18 依約通過|
 
 <a id="nf-9p"></a>
 
@@ -10137,13 +11267,13 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
 |---|---|---|---|
-|[`pc_facts`](#tbl-pc_facts)　產險事實紀錄|(fact_id)|recorded_at|上述相依下符合 3NF|
-|[`pc_fact_evidence`](#tbl-pc_fact_evidence)　產險事實憑據|(fact_id, evidence_id)|無|上述相依下符合 3NF|
-|[`object_positions`](#tbl-object_positions)　標的所在位置沿革|(fact_id)|object_id, effective_at, location_ref|上述相依下符合 3NF|
-|[`object_components`](#tbl-object_components)　標的組成沿革|(fact_id)|object_id, effective_at, parent_id|上述相依下符合 3NF|
-|[`catastrophes`](#tbl-catastrophes)　巨災|(catastrophe_id)|無|上述相依下符合 3NF|
-|[`catastrophe_codes`](#tbl-catastrophe_codes)　巨災外部識別|(scheme_code, disaster_ref)|catastrophe_id|上述相依下符合 3NF|
-|[`catastrophe_links`](#tbl-catastrophe_links)　巨災事故歸屬|(fact_id)|catastrophe_id, incident_id, included|上述相依下符合 3NF|
+|`pc_facts`　產險事實紀錄|(fact_id)|recorded_at|符合 3NF|
+|`pc_fact_evidence`　產險事實憑據|(fact_id, evidence_id)|無|符合 3NF|
+|`object_positions`　標的所在位置沿革|(fact_id)|object_id, effective_at, location_ref|符合 3NF|
+|`object_components`　標的組成沿革|(fact_id)|object_id, effective_at, parent_id|符合 3NF|
+|`catastrophes`　巨災|(catastrophe_id)|無|符合 3NF|
+|`catastrophe_codes`　巨災外部識別|(scheme_code, disaster_ref)|catastrophe_id|符合 3NF|
+|`catastrophe_links`　巨災事故歸屬|(fact_id)|catastrophe_id, incident_id, included|符合 3NF|
 
 <a id="nf-10"></a>
 
@@ -10151,16 +11281,16 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`benefit_occurrences`](#tbl-benefit_occurrences)　給付審理事由|(claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref)|basis_id|BR-20 條件成立時符合|
-|[`claim_review_units`](#tbl-claim_review_units)　理賠審理單元|(review_unit_id)、(claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref)|lock_version|BR-05 條件成立時符合|
-|[`item_review_units`](#tbl-item_review_units)　請求與審理單元|(item_id, review_unit_id)|全為主屬性|BR-05 條件成立時符合|
-|[`review_unit_claimants`](#tbl-review_unit_claimants)　理賠請求人|(review_unit_id)|party_id|BR-11 條件成立時符合|
-|[`review_unit_incidents`](#tbl-review_unit_incidents)　審理單元與事故|(review_unit_id, incident_id)|全為主屬性|BR-11 條件成立時符合|
-|[`affected_parties`](#tbl-affected_parties)　第三人傷者|(review_unit_id,incident_party_id)|全為主屬性|通過¹|
-|[`benefit_due_events`](#tbl-benefit_due_events)　到期給付基準|(review_unit_id)|due_on, party_id, lock_version|BR-05 條件成立時符合|
-|[`claim_unit_assignments`](#tbl-claim_unit_assignments)　案件承辦單位|(claim_id, duty_code, effective_at, recorded_at)|unit_id|BR-16 條件成立時符合|
-|[`review_unit_events`](#tbl-review_unit_events)　審理單元狀態異動|(review_unit_id, event_no)|state_code, occurred_at, actor_ref, reason, reopen_kind|BR-12 條件成立時符合|
-|[`review_unit_scopes`](#tbl-review_unit_scopes)　審理單元限額歸屬|(review_unit_id, program_ref)|scope_ref, evidence_id|BR-22 條件成立時符合|
+|`benefit_occurrences`　給付審理事由|(claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref)|basis_id|BR-20 依約通過|
+|`claim_review_units`　理賠審理單元|(review_unit_id)、(claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref)|lock_version|BR-05 依約通過|
+|`item_review_units`　請求與審理單元|(item_id, review_unit_id)|全為主屬性|BR-05 依約通過|
+|`review_unit_claimants`　理賠請求人|(review_unit_id)|party_id|BR-11 依約通過|
+|`review_unit_incidents`　審理單元與事故|(review_unit_id, incident_id)|全為主屬性|BR-11 依約通過|
+|`affected_parties`　第三人傷者|(review_unit_id,incident_party_id)|全為主屬性|通過¹|
+|`benefit_due_events`　到期給付基準|(review_unit_id)|due_on, party_id, lock_version|BR-05 依約通過|
+|`claim_unit_assignments`　案件承辦單位|(claim_id, duty_code, effective_at, recorded_at)|unit_id|BR-16 依約通過|
+|`review_unit_events`　審理單元狀態異動|(review_unit_id, event_no)|state_code, occurred_at, actor_ref, reason, reopen_kind|BR-12 依約通過|
+|`review_unit_scopes`　審理單元限額歸屬|(review_unit_id, program_ref)|scope_ref, evidence_id|BR-22 依約通過|
 
 <a id="nf-10p"></a>
 
@@ -10170,16 +11300,16 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
 |---|---|---|---|
-|[`claims_made_terms`](#tbl-claims_made_terms)　索賠提出制條件|(coverage_term_id, boundary_code)|boundary_at|上述相依下符合 3NF|
-|[`legal_matters`](#tbl-legal_matters)　求償與法律程序|(matter_id)、(matter_kind, matter_ref)|無|上述相依下符合 3NF|
-|[`matter_claims`](#tbl-matter_claims)　程序關聯理賠案件|(matter_id, claim_id)|無|上述相依下符合 3NF|
-|[`liability_demands`](#tbl-liability_demands)　個別求償|(demand_id)、(claim_id, demand_ref)|claimant_id|上述相依下符合 3NF|
-|[`unit_demands`](#tbl-unit_demands)　審理單元採審求償|(review_unit_id, demand_id)|無|上述相依下符合 3NF|
-|[`matter_roles`](#tbl-matter_roles)　程序當事人任期|(role_id)、(matter_id, claim_id, party_id, role_code, starts_at)|ends_at|上述相依下符合 3NF|
-|[`legal_mandates`](#tbl-legal_mandates)　法律代理權|(mandate_id)、(role_id, agent_id, act_code, starts_at)|ends_at, evidence_id|上述相依下符合 3NF|
-|[`mandate_revocations`](#tbl-mandate_revocations)　代理權撤回|(mandate_id)|revoked_at, recorded_at, evidence_id|上述相依下符合 3NF|
-|[`legal_acts`](#tbl-legal_acts)　求償與法律行為|(fact_id)|demand_id, matter_id, act_code, occurred_at, actor_id, recipient_id, responds_to, provision, amount, currency_code|上述相依下符合 3NF|
-|[`act_mandates`](#tbl-act_mandates)　行為採用代理權|(fact_id)|mandate_id|上述相依下符合 3NF|
+|`claims_made_terms`　索賠提出制條件|(coverage_term_id, boundary_code)|boundary_at|符合 3NF|
+|`legal_matters`　求償與法律程序|(matter_id)、(matter_kind, matter_ref)|無|符合 3NF|
+|`matter_claims`　程序關聯理賠案件|(matter_id, claim_id)|無|符合 3NF|
+|`liability_demands`　個別求償|(demand_id)、(claim_id, demand_ref)|claimant_id|符合 3NF|
+|`unit_demands`　審理單元採審求償|(review_unit_id, demand_id)|無|符合 3NF|
+|`matter_roles`　程序當事人任期|(role_id)、(matter_id, claim_id, party_id, role_code, starts_at)|ends_at|符合 3NF|
+|`legal_mandates`　法律代理權|(mandate_id)、(role_id, agent_id, act_code, starts_at)|ends_at, evidence_id|符合 3NF|
+|`mandate_revocations`　代理權撤回|(mandate_id)|revoked_at, recorded_at, evidence_id|符合 3NF|
+|`legal_acts`　求償與法律行為|(fact_id)|demand_id, matter_id, act_code, occurred_at, actor_id, recipient_id, responds_to, provision, amount, currency_code|符合 3NF|
+|`act_mandates`　行為採用代理權|(fact_id)|mandate_id|符合 3NF|
 
 <a id="nf-11"></a>
 
@@ -10187,9 +11317,9 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`coverage_assessments`](#tbl-coverage_assessments)　承保比對結果|(claim_id, item_id, assessed_at)|result_code, reviewer_ref, reason|BR-18 條件成立時符合|
-|[`member_eligibility`](#tbl-member_eligibility)　成員承保資格|(review_unit_id)|party_id, covered_from, covered_until, lock_version|BR-05 條件成立時符合|
-|[`member_eligibility_evidence`](#tbl-member_eligibility_evidence)　成員資格憑據|(review_unit_id, evidence_id)|全為主屬性|BR-10 條件成立時符合|
+|`coverage_assessments`　承保比對結果|(claim_id, item_id, assessed_at)|result_code, reviewer_ref, reason|BR-18 依約通過|
+|`member_eligibility`　成員承保資格|(review_unit_id)|party_id, covered_from, covered_until, lock_version|BR-05 依約通過|
+|`member_eligibility_evidence`　成員資格憑據|(review_unit_id, evidence_id)|全為主屬性|BR-10 依約通過|
 
 <a id="nf-12"></a>
 
@@ -10197,12 +11327,77 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`document_requirements`](#tbl-document_requirements)　理賠應備文件|(requirement_id) 或 (review_unit_id, requirement_ref)|requested_at, beneficiary_id|BR-33 條件成立時符合|
-|[`requirement_assessments`](#tbl-requirement_assessments)　文件需求審查|(finding_id) 或 (requirement_id,assessed_at)|result_code, reviewer_ref|通過¹|
-|[`requirement_evidence`](#tbl-requirement_evidence)　文件審查憑據|(finding_id,evidence_id)|全為主屬性|通過¹|
-|[`completeness_assessments`](#tbl-completeness_assessments)　文件齊備認定|(completeness_id)|review_unit_id, assessed_at, complete_on, assessor_ref, beneficiary_id|BR-33 條件成立時符合|
-|[`claim_deadlines`](#tbl-claim_deadlines)　理賠期限|(deadline_id) 或 (completeness_id,purpose,assessed_at)|rule_ref, due_on, starts_on, assessor_ref|通過¹|
-|[`deadline_evidence`](#tbl-deadline_evidence)　期限認定憑據|(deadline_id,evidence_id)|全為主屬性|通過¹|
+|`document_requirements`　理賠應備文件|(requirement_id) 或 (review_unit_id, requirement_ref)|requested_at, beneficiary_id|BR-33 依約通過|
+|`requirement_assessments`　文件需求審查|(finding_id) 或 (requirement_id,assessed_at)|result_code, reviewer_ref|通過¹|
+|`requirement_evidence`　文件審查憑據|(finding_id,evidence_id)|全為主屬性|通過¹|
+|`completeness_assessments`　文件齊備認定|(completeness_id)|review_unit_id, assessed_at, complete_on, assessor_ref, beneficiary_id|BR-33 依約通過|
+|`claim_deadlines`　理賠期限|(deadline_id) 或 (completeness_id,purpose,assessed_at)|rule_ref, due_on, starts_on, assessor_ref|通過¹|
+|`deadline_evidence`　期限認定憑據|(deadline_id,evidence_id)|全為主屬性|通過¹|
+
+<a id="nf-12s"></a>
+
+### 12s　補件影響範圍
+
+依照本節粒度，候選鍵各自決定所有非鍵欄，未假設其他非平凡決定項。只有鍵欄時無非主屬性。
+
+|表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
+|---|---|---|---|
+|`change_scopes`　異動影響單元|(change_id, review_unit_id)|無|符合 3NF|
+
+<a id="nf-12h1"></a>
+
+### 12h1　案件版本明細 1
+
+依照本節粒度，候選鍵各自決定所有非鍵欄，未假設其他非平凡決定項。只有鍵欄時無非主屬性。
+
+|表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
+|---|---|---|---|
+|`h_claim_submissions`　理賠申請歷程|(change_id)|submission_id, received_at|符合 3NF|
+|`h_submission_items`　理賠請求項目歷程|(change_id)|item_id, submission_id, request_code|符合 3NF|
+|`h_item_parties`　請求項目關係人歷程|(change_id)|item_id, party_id, role_code|符合 3NF|
+|`h_incidents`　申報事故歷程|(change_id)|incident_id, reported_on_date|符合 3NF|
+|`h_incident_parties`　事故關係人歷程|(change_id)|incident_party_id, incident_id, party_id|符合 3NF|
+
+<a id="nf-12h2"></a>
+
+### 12h2　案件版本明細 2
+
+依照本節粒度，候選鍵各自決定所有非鍵欄，未假設其他非平凡決定項。只有鍵欄時無非主屬性。
+
+|表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
+|---|---|---|---|
+|`h_incident_roles`　事故角色歷程|(change_id)|incident_party_id, role_code|符合 3NF|
+|`h_incident_categories`　事故類別歷程|(change_id)|incident_id, category_code|符合 3NF|
+|`h_item_incidents`　請求項目與事故歷程|(change_id)|item_id, incident_id|符合 3NF|
+|`h_incident_links`　事故關聯歷程|(change_id)|prior_id, subsequent_id|符合 3NF|
+|`h_claim_review_units`　理賠審理單元歷程|(change_id)|review_unit_id, claim_id, coverage_id, subject_id, benefit_ref, occurrence_ref|符合 3NF|
+
+<a id="nf-12h3"></a>
+
+### 12h3　案件版本明細 3
+
+依照本節粒度，候選鍵各自決定所有非鍵欄，未假設其他非平凡決定項。只有鍵欄時無非主屬性。
+
+|表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
+|---|---|---|---|
+|`h_item_review_units`　請求與審理單元歷程|(change_id)|item_id, review_unit_id|符合 3NF|
+|`h_benefit_due_events`　到期給付基準歷程|(change_id)|review_unit_id, due_on, party_id|符合 3NF|
+|`h_member_eligibility`　成員承保資格歷程|(change_id)|review_unit_id, party_id, covered_from, covered_until|符合 3NF|
+|`h_review_unit_claimants`　理賠請求人歷程|(change_id)|review_unit_id, party_id|符合 3NF|
+|`h_review_unit_incidents`　審理單元與事故歷程|(change_id)|review_unit_id, incident_id|符合 3NF|
+
+<a id="nf-12h4"></a>
+
+### 12h4　案件版本明細 4
+
+依照本節粒度，候選鍵各自決定所有非鍵欄，未假設其他非平凡決定項。只有鍵欄時無非主屬性。
+
+|表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
+|---|---|---|---|
+|`h_losses`　損失歷程|(change_id)|loss_id, incident_party_id, object_id, loss_kind|符合 3NF|
+|`h_item_losses`　請求項目與損失歷程|(change_id)|item_id, loss_id|符合 3NF|
+|`h_item_evidence`　請求項目憑據歷程|(change_id)|item_id, evidence_id|符合 3NF|
+|`h_review_unit_losses`　審理單元與損失歷程|(change_id)|review_unit_id, loss_id|符合 3NF|
 
 <a id="nf-13"></a>
 
@@ -10210,10 +11405,10 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`reserve_categories`](#tbl-reserve_categories)　準備金類別|(category_code)|cost_type|BR-05 條件成立時符合|
-|[`claim_reserve_lines`](#tbl-claim_reserve_lines)　個案賠款準備金明細|(reserve_line_id)、(review_unit_id, category_code)|全為主屬性|BR-05 條件成立時符合|
-|[`reserve_movements`](#tbl-reserve_movements)　準備金異動|(posting_ref)|reserve_line_id, posted_on, delta_amount|BR-05 條件成立時符合|
-|[`reserve_reversals`](#tbl-reserve_reversals)　準備金沖正|(original_ref)、(reversing_ref)|全為主屬性|BR-13 條件成立時符合|
+|`reserve_categories`　準備金類別|(category_code)|cost_type|BR-05 依約通過|
+|`claim_reserve_lines`　個案賠款準備金明細|(reserve_line_id)、(review_unit_id, category_code)|全為主屬性|BR-05 依約通過|
+|`reserve_movements`　準備金異動|(posting_ref)|reserve_line_id, posted_on, delta_amount|BR-05 依約通過|
+|`reserve_reversals`　準備金沖正|(original_ref)、(reversing_ref)|全為主屬性|BR-13 依約通過|
 
 <a id="nf-13b"></a>
 
@@ -10223,13 +11418,13 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
 |---|---|---|---|
-|[`reserve_denominations`](#tbl-reserve_denominations)　準備金計價|(reserve_line_id)|currency_code|上述相依下符合 3NF|
-|[`reserve_batches`](#tbl-reserve_batches)　準備金送核批次|(batch_id)|claim_id, submitted_at, submitted_by, line_count|上述相依下符合 3NF|
-|[`reserve_proposals`](#tbl-reserve_proposals)　準備金提案行|(posting_ref)|batch_id, reserve_line_id, tx_currency, tx_amount|上述相依下符合 3NF|
-|[`reserve_conversions`](#tbl-reserve_conversions)　準備金換算步驟|(posting_ref, leg)|rate, rounding_scale, quoted_at, evidence_id|上述相依下符合 3NF|
-|[`reserve_authorities`](#tbl-reserve_authorities)　準備金審批授權|(authority_id)|claim_id, approver_id, valid_from, valid_until, ceiling, evidence_id|上述相依下符合 3NF|
-|[`reserve_rulings`](#tbl-reserve_rulings)　準備金批次決議|(batch_id)|authority_id, decided_at, approved|上述相依下符合 3NF|
-|[`reserve_receipts`](#tbl-reserve_receipts)　準備金批次回執|(batch_id)、(receipt_ref)|received_at|上述相依下符合 3NF|
+|`reserve_denominations`　準備金計價|(reserve_line_id)|currency_code|符合 3NF|
+|`reserve_batches`　準備金送核批次|(batch_id)|claim_id, submitted_at, submitted_by, line_count|符合 3NF|
+|`reserve_proposals`　準備金提案行|(posting_ref)|batch_id, reserve_line_id, tx_currency, tx_amount|符合 3NF|
+|`reserve_conversions`　準備金換算步驟|(posting_ref, leg)|rate, rounding_scale, quoted_at, evidence_id|符合 3NF|
+|`reserve_authorities`　準備金審批授權|(authority_id)|claim_id, approver_id, valid_from, valid_until, ceiling, evidence_id|符合 3NF|
+|`reserve_rulings`　準備金批次決議|(batch_id)|authority_id, decided_at, approved|符合 3NF|
+|`reserve_receipts`　準備金批次回執|(batch_id)、(receipt_ref)|received_at|符合 3NF|
 
 <a id="nf-14"></a>
 
@@ -10237,12 +11432,12 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`death_findings`](#tbl-death_findings)　身故查證|(incident_party_id, checked_at)|finding_code|BR-03 條件成立時符合|
-|[`death_finding_evidence`](#tbl-death_finding_evidence)　身故查證憑據|(incident_party_id, checked_at, evidence_id)|全為主屬性|BR-10 條件成立時符合|
-|[`functional_findings`](#tbl-functional_findings)　失能及長照認定|(finding_id)|incident_party_id, criterion_ref, result_code, effective_on|BR-03 條件成立時符合|
-|[`functional_finding_evidence`](#tbl-functional_finding_evidence)　失能及長照認定憑據|(finding_id, evidence_id)|全為主屬性|BR-10 條件成立時符合|
-|[`survival_checks`](#tbl-survival_checks)　生存查證|(check_id)|party_id, as_of_date, result_code|BR-03 條件成立時符合|
-|[`survival_check_evidence`](#tbl-survival_check_evidence)　生存查證憑據|(check_id, evidence_id)|全為主屬性|BR-10 條件成立時符合|
+|`death_findings`　身故查證|(incident_party_id, checked_at)|finding_code|BR-03 依約通過|
+|`death_finding_evidence`　身故查證憑據|(incident_party_id, checked_at, evidence_id)|全為主屬性|BR-10 依約通過|
+|`functional_findings`　失能及長照認定|(finding_id)|incident_party_id, criterion_ref, result_code, effective_on|BR-03 依約通過|
+|`functional_finding_evidence`　失能及長照認定憑據|(finding_id, evidence_id)|全為主屬性|BR-10 依約通過|
+|`survival_checks`　生存查證|(check_id)|party_id, as_of_date, result_code|BR-03 依約通過|
+|`survival_check_evidence`　生存查證憑據|(check_id, evidence_id)|全為主屬性|BR-10 依約通過|
 
 <a id="nf-15"></a>
 
@@ -10250,17 +11445,17 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`medical_encounters`](#tbl-medical_encounters)　就醫紀錄|(encounter_id)|incident_party_id, encounter_type, facility_ref, started_on, ended_on, lock_version|BR-04 條件成立時符合|
-|[`ward_segments`](#tbl-ward_segments)　病房區段|(encounter_id, started_at)|ended_at, ward_code, lock_version|BR-04 條件成立時符合|
-|[`item_stays`](#tbl-item_stays)　請求項目與住院|(item_id, encounter_id)|全為主屬性|BR-04 條件成立時符合|
-|[`diagnoses`](#tbl-diagnoses)　診斷|(incident_party_id, diagnosis_code, confirmed_on)|全為主屬性|BR-04 條件成立時符合|
-|[`diagnosis_evidence`](#tbl-diagnosis_evidence)　診斷憑據|(incident_party_id, diagnosis_code, confirmed_on, evidence_id)|全為主屬性|BR-10 條件成立時符合|
-|[`diagnosis_versions`](#tbl-diagnosis_versions)　診斷版本|(fact_version_id) 或 (fact_ref,recorded_at)|incident_party_id, diagnosis_code, confirmed_on, state_code|通過¹|
-|[`diagnosis_sources`](#tbl-diagnosis_sources)　診斷版本來源|(fact_version_id,evidence_id)|全為主屬性|通過¹|
-|[`procedures`](#tbl-procedures)　手術及處置|(procedure_id)|incident_party_id, procedure_code, performed_on, lock_version|BR-04 條件成立時符合|
-|[`assessments`](#tbl-assessments)　臨床評估|(assessment_id)|incident_party_id, assessed_on, lock_version|BR-04 條件成立時符合|
-|[`assessment_metrics`](#tbl-assessment_metrics)　量表指標|(instrument_code, version_code, metric_code)|全為主屬性|BR-04 條件成立時符合|
-|[`assessment_results`](#tbl-assessment_results)　量測結果|(assessment_id, instrument_code, version_code, metric_code)|measured_value, lock_version|BR-04 條件成立時符合|
+|`medical_encounters`　就醫紀錄|(encounter_id)|incident_party_id, encounter_type, facility_ref, started_on, ended_on, lock_version|BR-04 依約通過|
+|`ward_segments`　病房區段|(encounter_id, started_at)|ended_at, ward_code, lock_version|BR-04 依約通過|
+|`item_stays`　請求項目與住院|(item_id, encounter_id)|全為主屬性|BR-04 依約通過|
+|`diagnoses`　診斷|(incident_party_id, diagnosis_code, confirmed_on)|全為主屬性|BR-04 依約通過|
+|`diagnosis_evidence`　診斷憑據|(incident_party_id, diagnosis_code, confirmed_on, evidence_id)|全為主屬性|BR-10 依約通過|
+|`diagnosis_versions`　診斷版本|(fact_version_id) 或 (fact_ref,recorded_at)|incident_party_id, diagnosis_code, confirmed_on, state_code|通過¹|
+|`diagnosis_sources`　診斷版本來源|(fact_version_id,evidence_id)|全為主屬性|通過¹|
+|`procedures`　手術及處置|(procedure_id)|incident_party_id, procedure_code, performed_on, lock_version|BR-04 依約通過|
+|`assessments`　臨床評估|(assessment_id)|incident_party_id, assessed_on, lock_version|BR-04 依約通過|
+|`assessment_metrics`　量表指標|(instrument_code, version_code, metric_code)|全為主屬性|BR-04 依約通過|
+|`assessment_results`　量測結果|(assessment_id, instrument_code, version_code, metric_code)|measured_value, lock_version|BR-04 依約通過|
 
 <a id="nf-15a"></a>
 
@@ -10268,10 +11463,10 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`incident_windows`](#tbl-incident_windows)　事故時間區間|(revision_id)|started_at, ended_at, zone_name|BR-32 條件成立時符合|
-|[`procedure_sessions`](#tbl-procedure_sessions)　診療場次|(session_id) 或 (encounter_id, session_no)|全為主屬性|BR-32 條件成立時符合|
-|[`procedure_encounters`](#tbl-procedure_encounters)　處置場次歸屬|(procedure_id)|session_id|BR-32 條件成立時符合|
-|[`procedure_sites`](#tbl-procedure_sites)　處置部位|(procedure_id, site_code, side_code)|全為主屬性|BR-32 條件成立時符合|
+|`incident_windows`　事故時間區間|(revision_id)|started_at, ended_at, zone_name|BR-32 依約通過|
+|`procedure_sessions`　診療場次|(session_id) 或 (encounter_id, session_no)|全為主屬性|BR-32 依約通過|
+|`procedure_encounters`　處置場次歸屬|(procedure_id)|session_id|BR-32 依約通過|
+|`procedure_sites`　處置部位|(procedure_id, site_code, side_code)|全為主屬性|BR-32 依約通過|
 
 <a id="nf-16"></a>
 
@@ -10279,11 +11474,39 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`medical_receipts`](#tbl-medical_receipts)　醫療收據|(receipt_ref)|incident_party_id, currency_code, lock_version|BR-04 條件成立時符合|
-|[`receipt_lines`](#tbl-receipt_lines)　收據明細|(receipt_ref, line_no)|reported_care_code, expense_code, self_paid, lock_version|BR-04 條件成立時符合|
-|[`receipt_line_encounters`](#tbl-receipt_line_encounters)　收據明細與就醫|(receipt_ref, line_no, encounter_id)|全為主屬性|BR-04 條件成立時符合|
-|[`item_receipt_lines`](#tbl-item_receipt_lines)　請求項目與收據明細|(item_id, receipt_ref, line_no)|全為主屬性|BR-04 條件成立時符合|
-|[`expense_splits`](#tbl-expense_splits)　費用分攤|(receipt_ref, line_no, encounter_id)|amount|BR-19 條件成立時符合|
+|`medical_receipts`　醫療收據|(receipt_ref)|incident_party_id, currency_code, lock_version|BR-04 依約通過|
+|`receipt_lines`　收據明細|(receipt_ref, line_no)|reported_care_code, expense_code, self_paid, lock_version|BR-04 依約通過|
+|`receipt_line_encounters`　收據明細與就醫|(receipt_ref, line_no, encounter_id)|全為主屬性|BR-04 依約通過|
+|`item_receipt_lines`　請求項目與收據明細|(item_id, receipt_ref, line_no)|全為主屬性|BR-04 依約通過|
+|`expense_splits`　費用分攤|(receipt_ref, line_no, encounter_id)|amount|BR-19 依約通過|
+
+<a id="nf-16h1"></a>
+
+### 16h1　醫療版本明細 1
+
+依照本節粒度，候選鍵各自決定所有非鍵欄，未假設其他非平凡決定項。只有鍵欄時無非主屬性。
+
+|表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
+|---|---|---|---|
+|`h_medical_encounters`　就醫紀錄歷程|(change_id)|encounter_id, incident_party_id, encounter_type, facility_ref, started_on, ended_on|符合 3NF|
+|`h_ward_segments`　病房區段歷程|(change_id)|encounter_id, started_at, ended_at, ward_code|符合 3NF|
+|`h_item_stays`　請求項目與住院歷程|(change_id)|item_id, encounter_id|符合 3NF|
+|`h_procedures`　手術及處置歷程|(change_id)|procedure_id, incident_party_id, procedure_code, performed_on|符合 3NF|
+|`h_assessments`　臨床評估歷程|(change_id)|assessment_id, incident_party_id, assessed_on|符合 3NF|
+
+<a id="nf-16h2"></a>
+
+### 16h2　醫療版本明細 2
+
+依照本節粒度，候選鍵各自決定所有非鍵欄，未假設其他非平凡決定項。只有鍵欄時無非主屬性。
+
+|表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
+|---|---|---|---|
+|`h_assessment_results`　量測結果歷程|(change_id)|assessment_id, instrument_code, version_code, metric_code, measured_value|符合 3NF|
+|`h_medical_receipts`　醫療收據歷程|(change_id)|receipt_ref, incident_party_id, currency_code|符合 3NF|
+|`h_receipt_lines`　收據明細歷程|(change_id)|receipt_ref, line_no, reported_care_code, expense_code, self_paid|符合 3NF|
+|`h_receipt_line_encounters`　收據明細與就醫歷程|(change_id)|receipt_ref, line_no, encounter_id|符合 3NF|
+|`h_item_receipt_lines`　請求項目與收據明細歷程|(change_id)|item_id, receipt_ref, line_no|符合 3NF|
 
 <a id="nf-17"></a>
 
@@ -10291,11 +11514,11 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`losses`](#tbl-losses)　損失|(loss_id)|incident_party_id, object_id, loss_kind, lock_version|BR-08 條件成立時符合|
-|[`item_losses`](#tbl-item_losses)　請求項目與損失|(item_id, loss_id)|全為主屬性|BR-08 條件成立時符合|
-|[`review_unit_losses`](#tbl-review_unit_losses)　審理單元與損失|(review_unit_id, loss_id)|全為主屬性|BR-14 條件成立時符合|
-|[`loss_assessment_evidence`](#tbl-loss_assessment_evidence)　定損憑據|(decision_id, loss_id, evidence_id)|全為主屬性|BR-10 條件成立時符合|
-|[`liability_shares`](#tbl-liability_shares)　賠償責任分攤|(decision_id, loss_id, party_id)|share_ratio|BR-08 條件成立時符合|
+|`losses`　損失|(loss_id)|incident_party_id, object_id, loss_kind, lock_version|BR-08 依約通過|
+|`item_losses`　請求項目與損失|(item_id, loss_id)|全為主屬性|BR-08 依約通過|
+|`review_unit_losses`　審理單元與損失|(review_unit_id, loss_id)|全為主屬性|BR-14 依約通過|
+|`loss_assessment_evidence`　定損憑據|(decision_id, loss_id, evidence_id)|全為主屬性|BR-10 依約通過|
+|`liability_shares`　賠償責任分攤|(decision_id, loss_id, party_id)|share_ratio|BR-08 依約通過|
 
 <a id="nf-18"></a>
 
@@ -10303,13 +11526,13 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`assessment_cases`](#tbl-assessment_cases)　給付要件認定標的|(assessment_case_id) 或 (review_unit_id,criterion_ref,assessment_ref)|全為主屬性|BR-29 條件成立時符合|
-|[`benefit_eligibility_assessments`](#tbl-benefit_eligibility_assessments)　保險給付要件認定|(determination_id)|assessment_case_id, effective_on, result_code, assessed_at, assessor_ref|BR-29 條件成立時符合|
-|[`assessment_relations`](#tbl-assessment_relations)　認定前後關係|(previous_id,replacement_id)|relation_type, reason|BR-29 條件成立時符合|
-|[`assessment_evidence`](#tbl-assessment_evidence)　給付要件認定憑據|(determination_id,evidence_id)|全為主屬性|通過¹|
-|[`assessment_diagnoses`](#tbl-assessment_diagnoses)　採信診斷|(determination_id,fact_version_id)|全為主屬性|通過¹|
-|[`assessment_procedures`](#tbl-assessment_procedures)　採信手術|(determination_id,procedure_id)|全為主屬性|通過¹|
-|[`assessment_observations`](#tbl-assessment_observations)　採信量測|(determination_id,assessment_id,instrument_code,version_code,metric_code)|全為主屬性|通過¹|
+|`assessment_cases`　給付要件認定標的|(assessment_case_id) 或 (review_unit_id,criterion_ref,assessment_ref)|全為主屬性|BR-29 依約通過|
+|`benefit_eligibility_assessments`　保險給付要件認定|(determination_id)|assessment_case_id, effective_on, result_code, assessed_at, assessor_ref|BR-29 依約通過|
+|`assessment_relations`　認定前後關係|(previous_id,replacement_id)|relation_type, reason|BR-29 依約通過|
+|`assessment_evidence`　給付要件認定憑據|(determination_id,evidence_id)|全為主屬性|通過¹|
+|`assessment_diagnoses`　採信診斷|(determination_id,fact_version_id)|全為主屬性|通過¹|
+|`assessment_procedures`　採信手術|(determination_id,procedure_id)|全為主屬性|通過¹|
+|`assessment_observations`　採信量測|(determination_id,assessment_id,instrument_code,version_code,metric_code)|全為主屬性|通過¹|
 
 <a id="nf-18a"></a>
 
@@ -10317,11 +11540,11 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`benefit_event_groups`](#tbl-benefit_event_groups)　給付事件認定群組|(event_group_id)|clause_version_id, purpose, window_start, window_end, determined_at, evidence_id|BR-32 條件成立時符合|
-|[`benefit_event_encounters`](#tbl-benefit_event_encounters)　群組就醫明細|(event_group_id, encounter_id)|全為主屬性|BR-32 條件成立時符合|
-|[`benefit_event_incidents`](#tbl-benefit_event_incidents)　群組事故明細|(event_group_id, revision_id)|全為主屬性|BR-32 條件成立時符合|
-|[`benefit_event_procedures`](#tbl-benefit_event_procedures)　群組處置明細|(event_group_id, procedure_id)|全為主屬性|BR-32 條件成立時符合|
-|[`qualification_intervals`](#tbl-qualification_intervals)　持續資格認定期間|(interval_id)|determination_id, purpose, threshold_on, result_code, valid_from, valid_until, recorded_at, evidence_id|BR-32 條件成立時符合|
+|`benefit_event_groups`　給付事件認定群組|(event_group_id)|clause_version_id, purpose, window_start, window_end, determined_at, evidence_id|BR-32 依約通過|
+|`benefit_event_encounters`　群組就醫明細|(event_group_id, encounter_id)|全為主屬性|BR-32 依約通過|
+|`benefit_event_incidents`　群組事故明細|(event_group_id, revision_id)|全為主屬性|BR-32 依約通過|
+|`benefit_event_procedures`　群組處置明細|(event_group_id, procedure_id)|全為主屬性|BR-32 依約通過|
+|`qualification_intervals`　持續資格認定期間|(interval_id)|determination_id, purpose, threshold_on, result_code, valid_from, valid_until, recorded_at, evidence_id|BR-32 依約通過|
 
 <a id="nf-18b"></a>
 
@@ -10329,9 +11552,9 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`election_scopes`](#tbl-election_scopes)　互斥給付範圍|(scope_id) 或 (scope_ref)|evidence_id|BR-32 條件成立時符合|
-|[`benefit_election_items`](#tbl-benefit_election_items)　給付選項明細|(scope_id, review_unit_id)|option_code|BR-32 條件成立時符合|
-|[`benefit_elections`](#tbl-benefit_elections)　給付選擇歷程|(election_id) 或 (scope_id, chosen_at)|actor_id, principal_id, chosen_option, evidence_id|BR-32 條件成立時符合|
+|`election_scopes`　互斥給付範圍|(scope_id) 或 (scope_ref)|evidence_id|BR-32 依約通過|
+|`benefit_election_items`　給付選項明細|(scope_id, review_unit_id)|option_code|BR-32 依約通過|
+|`benefit_elections`　給付選擇歷程|(election_id) 或 (scope_id, chosen_at)|actor_id, principal_id, chosen_option, evidence_id|BR-32 依約通過|
 
 <a id="nf-18c"></a>
 
@@ -10339,10 +11562,10 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`other_insurance_coverages`](#tbl-other_insurance_coverages)　其他保險承保資料|(other_id)|insurer_id, contract_ref, local_coverage_id, insured_id, applied_at, insured_amount, currency_code, recorded_at, evidence_id|BR-32 條件成立時符合|
-|[`other_insurance_payments`](#tbl-other_insurance_payments)　其他保險給付紀錄|(payment_id) 或 (external_event_id, recorded_at)|other_id, paid_amount, proof_kind|BR-33 條件成立時符合|
-|[`other_payment_evidence`](#tbl-other_payment_evidence)　其他給付憑據|(payment_id, evidence_id)|全為主屬性|BR-32 條件成立時符合|
-|[`other_payment_expenses`](#tbl-other_payment_expenses)　他保給付費用分攤|(payment_id, receipt_ref, line_no)|amount|BR-32 條件成立時符合|
+|`other_insurance_coverages`　其他保險承保資料|(other_id)|insurer_id, contract_ref, local_coverage_id, insured_id, applied_at, insured_amount, currency_code, recorded_at, evidence_id|BR-32 依約通過|
+|`other_insurance_payments`　其他保險給付紀錄|(payment_id) 或 (external_event_id, recorded_at)|other_id, paid_amount, proof_kind|BR-33 依約通過|
+|`other_payment_evidence`　其他給付憑據|(payment_id, evidence_id)|全為主屬性|BR-32 依約通過|
+|`other_payment_expenses`　他保給付費用分攤|(payment_id, receipt_ref, line_no)|amount|BR-32 依約通過|
 
 <a id="nf-18d"></a>
 
@@ -10350,7 +11573,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`external_payment_events`](#tbl-external_payment_events)　他保付款事件|(external_event_id) 或 (issuer_ref, source_ref)|全為主屬性|BR-33 條件成立時符合|
+|`external_payment_events`　他保付款事件|(external_event_id) 或 (issuer_ref, source_ref)|全為主屬性|BR-33 依約通過|
 
 <a id="nf-19"></a>
 
@@ -10358,16 +11581,16 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`claim_calculations`](#tbl-claim_calculations)　理賠理算|(run_id)|review_unit_id, rule_version_id, basis_on, knowledge_at, calculated_at, snapshot_id, prepared_by|BR-11 條件成立時符合|
-|[`run_basis_dates`](#tbl-run_basis_dates)　理算基準日|(run_id, purpose, basis_on)|evidence_id|BR-20 條件成立時符合|
-|[`run_coverage_terms`](#tbl-run_coverage_terms)　理算採用承保條件|(run_id, coverage_term_id)|全為主屬性|BR-31 條件成立時符合|
-|[`run_clauses`](#tbl-run_clauses)　理算採用條款|(run_id, coverage_clause_id)|全為主屬性|BR-31 條件成立時符合|
-|[`run_terms`](#tbl-run_terms)　修改條款判斷|(run_id, modifier_id)|result_code, reason|BR-20 條件成立時符合|
-|[`run_group_basis`](#tbl-run_group_basis)　團險理算依據|(run_id)|assignment_id, enrollment_id, exclusion_reason|BR-16 條件成立時符合|
-|[`run_identities`](#tbl-run_identities)　理算採用身分查證|(run_id, identity_entry_id, reviewed_at)|全為主屬性|BR-20 條件成立時符合|
-|[`run_incidents`](#tbl-run_incidents)　理算採用事故|(run_id, revision_id)|全為主屬性|BR-11 條件成立時符合|
-|[`run_evidence`](#tbl-run_evidence)　理算憑據|(run_id, evidence_id)|全為主屬性|BR-11 條件成立時符合|
-|[`run_assessments`](#tbl-run_assessments)　理算採信認定|(run_id,determination_id)|basis_role|BR-29 條件成立時符合|
+|`claim_calculations`　理賠理算|(run_id)|review_unit_id, rule_version_id, basis_on, knowledge_at, calculated_at, snapshot_id, prepared_by|BR-11 依約通過|
+|`run_basis_dates`　理算基準日|(run_id, purpose, basis_on)|evidence_id|BR-20 依約通過|
+|`run_coverage_terms`　理算採用承保條件|(run_id, coverage_term_id)|全為主屬性|BR-31 依約通過|
+|`run_clauses`　理算採用條款|(run_id, coverage_clause_id)|全為主屬性|BR-31 依約通過|
+|`run_terms`　修改條款判斷|(run_id, modifier_id)|result_code, reason|BR-20 依約通過|
+|`run_group_basis`　團險理算依據|(run_id)|assignment_id, enrollment_id, exclusion_reason|BR-16 依約通過|
+|`run_identities`　理算採用身分查證|(run_id, identity_entry_id, reviewed_at)|全為主屬性|BR-20 依約通過|
+|`run_incidents`　理算採用事故|(run_id, revision_id)|全為主屬性|BR-11 依約通過|
+|`run_evidence`　理算憑據|(run_id, evidence_id)|全為主屬性|BR-11 依約通過|
+|`run_assessments`　理算採信認定|(run_id,determination_id)|basis_role|BR-29 依約通過|
 
 <a id="nf-19a"></a>
 
@@ -10375,12 +11598,12 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`run_coverage_clocks`](#tbl-run_coverage_clocks)　理算保障時點|(run_id)|basis_at, zone_name, evidence_id|BR-32 條件成立時符合|
-|[`run_periods`](#tbl-run_periods)　理算契約期間|(run_id)|span_id, schedule_id|BR-32 條件成立時符合|
-|[`run_contract_values`](#tbl-run_contract_values)　理算契約價值|(run_id, value_id)|全為主屬性|BR-32 條件成立時符合|
-|[`run_event_groups`](#tbl-run_event_groups)　理算事件分組|(run_id, event_group_id)|全為主屬性|BR-32 條件成立時符合|
-|[`run_qualifications`](#tbl-run_qualifications)　理算持續資格|(run_id, interval_id)|全為主屬性|BR-32 條件成立時符合|
-|[`run_elections`](#tbl-run_elections)　理算給付選擇|(run_id, election_id)|全為主屬性|BR-32 條件成立時符合|
+|`run_coverage_clocks`　理算保障時點|(run_id)|basis_at, zone_name, evidence_id|BR-32 依約通過|
+|`run_periods`　理算契約期間|(run_id)|span_id, schedule_id|BR-32 依約通過|
+|`run_contract_values`　理算契約價值|(run_id, value_id)|全為主屬性|BR-32 依約通過|
+|`run_event_groups`　理算事件分組|(run_id, event_group_id)|全為主屬性|BR-32 依約通過|
+|`run_qualifications`　理算持續資格|(run_id, interval_id)|全為主屬性|BR-32 依約通過|
+|`run_elections`　理算給付選擇|(run_id, election_id)|全為主屬性|BR-32 依約通過|
 
 <a id="nf-19p"></a>
 
@@ -10390,9 +11613,19 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
 |---|---|---|---|
-|[`run_pc_facts`](#tbl-run_pc_facts)　理算採用產險事實|(run_id, fact_id)|無|上述相依下符合 3NF|
-|[`run_act_exclusions`](#tbl-run_act_exclusions)　理算排除法律行為|(run_id, fact_id)|reason, evidence_id|上述相依下符合 3NF|
-|[`run_object_dates`](#tbl-run_object_dates)　標的採用事故時點|(run_id, fact_id, revision_id)|無|上述相依下符合 3NF|
+|`run_pc_facts`　理算採用產險事實|(run_id, fact_id)|無|符合 3NF|
+|`run_act_exclusions`　理算排除法律行為|(run_id, fact_id)|reason, evidence_id|符合 3NF|
+|`run_object_dates`　標的採用事故時點|(run_id, fact_id, revision_id)|無|符合 3NF|
+
+<a id="nf-19h"></a>
+
+### 19h　理算採用事實歷程
+
+依照本節粒度，候選鍵各自決定所有非鍵欄，未假設其他非平凡決定項。只有鍵欄時無非主屬性。
+
+|表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
+|---|---|---|---|
+|`run_fact_changes`　理算事實版本|(run_id, change_id, used_on)|無|符合 3NF|
 
 <a id="nf-20"></a>
 
@@ -10400,15 +11633,15 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`calculation_inputs`](#tbl-calculation_inputs)　理算輸入|(run_id, input_code, item_no)|number_value, code_value|BR-11 條件成立時符合|
-|[`input_evidence`](#tbl-input_evidence)　理算輸入憑據|(run_id, input_code, item_no, evidence_id)|全為主屬性|BR-20 條件成立時符合|
-|[`calculation_items`](#tbl-calculation_items)　理算明細|(run_id, line_no)|component_code, amount|BR-11 條件成立時符合|
-|[`calculation_prior_awards`](#tbl-calculation_prior_awards)　理算引用的其他項目核定|(run_id,source_decision_id)|line_no|BR-30 條件成立時符合|
-|[`calculation_adjustments`](#tbl-calculation_adjustments)　理算調整|(run_id, adjustment_no)|delta_amount, reason, actor_ref|BR-11 條件成立時符合|
-|[`run_expenses`](#tbl-run_expenses)　理算認列費用|(run_id, receipt_ref, line_no, encounter_id)|recognized|BR-19 條件成立時符合|
-|[`benefit_eligibility_periods`](#tbl-benefit_eligibility_periods)　持續給付資格期間|(run_id, valid_from)|valid_until, state_code|BR-11 條件成立時符合|
-|[`run_limits`](#tbl-run_limits)　理算限額用量|(run_id, account_ref)|target_usage, basis_ref|BR-19 條件成立時符合|
-|[`limit_bases`](#tbl-limit_bases)　限額分攤依據|(run_id,program_ref,evidence_id,source_line)|basis_on, usage_qty|通過¹|
+|`calculation_inputs`　理算輸入|(run_id, input_code, item_no)|number_value, code_value|BR-11 依約通過|
+|`input_evidence`　理算輸入憑據|(run_id, input_code, item_no, evidence_id)|全為主屬性|BR-20 依約通過|
+|`calculation_items`　理算明細|(run_id, line_no)|component_code, amount|BR-11 依約通過|
+|`calculation_prior_awards`　理算引用的其他項目核定|(run_id,source_decision_id)|line_no|BR-30 依約通過|
+|`calculation_adjustments`　理算調整|(run_id, adjustment_no)|delta_amount, reason, actor_ref|BR-11 依約通過|
+|`run_expenses`　理算認列費用|(run_id, receipt_ref, line_no, encounter_id)|recognized|BR-19 依約通過|
+|`benefit_eligibility_periods`　持續給付資格期間|(run_id, valid_from)|valid_until, state_code|BR-11 依約通過|
+|`run_limits`　理算限額用量|(run_id, account_ref)|target_usage, basis_ref|BR-19 依約通過|
+|`limit_bases`　限額分攤依據|(run_id,program_ref,evidence_id,source_line)|basis_on, usage_qty|通過¹|
 
 <a id="nf-20a"></a>
 
@@ -10416,10 +11649,10 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`run_other_payments`](#tbl-run_other_payments)　理算採用他保給付|(run_id, payment_id)|recognized, exchange_evidence_id|BR-33 條件成立時符合|
-|[`coordination_shares`](#tbl-coordination_shares)　跨契約責任分攤|(run_id, other_id)|priority_no, share_amount, refund_amount, evidence_id|BR-32 條件成立時符合|
-|[`calculation_steps`](#tbl-calculation_steps)　理算運算步驟|(run_id, step_no)|operation_code, rounding_code, result_value, line_no|BR-32 條件成立時符合|
-|[`step_operands`](#tbl-step_operands)　理算運算元|(run_id, step_no, operand_no)|prior_step, input_code, item_no|BR-32 條件成立時符合|
+|`run_other_payments`　理算採用他保給付|(run_id, payment_id)|recognized, exchange_evidence_id|BR-33 依約通過|
+|`coordination_shares`　跨契約責任分攤|(run_id, other_id)|priority_no, share_amount, refund_amount, evidence_id|BR-32 依約通過|
+|`calculation_steps`　理算運算步驟|(run_id, step_no)|operation_code, rounding_code, result_value, line_no|BR-32 依約通過|
+|`step_operands`　理算運算元|(run_id, step_no, operand_no)|prior_step, input_code, item_no|BR-32 依約通過|
 
 <a id="nf-20b"></a>
 
@@ -10427,8 +11660,8 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`calculation_segments`](#tbl-calculation_segments)　理算期間明細|(run_id, step_no)|span_id, coverage_term_id, from_on, until_on|BR-33 條件成立時符合|
-|[`run_corrections`](#tbl-run_corrections)　理算採用更正|(run_id, coverage_term_id, evidence_id)|impact_code|BR-33 條件成立時符合|
+|`calculation_segments`　理算期間明細|(run_id, step_no)|span_id, coverage_term_id, from_on, until_on|BR-33 依約通過|
+|`run_corrections`　理算採用更正|(run_id, coverage_term_id, evidence_id)|impact_code|BR-33 依約通過|
 
 <a id="nf-20d"></a>
 
@@ -10438,7 +11671,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
 |---|---|---|---|
-|[`run_deductibles`](#tbl-run_deductibles)　自負額理算行|(run_id, line_no)|deductible_id|上述相依下符合 3NF|
+|`run_deductibles`　自負額理算行|(run_id, line_no)|deductible_id|符合 3NF|
 
 <a id="nf-21"></a>
 
@@ -10446,11 +11679,11 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`review_candidates`](#tbl-review_candidates)　候選手術|(claim_id,coverage_id,benefit_ref,procedure_id)|evidence_id|通過¹|
-|[`candidate_results`](#tbl-candidate_results)　候選手術處理結果|(claim_id,coverage_id,benefit_ref,procedure_id,reviewed_at)|review_unit_id, reason, reviewer_ref|通過¹|
-|[`run_reviews`](#tbl-run_reviews)　理算覆核|(run_id, step_no)|stage_code, actor_ref, reviewed_at, authority_ref, result_code|BR-18 條件成立時符合|
-|[`rule_conclusions`](#tbl-rule_conclusions)　規則建議結果|(run_id)|outcome, evidence_id|通過¹|
-|[`decision_exceptions`](#tbl-decision_exceptions)　例外核准|(run_id)|approved_code, authority_ref, reason, evidence_id|通過¹|
+|`review_candidates`　候選手術|(claim_id,coverage_id,benefit_ref,procedure_id)|evidence_id|通過¹|
+|`candidate_results`　候選手術處理結果|(claim_id,coverage_id,benefit_ref,procedure_id,reviewed_at)|review_unit_id, reason, reviewer_ref|通過¹|
+|`run_reviews`　理算覆核|(run_id, step_no)|stage_code, actor_ref, reviewed_at, authority_ref, result_code|BR-18 依約通過|
+|`rule_conclusions`　規則建議結果|(run_id)|outcome, evidence_id|通過¹|
+|`decision_exceptions`　例外核准|(run_id)|approved_code, authority_ref, reason, evidence_id|通過¹|
 
 <a id="nf-22"></a>
 
@@ -10458,16 +11691,16 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`claim_decisions`](#tbl-claim_decisions)　理賠決定|(decision_id)、(run_id)|cash_entitlement, prior_decision_id, decided_at, decision_code, reason, reviewer_ref|BR-05 條件成立時符合|
-|[`decision_evidence`](#tbl-decision_evidence)　理賠決定憑據|(decision_id, evidence_id)|weight_code, reason|BR-10 條件成立時符合|
-|[`decision_deaths`](#tbl-decision_deaths)　核賠採用身故查證|(decision_id)|incident_party_id, checked_at|BR-06 條件成立時符合|
-|[`decision_causes`](#tbl-decision_causes)　核賠採用事故原因|(decision_id, revision_id, cause_code)|finding_code|BR-06 條件成立時符合|
-|[`decision_findings`](#tbl-decision_findings)　核賠採用失能與長照認定|(decision_id, finding_id)|basis_role|BR-06 條件成立時符合|
-|[`decision_survival`](#tbl-decision_survival)　核賠採用生存查證|(decision_id)|check_id|BR-06 條件成立時符合|
-|[`decision_losses`](#tbl-decision_losses)　核定損失|(decision_id, loss_id)|assessed_amount, liability_mode|BR-08 條件成立時符合|
-|[`decision_seals`](#tbl-decision_seals)　理賠決定封存|(decision_id)|sealed_at|BR-18 條件成立時符合|
-|[`decision_notices`](#tbl-decision_notices)　理賠決定通知|(decision_id, recipient_id, evidence_id)|全為主屬性|BR-21 條件成立時符合|
-|[`limit_movements`](#tbl-limit_movements)　限額異動|(decision_id, account_ref)|delta_amount|BR-11 條件成立時符合|
+|`claim_decisions`　理賠決定|(decision_id)、(run_id)|cash_entitlement, prior_decision_id, decided_at, decision_code, reason, reviewer_ref|BR-05 依約通過|
+|`decision_evidence`　理賠決定憑據|(decision_id, evidence_id)|weight_code, reason|BR-10 依約通過|
+|`decision_deaths`　核賠採用身故查證|(decision_id)|incident_party_id, checked_at|BR-06 依約通過|
+|`decision_causes`　核賠採用事故原因|(decision_id, revision_id, cause_code)|finding_code|BR-06 依約通過|
+|`decision_findings`　核賠採用失能與長照認定|(decision_id, finding_id)|basis_role|BR-06 依約通過|
+|`decision_survival`　核賠採用生存查證|(decision_id)|check_id|BR-06 依約通過|
+|`decision_losses`　核定損失|(decision_id, loss_id)|assessed_amount, liability_mode|BR-08 依約通過|
+|`decision_seals`　理賠決定封存|(decision_id)|sealed_at|BR-18 依約通過|
+|`decision_notices`　理賠決定通知|(decision_id, recipient_id, evidence_id)|全為主屬性|BR-21 依約通過|
+|`limit_movements`　限額異動|(decision_id, account_ref)|delta_amount|BR-11 依約通過|
 
 <a id="nf-22a"></a>
 
@@ -10475,10 +11708,10 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`limit_holds`](#tbl-limit_holds)　額度預占與保留|(hold_id) 或 (account_ref, entitlement_ref)|evidence_id|BR-32 條件成立時符合|
-|[`limit_hold_events`](#tbl-limit_hold_events)　額度保留異動|(hold_id, recorded_at)|state_code, held_qty, decision_id, evidence_id|BR-32 條件成立時符合|
-|[`coverage_amount_movements`](#tbl-coverage_amount_movements)　承保金額異動|(movement_id)|coverage_term_id, amount_type, movement_kind, delta_amount, effective_at, recorded_at, decision_id, evidence_id|BR-32 條件成立時符合|
-|[`decision_effects`](#tbl-decision_effects)　給付引致承保效力異動|(coverage_id, effective_on, recorded_at)|decision_id, evidence_id|BR-32 條件成立時符合|
+|`limit_holds`　額度預占與保留|(hold_id) 或 (account_ref, entitlement_ref)|evidence_id|BR-32 依約通過|
+|`limit_hold_events`　額度保留異動|(hold_id, recorded_at)|state_code, held_qty, decision_id, evidence_id|BR-32 依約通過|
+|`coverage_amount_movements`　承保金額異動|(movement_id)|coverage_term_id, amount_type, movement_kind, delta_amount, effective_at, recorded_at, decision_id, evidence_id|BR-32 依約通過|
+|`decision_effects`　給付引致承保效力異動|(coverage_id, effective_on, recorded_at)|decision_id, evidence_id|BR-32 依約通過|
 
 <a id="nf-22b"></a>
 
@@ -10486,9 +11719,9 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`allocation_decisions`](#tbl-allocation_decisions)　分配決定|(allocation_decision_id)|claim_decision_id, prior_allocation_decision_id, decided_at, reviewer_ref, reason_code|BR-33 條件成立時符合|
-|[`allocation_evidence`](#tbl-allocation_evidence)　分配決定憑據|(allocation_decision_id, evidence_id)|全為主屬性|BR-33 條件成立時符合|
-|[`allocation_seals`](#tbl-allocation_seals)　分配封存|(allocation_decision_id)|sealed_at|BR-33 條件成立時符合|
+|`allocation_decisions`　分配決定|(allocation_decision_id)|claim_decision_id, prior_allocation_decision_id, decided_at, reviewer_ref, reason_code|BR-33 依約通過|
+|`allocation_evidence`　分配決定憑據|(allocation_decision_id, evidence_id)|全為主屬性|BR-33 依約通過|
+|`allocation_seals`　分配封存|(allocation_decision_id)|sealed_at|BR-33 依約通過|
 
 <a id="nf-23"></a>
 
@@ -10496,14 +11729,14 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`beneficiary_findings`](#tbl-beneficiary_findings)　給付權利人認定|(allocation_decision_id, beneficiary_id)|basis_code, result_code, right_amount|BR-33 條件成立時符合|
-|[`beneficiary_finding_evidence`](#tbl-beneficiary_finding_evidence)　給付權利認定憑據|(allocation_decision_id, beneficiary_id, evidence_id)|全為主屬性|BR-33 條件成立時符合|
-|[`benefit_obligations`](#tbl-benefit_obligations)　保險給付義務|(obligation_id) 或 (review_unit_id,obligation_ref)|全為主屬性|通過¹|
-|[`period_rights`](#tbl-period_rights)　各版給付權利|(allocation_decision_id, beneficiary_id, obligation_id)|amount|BR-33 條件成立時符合|
-|[`awarded_benefits`](#tbl-awarded_benefits)　核定給付內容|(benefit_id) 或 (allocation_decision_id, benefit_kind)|全為主屬性|BR-33 條件成立時符合|
-|[`premium_waivers`](#tbl-premium_waivers)　保費豁免|(benefit_id, premium_ref, starts_on)|ends_before|BR-06 條件成立時符合|
-|[`waiver_events`](#tbl-waiver_events)　豁免狀態異動|(benefit_id, premium_ref, starts_on, effective_on)|state_code, evidence_id|BR-21 條件成立時符合|
-|[`fund_redemptions`](#tbl-fund_redemptions)　基金贖回|(trade_ref)|decision_id, fund_ref, valuation_on, units, proceeds|BR-06 條件成立時符合|
+|`beneficiary_findings`　給付權利人認定|(allocation_decision_id, beneficiary_id)|basis_code, result_code, right_amount|BR-33 依約通過|
+|`beneficiary_finding_evidence`　給付權利認定憑據|(allocation_decision_id, beneficiary_id, evidence_id)|全為主屬性|BR-33 依約通過|
+|`benefit_obligations`　保險給付義務|(obligation_id) 或 (review_unit_id,obligation_ref)|全為主屬性|通過¹|
+|`period_rights`　各版給付權利|(allocation_decision_id, beneficiary_id, obligation_id)|amount|BR-33 依約通過|
+|`awarded_benefits`　核定給付內容|(benefit_id) 或 (allocation_decision_id, benefit_kind)|全為主屬性|BR-33 依約通過|
+|`premium_waivers`　保費豁免|(benefit_id, premium_ref, starts_on)|ends_before|BR-06 依約通過|
+|`waiver_events`　豁免狀態異動|(benefit_id, premium_ref, starts_on, effective_on)|state_code, evidence_id|BR-21 依約通過|
+|`fund_redemptions`　基金贖回|(trade_ref)|decision_id, fund_ref, valuation_on, units, proceeds|BR-06 依約通過|
 
 <a id="nf-23a"></a>
 
@@ -10511,8 +11744,8 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`security_interests`](#tbl-security_interests)　標的擔保權|(interest_id)|subject_id, creditor_id, debtor_id, evidence_id|BR-32 條件成立時符合|
-|[`priority_settlements`](#tbl-priority_settlements)　優先清償明細|(allocation_decision_id, interest_id)|priority_no, outstanding, allocated, evidence_id|BR-33 條件成立時符合|
+|`security_interests`　標的擔保權|(interest_id)|subject_id, creditor_id, debtor_id, evidence_id|BR-32 依約通過|
+|`priority_settlements`　優先清償明細|(allocation_decision_id, interest_id)|priority_no, outstanding, allocated, evidence_id|BR-33 依約通過|
 
 <a id="nf-24"></a>
 
@@ -10520,12 +11753,12 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`benefit_installments`](#tbl-benefit_installments)　保險給付期次|(installment_id)、(benefit_id, installment_no)|due_on, approved_amount, entitlement_on, obligation_id|BR-07 條件成立時符合|
-|[`installment_survival`](#tbl-installment_survival)　期次生存查證|(installment_id, check_id)|全為主屬性|BR-07 條件成立時符合|
-|[`installment_findings`](#tbl-installment_findings)　期次失能與長照認定|(installment_id, finding_id)|全為主屬性|BR-07 條件成立時符合|
-|[`installment_events`](#tbl-installment_events)　期次付款管制|(installment_id, event_no)|state_code, evidence_id|BR-21 條件成立時符合|
-|[`benefit_allocations`](#tbl-benefit_allocations)　給付權利人分配明細|(allocation_id)、(installment_id, beneficiary_id)|principal|BR-07 條件成立時符合|
-|[`settlement_adjustments`](#tbl-settlement_adjustments)　給付結算調整|(allocation_id, adjustment_ref)|adjustment_code, amount|BR-07 條件成立時符合|
+|`benefit_installments`　保險給付期次|(installment_id)、(benefit_id, installment_no)|due_on, approved_amount, entitlement_on, obligation_id|BR-07 依約通過|
+|`installment_survival`　期次生存查證|(installment_id, check_id)|全為主屬性|BR-07 依約通過|
+|`installment_findings`　期次失能與長照認定|(installment_id, finding_id)|全為主屬性|BR-07 依約通過|
+|`installment_events`　期次付款管制|(installment_id, event_no)|state_code, evidence_id|BR-21 依約通過|
+|`benefit_allocations`　給付權利人分配明細|(allocation_id)、(installment_id, beneficiary_id)|principal|BR-07 依約通過|
+|`settlement_adjustments`　給付結算調整|(allocation_id, adjustment_ref)|adjustment_code, amount|BR-07 依約通過|
 
 <a id="nf-25"></a>
 
@@ -10533,10 +11766,10 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`late_interest_calculations`](#tbl-late_interest_calculations)　遲延利息理算|(calculation_id) 或 (allocation_id,calculated_at)|deadline_id, until_on, evidence_id|通過¹|
-|[`interest_suspensions`](#tbl-interest_suspensions)　停計期間|(calculation_id,from_on)|until_on, reason_code, evidence_id|通過¹|
-|[`interest_segments`](#tbl-interest_segments)　計息區段|(calculation_id,from_on)|until_on, principal, annual_rate, amount|通過¹|
-|[`late_interest_decisions`](#tbl-late_interest_decisions)　遲延利息核定|(calculation_id)|decided_at, reviewer_ref, amount, reason, authorization_ref|通過¹|
+|`late_interest_calculations`　遲延利息理算|(calculation_id) 或 (allocation_id,calculated_at)|deadline_id, until_on, evidence_id|通過¹|
+|`interest_suspensions`　停計期間|(calculation_id,from_on)|until_on, reason_code, evidence_id|通過¹|
+|`interest_segments`　計息區段|(calculation_id,from_on)|until_on, principal, annual_rate, amount|通過¹|
+|`late_interest_decisions`　遲延利息核定|(calculation_id)|decided_at, reviewer_ref, amount, reason, authorization_ref|通過¹|
 
 <a id="nf-25a"></a>
 
@@ -10544,10 +11777,10 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`offset_debts`](#tbl-offset_debts)　可抵銷債權|(debt_id) 或 (debt_ref)|debtor_id, debt_kind, currency_code, amount, evidence_id|BR-33 條件成立時符合|
-|[`offset_applications`](#tbl-offset_applications)　債權抵銷明細|(allocation_id, adjustment_ref)|debt_id, effective_on|BR-33 條件成立時符合|
-|[`settlements`](#tbl-settlements)　結算核准|(settlement_id)|approved_at, approver_ref|BR-33 條件成立時符合|
-|[`settlement_items`](#tbl-settlement_items)　結算明細|(settlement_id, allocation_id)|principal_open, interest_open|BR-33 條件成立時符合|
+|`offset_debts`　可抵銷債權|(debt_id) 或 (debt_ref)|debtor_id, debt_kind, currency_code, amount, evidence_id|BR-33 依約通過|
+|`offset_applications`　債權抵銷明細|(allocation_id, adjustment_ref)|debt_id, effective_on|BR-33 依約通過|
+|`settlements`　結算核准|(settlement_id)|approved_at, approver_ref|BR-33 依約通過|
+|`settlement_items`　結算明細|(settlement_id, allocation_id)|principal_open, interest_open|BR-33 依約通過|
 
 <a id="nf-26"></a>
 
@@ -10555,15 +11788,15 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`settlement_authorizations`](#tbl-settlement_authorizations)　結算調整授權|(authorization_ref)|allocation_id, adjustment_code, amount, approver_ref, evidence_id, accrual_from, accrual_until|BR-21 條件成立時符合|
-|[`fx_confirmations`](#tbl-fx_confirmations)　匯率確認|(instruction_id)|rate, rounding_scale, evidence_id|BR-21 條件成立時符合|
-|[`payment_instructions`](#tbl-payment_instructions)　付款指示|(instruction_id)、(idempotency_key)|payee_id, currency_code, requested_amount|BR-13 條件成立時符合|
-|[`instruction_lines`](#tbl-instruction_lines)　付款指示明細|(instruction_id, allocation_id)|reserved_amount, interest_amount, settlement_id|BR-33 條件成立時符合|
-|[`payment_events`](#tbl-payment_events)　付款狀態異動|(instruction_id, event_no)|state_code, occurred_at, actor_ref, reason|BR-12 條件成立時符合|
-|[`payouts`](#tbl-payouts)　實際付款|(payment_ref)、(instruction_id)|payee_id, paid_on, currency_code, paid_amount|BR-07 條件成立時符合|
-|[`payout_lines`](#tbl-payout_lines)　實付明細|(payment_ref, allocation_id)|settled_amount|BR-07 條件成立時符合|
-|[`payout_reversals`](#tbl-payout_reversals)　付款沖正|(payment_ref)、(reversal_ref)|reversed_on, reason|BR-13 條件成立時符合|
-|[`interest_returns`](#tbl-interest_returns)　溢付利息收回|(receipt_ref)|allocation_id, received_on, amount|通過¹|
+|`settlement_authorizations`　結算調整授權|(authorization_ref)|allocation_id, adjustment_code, amount, approver_ref, evidence_id, accrual_from, accrual_until|BR-21 依約通過|
+|`fx_confirmations`　匯率確認|(instruction_id)|rate, rounding_scale, evidence_id|BR-21 依約通過|
+|`payment_instructions`　付款指示|(instruction_id)、(idempotency_key)|payee_id, currency_code, requested_amount|BR-13 依約通過|
+|`instruction_lines`　付款指示明細|(instruction_id, allocation_id)|reserved_amount, interest_amount, settlement_id|BR-33 依約通過|
+|`payment_events`　付款狀態異動|(instruction_id, event_no)|state_code, occurred_at, actor_ref, reason|BR-12 依約通過|
+|`payouts`　實際付款|(payment_ref)、(instruction_id)|payee_id, paid_on, currency_code, paid_amount|BR-07 依約通過|
+|`payout_lines`　實付明細|(payment_ref, allocation_id)|settled_amount|BR-07 依約通過|
+|`payout_reversals`　付款沖正|(payment_ref)、(reversal_ref)|reversed_on, reason|BR-13 依約通過|
+|`interest_returns`　溢付利息收回|(receipt_ref)|allocation_id, received_on, amount|通過¹|
 
 <a id="nf-26a"></a>
 
@@ -10571,7 +11804,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`payout_effects`](#tbl-payout_effects)　實付引致承保效力異動|(coverage_id, effective_on, recorded_at)|payment_ref, allocation_id, evidence_id|BR-32 條件成立時符合|
+|`payout_effects`　實付引致承保效力異動|(coverage_id, effective_on, recorded_at)|payment_ref, allocation_id, evidence_id|BR-32 依約通過|
 
 <a id="nf-26b"></a>
 
@@ -10581,8 +11814,8 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
 |---|---|---|---|
-|[`joint_instruments`](#tbl-joint_instruments)　聯名支付工具|(instruction_id)、(instrument_ref)|primary_role|上述相依下符合 3NF|
-|[`instrument_copayees`](#tbl-instrument_copayees)　共同收款人|(instruction_id, party_id)|role_code, evidence_id|上述相依下符合 3NF|
+|`joint_instruments`　聯名支付工具|(instruction_id)、(instrument_ref)|primary_role|符合 3NF|
+|`instrument_copayees`　共同收款人|(instruction_id, party_id)|role_code, evidence_id|符合 3NF|
 
 <a id="nf-27"></a>
 
@@ -10590,14 +11823,14 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`claim_recoveries`](#tbl-claim_recoveries)　理賠回收|(recovery_id)|review_unit_id, recovery_kind, counterparty_id, basis_ref, expected_amount|BR-13 條件成立時符合|
-|[`decision_recoveries`](#tbl-decision_recoveries)　改判追收|(recovery_id)|allocation_decision_id|BR-33 條件成立時符合|
-|[`recovery_sources`](#tbl-recovery_sources)　追收來源|(recovery_id, payment_ref, allocation_id)|amount|BR-19 條件成立時符合|
-|[`decision_offsets`](#tbl-decision_offsets)　改判沖減|(allocation_id, adjustment_ref)|allocation_decision_id|BR-33 條件成立時符合|
-|[`collection_authorities`](#tbl-collection_authorities)　代領授權|(instruction_id, allocation_id, evidence_id)|全為主屬性|BR-19 條件成立時符合|
-|[`recovery_releases`](#tbl-recovery_releases)　追收沖銷|(allocation_decision_id, recovery_id, payment_ref, allocation_id)|amount|BR-33 條件成立時符合|
-|[`recovery_receipts`](#tbl-recovery_receipts)　理賠回收款實收|(receipt_key)|recovery_id, received_on, amount|BR-13 條件成立時符合|
-|[`recovery_applications`](#tbl-recovery_applications)　回收款分攤|(receipt_key,payment_ref,allocation_id)|amount|通過¹|
+|`claim_recoveries`　理賠回收|(recovery_id)|review_unit_id, recovery_kind, counterparty_id, basis_ref, expected_amount|BR-13 依約通過|
+|`decision_recoveries`　改判追收|(recovery_id)|allocation_decision_id|BR-33 依約通過|
+|`recovery_sources`　追收來源|(recovery_id, payment_ref, allocation_id)|amount|BR-19 依約通過|
+|`decision_offsets`　改判沖減|(allocation_id, adjustment_ref)|allocation_decision_id|BR-33 依約通過|
+|`collection_authorities`　代領授權|(instruction_id, allocation_id, evidence_id)|全為主屬性|BR-19 依約通過|
+|`recovery_releases`　追收沖銷|(allocation_decision_id, recovery_id, payment_ref, allocation_id)|amount|BR-33 依約通過|
+|`recovery_receipts`　理賠回收款實收|(receipt_key)|recovery_id, received_on, amount|BR-13 依約通過|
+|`recovery_applications`　回收款分攤|(receipt_key,payment_ref,allocation_id)|amount|通過¹|
 
 <a id="nf-27a"></a>
 
@@ -10605,7 +11838,17 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`entitlement_transfers`](#tbl-entitlement_transfers)　未付權利移轉明細|(allocation_id, adjustment_ref, destination_id)|amount|BR-33 條件成立時符合|
+|`entitlement_transfers`　未付權利移轉明細|(allocation_id, adjustment_ref, destination_id)|amount|BR-33 依約通過|
+
+<a id="nf-27h"></a>
+
+### 27h　異動影響複查
+
+依照本節粒度，候選鍵各自決定所有非鍵欄，未假設其他非平凡決定項。只有鍵欄時無非主屬性。
+
+|表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
+|---|---|---|---|
+|`change_reviews`　異動複查來源|(review_id, change_id)|無|符合 3NF|
 
 <a id="nf-28"></a>
 
@@ -10613,12 +11856,12 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|[`journal_entries`](#tbl-journal_entries)　會計分錄|(journal_id)、(source_ref)|posted_on|BR-14 條件成立時符合|
-|[`journal_lines`](#tbl-journal_lines)　分錄明細|(journal_id, line_no)|account_code, currency_code, signed_amount|BR-14 條件成立時符合|
-|[`review_cases`](#tbl-review_cases)　審查事項|(review_id)|review_unit_id, review_kind, opened_at|BR-14 條件成立時符合|
-|[`review_evidence`](#tbl-review_evidence)　審查憑據|(review_id, evidence_id)|全為主屬性|BR-21 條件成立時符合|
-|[`review_decisions`](#tbl-review_decisions)　審查所涉原決定|(review_id)|decision_id|BR-18 條件成立時符合|
-|[`review_outcomes`](#tbl-review_outcomes)　審查結論|(review_id)|closed_at, result_code, replacement_id|BR-14 條件成立時符合|
+|`journal_entries`　會計分錄|(journal_id)、(source_ref)|posted_on|BR-14 依約通過|
+|`journal_lines`　分錄明細|(journal_id, line_no)|account_code, currency_code, signed_amount|BR-14 依約通過|
+|`review_cases`　審查事項|(review_id)|review_unit_id, review_kind, opened_at|BR-14 依約通過|
+|`review_evidence`　審查憑據|(review_id, evidence_id)|全為主屬性|BR-21 依約通過|
+|`review_decisions`　審查所涉原決定|(review_id)|decision_id|BR-18 依約通過|
+|`review_outcomes`　審查結論|(review_id)|closed_at, result_code, replacement_id|BR-14 依約通過|
 
 <a id="checks"></a>
 
@@ -10818,3705 +12061,3411 @@ create schema settlement;
 create schema opt_api;
 set local search_path = claim, accounting, adjudication, entitlement, evidence, liability, medical, party, payment, policy, product, property, recovery, settlement, pg_temp;
 
--- 1 主體與組織 · parties　主體
 create table party.parties (
-  party_id uuid not null,
-  party_kind text not null,
-  display_name text not null,
-  lock_version bigint not null default 1,
-  primary key (party_id),
-  check (btrim(party_kind) <> ''),
-  check (btrim(display_name) <> ''),
-  check (party_kind in ('PERSON','ORG')),
-  check (lock_version >= 1)
+ party_id uuid not null,
+ party_kind text not null,
+ display_name text not null,
+ lock_version bigint not null default 1,
+ primary key (party_id),
+ check (btrim(party_kind) <> ''),
+ check (btrim(display_name) <> ''),
+ check (party_kind in ('PERSON','ORG')),
+ check (lock_version >= 1)
 );
 
--- 1 主體與組織 · persons　自然人
 create table party.persons (
-  party_id uuid not null,
-  birth_date date,
-  gender_code text,
-  lock_version bigint not null default 1,
-  primary key (party_id),
-  foreign key (party_id) references parties (party_id) on delete restrict,
-  check (btrim(gender_code) <> ''),
-  check (lock_version >= 1)
+ party_id uuid not null,
+ birth_date date,
+ gender_code text,
+ lock_version bigint not null default 1,
+ primary key (party_id),
+ foreign key (party_id) references parties (party_id) on delete restrict,
+ check (btrim(gender_code) <> ''),
+ check (lock_version >= 1)
 );
 
--- 1 主體與組織 · party_identifiers　主體識別資料
 create table party.party_identifiers (
-  party_id uuid not null,
-  identifier_scheme text not null,
-  identifier_value text not null,
-  primary key (party_id, identifier_scheme, identifier_value),
-  foreign key (party_id) references parties (party_id) on delete restrict,
-  check (btrim(identifier_scheme) <> ''),
-  check (btrim(identifier_value) <> '')
+ party_id uuid not null,
+ identifier_scheme text not null,
+ identifier_value text not null,
+ primary key (party_id, identifier_scheme, identifier_value),
+ foreign key (party_id) references parties (party_id) on delete restrict,
+ check (btrim(identifier_scheme) <> ''),
+ check (btrim(identifier_value) <> '')
 );
 
--- 1 主體與組織 · organizations　組織
 create table party.organizations (
-  party_id uuid not null,
-  primary key (party_id),
-  foreign key (party_id) references parties (party_id) on delete restrict
+ party_id uuid not null,
+ primary key (party_id),
+ foreign key (party_id) references parties (party_id) on delete restrict
 );
 
--- 1 主體與組織 · organization_units　組織單位
 create table party.organization_units (
-  unit_id uuid not null,
-  organization_id uuid not null,
-  unit_code text not null,
-  primary key (unit_id),
-  unique (organization_id, unit_code),
-  foreign key (organization_id) references organizations (party_id) on delete restrict,
-  check (btrim(unit_code) <> '')
+ unit_id uuid not null,
+ organization_id uuid not null,
+ unit_code text not null,
+ primary key (unit_id),
+ unique (organization_id, unit_code),
+ foreign key (organization_id) references organizations (party_id) on delete restrict,
+ check (btrim(unit_code) <> '')
 );
 
--- 1 主體與組織 · unit_names　單位名稱
 create table party.unit_names (
-  unit_id uuid not null,
-  valid_from date not null,
-  recorded_at timestamptz not null,
-  unit_name text not null,
-  primary key (unit_id, valid_from, recorded_at),
-  foreign key (unit_id) references organization_units (unit_id) on delete restrict,
-  check (btrim(unit_name) <> '')
+ unit_id uuid not null,
+ valid_from date not null,
+ recorded_at timestamptz not null,
+ unit_name text not null,
+ primary key (unit_id, valid_from, recorded_at),
+ foreign key (unit_id) references organization_units (unit_id) on delete restrict,
+ check (btrim(unit_name) <> '')
 );
 
--- 1 主體與組織 · organization_unit_relations　單位關聯
 create table party.organization_unit_relations (
-  child_unit_id uuid not null,
-  valid_from date not null,
-  recorded_at timestamptz not null,
-  parent_unit_id uuid,
-  primary key (child_unit_id, valid_from, recorded_at),
-  foreign key (child_unit_id) references organization_units (unit_id) on delete restrict,
-  foreign key (parent_unit_id) references organization_units (unit_id) on delete restrict,
-  check (parent_unit_id <> child_unit_id)
+ child_unit_id uuid not null,
+ valid_from date not null,
+ recorded_at timestamptz not null,
+ parent_unit_id uuid,
+ primary key (child_unit_id, valid_from, recorded_at),
+ foreign key (child_unit_id) references organization_units (unit_id) on delete restrict,
+ foreign key (parent_unit_id) references organization_units (unit_id) on delete restrict,
+ check (parent_unit_id <> child_unit_id)
 );
 
--- 1 主體與組織 · party_roles　組織角色
 create table party.party_roles (
-  party_id uuid not null,
-  organization_id uuid not null,
-  role_code text not null,
-  valid_from date not null,
-  recorded_at timestamptz not null,
-  valid_until date,
-  primary key (party_id, organization_id, role_code, valid_from, recorded_at),
-  foreign key (party_id) references parties (party_id) on delete restrict,
-  foreign key (organization_id) references organizations (party_id) on delete restrict,
-  check (btrim(role_code) <> ''),
-  check (valid_until is null or valid_until >= valid_from)
+ party_id uuid not null,
+ organization_id uuid not null,
+ role_code text not null,
+ valid_from date not null,
+ recorded_at timestamptz not null,
+ valid_until date,
+ primary key (party_id, organization_id, role_code, valid_from, recorded_at),
+ foreign key (party_id) references parties (party_id) on delete restrict,
+ foreign key (organization_id) references organizations (party_id) on delete restrict,
+ check (btrim(role_code) <> ''),
+ check (valid_until is null or valid_until >= valid_from)
 );
 
--- 1 主體與組織 · party_assignments　任職及成員歸屬
 create table party.party_assignments (
-  assignment_id uuid not null,
-  party_id uuid not null,
-  unit_id uuid not null,
-  assignment_code text not null,
-  valid_from date not null,
-  recorded_at timestamptz not null,
-  valid_until date,
-  primary key (assignment_id),
-  unique (party_id, unit_id, assignment_code, valid_from, recorded_at),
-  foreign key (party_id) references persons (party_id) on delete restrict,
-  foreign key (unit_id) references organization_units (unit_id) on delete restrict,
-  check (btrim(assignment_code) <> ''),
-  check (valid_until is null or valid_until >= valid_from)
+ assignment_id uuid not null,
+ party_id uuid not null,
+ unit_id uuid not null,
+ assignment_code text not null,
+ valid_from date not null,
+ recorded_at timestamptz not null,
+ valid_until date,
+ primary key (assignment_id),
+ unique (party_id, unit_id, assignment_code, valid_from, recorded_at),
+ foreign key (party_id) references persons (party_id) on delete restrict,
+ foreign key (unit_id) references organization_units (unit_id) on delete restrict,
+ check (btrim(assignment_code) <> ''),
+ check (valid_until is null or valid_until >= valid_from)
 );
 
--- 2 憑據與身分查證 · evidence_sources　憑據來源
 create table evidence.evidence_sources (
-  source_code text not null,
-  source_name text not null,
-  lock_version bigint not null default 1,
-  primary key (source_code),
-  check (btrim(source_code) <> ''),
-  check (btrim(source_name) <> ''),
-  check (lock_version >= 1)
+ source_code text not null,
+ source_name text not null,
+ lock_version bigint not null default 1,
+ primary key (source_code),
+ check (btrim(source_code) <> ''),
+ check (btrim(source_name) <> ''),
+ check (lock_version >= 1)
 );
 
--- 2 憑據與身分查證 · evidence_types　憑據類別
 create table evidence.evidence_types (
-  type_code text not null,
-  type_name text not null,
-  lock_version bigint not null default 1,
-  primary key (type_code),
-  check (btrim(type_code) <> ''),
-  check (btrim(type_name) <> ''),
-  check (lock_version >= 1)
+ type_code text not null,
+ type_name text not null,
+ lock_version bigint not null default 1,
+ primary key (type_code),
+ check (btrim(type_code) <> ''),
+ check (btrim(type_name) <> ''),
+ check (lock_version >= 1)
 );
 
--- 2 憑據與身分查證 · evidence_records　來源憑據
 create table evidence.evidence_records (
-  evidence_id uuid not null,
-  source_code text not null,
-  source_ref text not null,
-  version_ref text not null,
-  type_code text not null,
-  issuer_party_id uuid,
-  received_at timestamptz not null,
-  primary key (evidence_id),
-  unique (source_code, source_ref, version_ref),
-  foreign key (source_code) references evidence_sources (source_code) on delete restrict,
-  foreign key (type_code) references evidence_types (type_code) on delete restrict,
-  foreign key (issuer_party_id) references parties (party_id) on delete restrict,
-  check (btrim(source_code) <> ''),
-  check (btrim(source_ref) <> ''),
-  check (btrim(version_ref) <> ''),
-  check (btrim(type_code) <> '')
+ evidence_id uuid not null,
+ source_code text not null,
+ source_ref text not null,
+ version_ref text not null,
+ type_code text not null,
+ issuer_party_id uuid,
+ received_at timestamptz not null,
+ primary key (evidence_id),
+ unique (source_code, source_ref, version_ref),
+ foreign key (source_code) references evidence_sources (source_code) on delete restrict,
+ foreign key (type_code) references evidence_types (type_code) on delete restrict,
+ foreign key (issuer_party_id) references parties (party_id) on delete restrict,
+ check (btrim(source_code) <> ''),
+ check (btrim(source_ref) <> ''),
+ check (btrim(version_ref) <> ''),
+ check (btrim(type_code) <> '')
 );
 
--- 2 憑據與身分查證 · identity_evidence　待查證身分記載
 create table claim.identity_evidence (
-  identity_entry_id uuid not null,
-  evidence_id uuid not null,
-  entry_no integer not null,
-  party_kind text not null,
-  identifier_scheme text not null,
-  identifier_value text not null,
-  birth_date date,
-  gender_code text,
-  primary key (identity_entry_id),
-  unique (evidence_id, entry_no),
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-  check (entry_no > 0),
-  check (btrim(party_kind) <> ''),
-  check (btrim(identifier_scheme) <> ''),
-  check (btrim(identifier_value) <> ''),
-  check (btrim(gender_code) <> ''),
-  check (party_kind in ('PERSON','ORG')),
-  check (party_kind = 'PERSON' or (birth_date is null and gender_code is null))
+ identity_entry_id uuid not null,
+ evidence_id uuid not null,
+ entry_no integer not null,
+ party_kind text not null,
+ identifier_scheme text not null,
+ identifier_value text not null,
+ birth_date date,
+ gender_code text,
+ primary key (identity_entry_id),
+ unique (evidence_id, entry_no),
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+ check (entry_no > 0),
+ check (btrim(party_kind) <> ''),
+ check (btrim(identifier_scheme) <> ''),
+ check (btrim(identifier_value) <> ''),
+ check (btrim(gender_code) <> ''),
+ check (party_kind in ('PERSON','ORG')),
+ check (party_kind = 'PERSON' or (birth_date is null and gender_code is null))
 );
 
--- 2 憑據與身分查證 · identity_reviews　身分查證結果
 create table claim.identity_reviews (
-  identity_entry_id uuid not null,
-  reviewed_at timestamptz not null,
-  party_id uuid,
-  reviewer_ref text not null,
-  reason text not null,
-  primary key (identity_entry_id, reviewed_at),
-  foreign key (identity_entry_id) references identity_evidence (identity_entry_id) on delete restrict,
-  foreign key (party_id) references parties (party_id) on delete restrict,
-  check (btrim(reviewer_ref) <> ''),
-  check (btrim(reason) <> '')
+ identity_entry_id uuid not null,
+ reviewed_at timestamptz not null,
+ party_id uuid,
+ reviewer_ref text not null,
+ reason text not null,
+ primary key (identity_entry_id, reviewed_at),
+ foreign key (identity_entry_id) references identity_evidence (identity_entry_id) on delete restrict,
+ foreign key (party_id) references parties (party_id) on delete restrict,
+ check (btrim(reviewer_ref) <> ''),
+ check (btrim(reason) <> '')
 );
 
--- 2 憑據與身分查證 · identity_review_evidence　身分查證憑據
 create table claim.identity_review_evidence (
-  identity_entry_id uuid not null,
-  reviewed_at timestamptz not null,
-  evidence_id uuid not null,
-  primary key (identity_entry_id, reviewed_at, evidence_id),
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-  foreign key (identity_entry_id, reviewed_at) references identity_reviews (identity_entry_id, reviewed_at) on delete restrict
+ identity_entry_id uuid not null,
+ reviewed_at timestamptz not null,
+ evidence_id uuid not null,
+ primary key (identity_entry_id, reviewed_at, evidence_id),
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+ foreign key (identity_entry_id, reviewed_at) references identity_reviews (identity_entry_id, reviewed_at) on delete restrict
 );
 
--- 3 契約與承保對象 · policies　保單
 create table policy.policies (
-  policy_id uuid not null,
-  policy_no text not null check (policy_no=btrim(policy_no) and policy_no<>''),
-  lock_version bigint not null default 1 check (lock_version>=1),
-  primary key (policy_id),
-  unique (policy_no)
+ policy_id uuid not null,
+ policy_no text not null check (policy_no=btrim(policy_no) and policy_no<>''),
+ lock_version bigint not null default 1 check (lock_version>=1),
+ primary key (policy_id),
+ unique (policy_no)
 );
 
--- 3 契約與承保對象 · policy_roles　保險契約關係人
 create table policy.policy_roles (
-  policy_id uuid not null,
-  party_id uuid not null,
-  role_code text not null check (btrim(role_code)<>''),
-  effective_on date not null,
-  recorded_at timestamptz not null,
-  is_active boolean not null,
-  primary key (policy_id,party_id,role_code,effective_on,recorded_at),
-  foreign key (policy_id) references policies (policy_id),
-  foreign key (party_id) references parties (party_id)
+ policy_id uuid not null,
+ party_id uuid not null,
+ role_code text not null check (btrim(role_code)<>''),
+ effective_on date not null,
+ recorded_at timestamptz not null,
+ is_active boolean not null,
+ primary key (policy_id,party_id,role_code,effective_on,recorded_at),
+ foreign key (policy_id) references policies (policy_id),
+ foreign key (party_id) references parties (party_id)
 );
 
--- 3 契約與承保對象 · risk_objects　實體財物
 create table policy.risk_objects (
-  object_id uuid not null,
-  object_kind text not null,
-  object_ref text not null,
-  lock_version bigint not null default 1,
-  primary key (object_id),
-  unique (object_kind, object_ref),
-  check (btrim(object_kind) <> ''),
-  check (btrim(object_ref) <> ''),
-  check (lock_version >= 1)
+ object_id uuid not null,
+ object_kind text not null,
+ object_ref text not null,
+ lock_version bigint not null default 1,
+ primary key (object_id),
+ unique (object_kind, object_ref),
+ check (btrim(object_kind) <> ''),
+ check (btrim(object_ref) <> ''),
+ check (lock_version >= 1)
 );
 
--- 3 契約與承保對象 · insured_subjects　保險標的
 create table policy.insured_subjects (
-  subject_id uuid not null,
-  subject_type text not null,
-  primary key (subject_id),
-  check (btrim(subject_type) <> ''),
-  check (subject_type in ('PARTY','PROPERTY','LIABILITY','INTEREST','GROUP'))
+ subject_id uuid not null,
+ subject_type text not null,
+ primary key (subject_id),
+ check (btrim(subject_type) <> ''),
+ check (subject_type in ('PARTY','PROPERTY','LIABILITY','INTEREST','GROUP'))
 );
 
--- 3 契約與承保對象 · subject_parties　主體標的
 create table policy.subject_parties (
-  subject_id uuid not null,
-  party_id uuid not null,
-  primary key (subject_id),
-  unique (party_id),
-  foreign key (subject_id) references insured_subjects (subject_id) on delete restrict,
-  foreign key (party_id) references parties (party_id) on delete restrict
+ subject_id uuid not null,
+ party_id uuid not null,
+ primary key (subject_id),
+ unique (party_id),
+ foreign key (subject_id) references insured_subjects (subject_id) on delete restrict,
+ foreign key (party_id) references parties (party_id) on delete restrict
 );
 
--- 3 契約與承保對象 · subject_properties　財物標的
 create table policy.subject_properties (
-  subject_id uuid not null,
-  object_id uuid not null,
-  primary key (subject_id),
-  unique (object_id),
-  foreign key (subject_id) references insured_subjects (subject_id) on delete restrict,
-  foreign key (object_id) references risk_objects (object_id) on delete restrict
+ subject_id uuid not null,
+ object_id uuid not null,
+ primary key (subject_id),
+ unique (object_id),
+ foreign key (subject_id) references insured_subjects (subject_id) on delete restrict,
+ foreign key (object_id) references risk_objects (object_id) on delete restrict
 );
 
--- 3 契約與承保對象 · subject_liabilities　法律責任標的
 create table policy.subject_liabilities (
-  subject_id uuid not null,
-  party_id uuid not null,
-  scope_ref text not null,
-  primary key (subject_id),
-  unique (party_id, scope_ref),
-  foreign key (subject_id) references insured_subjects (subject_id) on delete restrict,
-  foreign key (party_id) references parties (party_id) on delete restrict,
-  check (btrim(scope_ref) <> '')
+ subject_id uuid not null,
+ party_id uuid not null,
+ scope_ref text not null,
+ primary key (subject_id),
+ unique (party_id, scope_ref),
+ foreign key (subject_id) references insured_subjects (subject_id) on delete restrict,
+ foreign key (party_id) references parties (party_id) on delete restrict,
+ check (btrim(scope_ref) <> '')
 );
 
--- 3 契約與承保對象 · subject_interests　經濟利益標的
 create table policy.subject_interests (
-  subject_id uuid not null,
-  party_id uuid not null,
-  interest_ref text not null,
-  primary key (subject_id),
-  unique (party_id, interest_ref),
-  foreign key (subject_id) references insured_subjects (subject_id) on delete restrict,
-  foreign key (party_id) references parties (party_id) on delete restrict,
-  check (btrim(interest_ref) <> '')
+ subject_id uuid not null,
+ party_id uuid not null,
+ interest_ref text not null,
+ primary key (subject_id),
+ unique (party_id, interest_ref),
+ foreign key (subject_id) references insured_subjects (subject_id) on delete restrict,
+ foreign key (party_id) references parties (party_id) on delete restrict,
+ check (btrim(interest_ref) <> '')
 );
 
--- 3 契約與承保對象 · subject_groups　群體標的
 create table policy.subject_groups (
-  subject_id uuid not null,
-  rule_ref text not null,
-  primary key (subject_id),
-  unique (rule_ref),
-  foreign key (subject_id) references insured_subjects (subject_id) on delete restrict,
-  check (btrim(rule_ref) <> '')
+ subject_id uuid not null,
+ rule_ref text not null,
+ primary key (subject_id),
+ unique (rule_ref),
+ foreign key (subject_id) references insured_subjects (subject_id) on delete restrict,
+ check (btrim(rule_ref) <> '')
 );
 
--- 4 險種、附約與給付項目 · policy_coverages　承保項目
 create table policy.policy_coverages (
-  coverage_id uuid not null,
-  policy_id uuid not null,
-  coverage_scope text not null,
-  coverage_no text not null,
-  component_kind text not null,
-  product_ref text not null,
-  primary key (coverage_id),
-  unique (policy_id, coverage_no),
-  foreign key (policy_id) references policies (policy_id) on delete restrict,
-  check (btrim(coverage_scope) <> ''),
-  check (coverage_scope in ('GROUP','NON_GROUP')),
-  check (btrim(coverage_no) <> ''),
-  check (btrim(component_kind) <> ''),
-  check (btrim(product_ref) <> ''),
-  check (component_kind in ('BASE','RIDER','ENDORSEMENT'))
+ coverage_id uuid not null,
+ policy_id uuid not null,
+ coverage_scope text not null,
+ coverage_no text not null,
+ component_kind text not null,
+ product_ref text not null,
+ primary key (coverage_id),
+ unique (policy_id, coverage_no),
+ foreign key (policy_id) references policies (policy_id) on delete restrict,
+ check (btrim(coverage_scope) <> ''),
+ check (coverage_scope in ('GROUP','NON_GROUP')),
+ check (btrim(coverage_no) <> ''),
+ check (btrim(component_kind) <> ''),
+ check (btrim(product_ref) <> ''),
+ check (component_kind in ('BASE','RIDER','ENDORSEMENT'))
 );
 
--- 4 險種、附約與給付項目 · coverage_subjects　承保對象
 create table policy.coverage_subjects (
-  coverage_id uuid not null,
-  subject_id uuid not null,
-  primary key (coverage_id, subject_id),
-  foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
-  foreign key (subject_id) references insured_subjects (subject_id) on delete restrict
+ coverage_id uuid not null,
+ subject_id uuid not null,
+ primary key (coverage_id, subject_id),
+ foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
+ foreign key (subject_id) references insured_subjects (subject_id) on delete restrict
 );
 
--- 4 險種、附約與給付項目 · coverage_relations　承保項目關聯
 create table policy.coverage_relations (
-  coverage_id uuid not null,
-  related_coverage_id uuid not null,
-  relation_code text not null,
-  primary key (coverage_id, related_coverage_id, relation_code),
-  foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
-  foreign key (related_coverage_id) references policy_coverages (coverage_id) on delete restrict,
-  check (btrim(relation_code) <> ''),
-  check (coverage_id <> related_coverage_id),
-  check (relation_code in ('ATTACHED','MODIFIES'))
+ coverage_id uuid not null,
+ related_coverage_id uuid not null,
+ relation_code text not null,
+ primary key (coverage_id, related_coverage_id, relation_code),
+ foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
+ foreign key (related_coverage_id) references policy_coverages (coverage_id) on delete restrict,
+ check (btrim(relation_code) <> ''),
+ check (coverage_id <> related_coverage_id),
+ check (relation_code in ('ATTACHED','MODIFIES'))
 );
 
--- 4 險種、附約與給付項目 · coverage_effectivity　承保效力異動
 create table policy.coverage_effectivity (
   effective_time time,
-  coverage_id uuid not null,
-  effective_on date not null,
-  recorded_at timestamptz not null,
-  status_code text not null,
-  primary key (coverage_id, effective_on, recorded_at),
-  foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
-  check (btrim(status_code) <> ''),
-  check (status_code in ('ACTIVE','SUSPENDED','ENDED'))
+ coverage_id uuid not null,
+ effective_on date not null,
+ recorded_at timestamptz not null,
+ status_code text not null,
+ primary key (coverage_id, effective_on, recorded_at),
+ foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
+ check (btrim(status_code) <> ''),
+ check (status_code in ('ACTIVE','SUSPENDED','ENDED'))
 );
 
--- 4 險種、附約與給付項目 · benefit_types　給付種類
 create table product.benefit_types (
-  benefit_code text not null,
-  benefit_name text not null,
-  primary key (benefit_code),
-  check (btrim(benefit_code) <> ''),
-  check (btrim(benefit_name) <> '')
+ benefit_code text not null,
+ benefit_name text not null,
+ primary key (benefit_code),
+ check (btrim(benefit_code) <> ''),
+ check (btrim(benefit_name) <> '')
 );
 
--- 4a 契約依據 · clauses　保險條款
 create table product.clauses (
-  clause_id uuid not null,
-  clause_code text not null check (btrim(clause_code)<>''),
-  clause_name text not null check (btrim(clause_name)<>''),
-  primary key (clause_id),
-  unique (clause_code)
+ clause_id uuid not null,
+ clause_code text not null check (btrim(clause_code)<>''),
+ clause_name text not null check (btrim(clause_name)<>''),
+ primary key (clause_id),
+ unique (clause_code)
 );
 
--- 4 險種、附約與給付項目 · coverage_benefits　保險給付項目
 create table policy.coverage_benefits (
-  clause_id uuid not null,
-  foreign key (clause_id) references clauses (clause_id),
-  coverage_id uuid not null,
-  benefit_ref text not null,
-  benefit_code text not null,
-  expense_pool text,
-  primary key (coverage_id, benefit_ref),
-  foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
-  foreign key (benefit_code) references benefit_types (benefit_code) on delete restrict,
-  check (btrim(benefit_ref) <> ''),
-  check (btrim(benefit_code) <> ''),
-  check (btrim(expense_pool) <> '')
+ clause_id uuid not null,
+ foreign key (clause_id) references clauses (clause_id),
+ coverage_id uuid not null,
+ benefit_ref text not null,
+ benefit_code text not null,
+ expense_pool text,
+ primary key (coverage_id, benefit_ref),
+ foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
+ foreign key (benefit_code) references benefit_types (benefit_code) on delete restrict,
+ check (btrim(benefit_ref) <> ''),
+ check (btrim(benefit_code) <> ''),
+ check (btrim(expense_pool) <> '')
 );
 
--- 4 險種、附約與給付項目 · benefit_term_applications　給付條款適用
 create table policy.benefit_term_applications (
-  coverage_id uuid not null,
-  benefit_ref text not null,
-  modifier_id uuid not null,
-  primary key (coverage_id, benefit_ref, modifier_id),
-  foreign key (modifier_id) references policy_coverages (coverage_id) on delete restrict,
-  foreign key (coverage_id, benefit_ref) references coverage_benefits (coverage_id, benefit_ref) on delete restrict,
-  check (btrim(benefit_ref) <> ''),
-  check (coverage_id <> modifier_id)
+ coverage_id uuid not null,
+ benefit_ref text not null,
+ modifier_id uuid not null,
+ primary key (coverage_id, benefit_ref, modifier_id),
+ foreign key (modifier_id) references policy_coverages (coverage_id) on delete restrict,
+ foreign key (coverage_id, benefit_ref) references coverage_benefits (coverage_id, benefit_ref) on delete restrict,
+ check (btrim(benefit_ref) <> ''),
+ check (coverage_id <> modifier_id)
 );
 
--- 4 險種、附約與給付項目 · benefit_subjects　給付適用對象
 create table policy.benefit_subjects (
-  coverage_id uuid not null,
-  benefit_ref text not null,
-  subject_id uuid not null,
-  primary key (coverage_id, benefit_ref, subject_id),
-  foreign key (coverage_id, subject_id) references coverage_subjects (coverage_id, subject_id) on delete restrict,
-  foreign key (coverage_id, benefit_ref) references coverage_benefits (coverage_id, benefit_ref) on delete restrict,
-  check (btrim(benefit_ref) <> '')
+ coverage_id uuid not null,
+ benefit_ref text not null,
+ subject_id uuid not null,
+ primary key (coverage_id, benefit_ref, subject_id),
+ foreign key (coverage_id, subject_id) references coverage_subjects (coverage_id, subject_id) on delete restrict,
+ foreign key (coverage_id, benefit_ref) references coverage_benefits (coverage_id, benefit_ref) on delete restrict,
+ check (btrim(benefit_ref) <> '')
 );
 
--- 4a 契約依據 · clause_versions　保險條款版本
 create table product.clause_versions (
-  clause_version_id uuid not null,
-  clause_id uuid not null,
-  version_code text not null check (btrim(version_code)<>''),
-  document_id uuid not null,
-  primary key (clause_version_id),
-  unique (clause_id,version_code),
-  foreign key (clause_id) references clauses (clause_id),
-  foreign key (document_id) references evidence_records (evidence_id)
+ clause_version_id uuid not null,
+ clause_id uuid not null,
+ version_code text not null check (btrim(version_code)<>''),
+ document_id uuid not null,
+ primary key (clause_version_id),
+ unique (clause_id,version_code),
+ foreign key (clause_id) references clauses (clause_id),
+ foreign key (document_id) references evidence_records (evidence_id)
 );
 
--- 4a 契約依據 · clause_benefits　條款給付項目
 create table product.clause_benefits (
-  clause_version_id uuid not null,
-  benefit_code text not null,
-  primary key (clause_version_id,benefit_code),
-  foreign key (clause_version_id) references clause_versions (clause_version_id),
-  foreign key (benefit_code) references benefit_types (benefit_code)
+ clause_version_id uuid not null,
+ benefit_code text not null,
+ primary key (clause_version_id,benefit_code),
+ foreign key (clause_version_id) references clause_versions (clause_version_id),
+ foreign key (benefit_code) references benefit_types (benefit_code)
 );
 
--- 4a 契約依據 · coverage_clauses　承保項目適用條款
 create table policy.coverage_clauses (
-  coverage_clause_id uuid not null,
-  coverage_id uuid not null,
-  clause_version_id uuid not null,
-  valid_from date not null,
-  valid_until date,
-  recorded_at timestamptz not null,
-  evidence_id uuid not null,
-  primary key (coverage_clause_id),
-  unique (coverage_id,clause_version_id,valid_from,recorded_at),
-  foreign key (coverage_id) references policy_coverages (coverage_id),
-  foreign key (clause_version_id) references clause_versions (clause_version_id),
-  foreign key (evidence_id) references evidence_records (evidence_id),
-  check (valid_until is null or valid_from<valid_until)
+ coverage_clause_id uuid not null,
+ coverage_id uuid not null,
+ clause_version_id uuid not null,
+ valid_from date not null,
+ valid_until date,
+ recorded_at timestamptz not null,
+ evidence_id uuid not null,
+ primary key (coverage_clause_id),
+ unique (coverage_id,clause_version_id,valid_from,recorded_at),
+ foreign key (coverage_id) references policy_coverages (coverage_id),
+ foreign key (clause_version_id) references clause_versions (clause_version_id),
+ foreign key (evidence_id) references evidence_records (evidence_id),
+ check (valid_until is null or valid_from<valid_until)
 );
 
--- 4a 契約依據 · coverage_terms　承保條件歷程
 create table policy.coverage_terms (
-  coverage_term_id uuid not null,
-  coverage_id uuid not null,
-  clause_id uuid,
-  subject_id uuid,
-  benefit_ref text,
-  valid_from date not null,
-  valid_until date,
-  recorded_at timestamptz not null,
-  evidence_id uuid not null,
-  primary key (coverage_term_id),
-  foreign key (coverage_id) references policy_coverages (coverage_id),
-  foreign key (clause_id) references clauses (clause_id),
-  foreign key (coverage_id,subject_id) references coverage_subjects (coverage_id,subject_id),
-  foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref),
-  foreign key (coverage_id,benefit_ref,subject_id) references benefit_subjects (coverage_id,benefit_ref,subject_id),
-  foreign key (evidence_id) references evidence_records (evidence_id),
-  check (valid_until is null or valid_from<valid_until)
+ coverage_term_id uuid not null,
+ coverage_id uuid not null,
+ clause_id uuid,
+ subject_id uuid,
+ benefit_ref text,
+ valid_from date not null,
+ valid_until date,
+ recorded_at timestamptz not null,
+ evidence_id uuid not null,
+ primary key (coverage_term_id),
+ foreign key (coverage_id) references policy_coverages (coverage_id),
+ foreign key (clause_id) references clauses (clause_id),
+ foreign key (coverage_id,subject_id) references coverage_subjects (coverage_id,subject_id),
+ foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref),
+ foreign key (coverage_id,benefit_ref,subject_id) references benefit_subjects (coverage_id,benefit_ref,subject_id),
+ foreign key (evidence_id) references evidence_records (evidence_id),
+ check (valid_until is null or valid_from<valid_until)
 );
 
--- 4a 契約依據 · coverage_amounts　承保金額
 create table policy.coverage_amounts (
-  coverage_term_id uuid not null,
-  amount_type text not null check (btrim(amount_type)<>''),
-  amount numeric(22,4) not null check (amount>=0 and amount<>'NaN'::numeric),
-  currency_code text not null check (btrim(currency_code)<>''),
-  primary key (coverage_term_id,amount_type),
-  foreign key (coverage_term_id) references coverage_terms (coverage_term_id)
+ coverage_term_id uuid not null,
+ amount_type text not null check (btrim(amount_type)<>''),
+ amount numeric(22,4) not null check (amount>=0 and amount<>'NaN'::numeric),
+ currency_code text not null check (btrim(currency_code)<>''),
+ primary key (coverage_term_id,amount_type),
+ foreign key (coverage_term_id) references coverage_terms (coverage_term_id)
 );
 
--- 4b 契約期間與承保對象效力 · policy_periods　保險契約期間
 create table policy.policy_periods (
-  period_id uuid not null,
-  policy_id uuid not null,
-  anniversary_on date not null,
-  valid_from date not null,
-  valid_until date,
-  recorded_at timestamptz not null,
-  evidence_id uuid not null,
-  primary key (period_id),
-  foreign key (policy_id) references policies (policy_id),
-  foreign key (evidence_id) references evidence_records (evidence_id),
-  unique (policy_id,valid_from,recorded_at), check (valid_until is null or valid_until>valid_from)
+ period_id uuid not null,
+ policy_id uuid not null,
+ anniversary_on date not null,
+ valid_from date not null,
+ valid_until date,
+ recorded_at timestamptz not null,
+ evidence_id uuid not null,
+ primary key (period_id),
+ foreign key (policy_id) references policies (policy_id),
+ foreign key (evidence_id) references evidence_records (evidence_id),
+ unique (policy_id,valid_from,recorded_at), check (valid_until is null or valid_until>valid_from)
 );
 
--- 4b 契約期間與承保對象效力 · coverage_periods　承保期間
 create table policy.coverage_periods (
-  span_id uuid not null,
-  coverage_id uuid not null,
-  period_id uuid not null,
-  span_kind text not null check (btrim(span_kind)<>''),
-  valid_from date not null,
-  valid_until date,
-  recorded_at timestamptz not null,
-  evidence_id uuid not null,
-  primary key (span_id),
-  foreign key (coverage_id) references policy_coverages (coverage_id),
-  foreign key (period_id) references policy_periods (period_id),
-  foreign key (evidence_id) references evidence_records (evidence_id),
-  unique (coverage_id,valid_from,recorded_at), check (valid_until is null or valid_until>valid_from)
+ span_id uuid not null,
+ coverage_id uuid not null,
+ period_id uuid not null,
+ span_kind text not null check (btrim(span_kind)<>''),
+ valid_from date not null,
+ valid_until date,
+ recorded_at timestamptz not null,
+ evidence_id uuid not null,
+ primary key (span_id),
+ foreign key (coverage_id) references policy_coverages (coverage_id),
+ foreign key (period_id) references policy_periods (period_id),
+ foreign key (evidence_id) references evidence_records (evidence_id),
+ unique (coverage_id,valid_from,recorded_at), check (valid_until is null or valid_until>valid_from)
 );
 
--- 4b 契約期間與承保對象效力 · premium_payment_terms　保費繳付約定
 create table policy.premium_payment_terms (
-  schedule_id uuid not null,
-  coverage_id uuid not null,
-  payment_until date,
-  payment_mode text not null check (btrim(payment_mode)<>''),
-  valid_from date not null,
-  valid_until date,
-  recorded_at timestamptz not null,
-  evidence_id uuid not null,
-  primary key (schedule_id),
-  foreign key (coverage_id) references policy_coverages (coverage_id),
-  foreign key (evidence_id) references evidence_records (evidence_id),
-  unique (coverage_id,valid_from,recorded_at), check (valid_until is null or valid_until>valid_from)
+ schedule_id uuid not null,
+ coverage_id uuid not null,
+ payment_until date,
+ payment_mode text not null check (btrim(payment_mode)<>''),
+ valid_from date not null,
+ valid_until date,
+ recorded_at timestamptz not null,
+ evidence_id uuid not null,
+ primary key (schedule_id),
+ foreign key (coverage_id) references policy_coverages (coverage_id),
+ foreign key (evidence_id) references evidence_records (evidence_id),
+ unique (coverage_id,valid_from,recorded_at), check (valid_until is null or valid_until>valid_from)
 );
 
--- 4b 契約期間與承保對象效力 · contract_value_records　契約價值紀錄
 create table policy.contract_value_records (
-  value_id uuid not null,
-  coverage_id uuid not null,
-  value_kind text not null check (btrim(value_kind)<>''),
-  as_of_on date not null,
-  recorded_at timestamptz not null,
-  quantity numeric(28,10) not null check (quantity<>'NaN'::numeric),
-  unit_code text not null check (btrim(unit_code)<>''),
-  evidence_id uuid not null,
-  primary key (value_id),
-  foreign key (coverage_id) references policy_coverages (coverage_id),
-  foreign key (evidence_id) references evidence_records (evidence_id),
-  unique (coverage_id,value_kind,as_of_on,recorded_at)
+ value_id uuid not null,
+ coverage_id uuid not null,
+ value_kind text not null check (btrim(value_kind)<>''),
+ as_of_on date not null,
+ recorded_at timestamptz not null,
+ quantity numeric(28,10) not null check (quantity<>'NaN'::numeric),
+ unit_code text not null check (btrim(unit_code)<>''),
+ evidence_id uuid not null,
+ primary key (value_id),
+ foreign key (coverage_id) references policy_coverages (coverage_id),
+ foreign key (evidence_id) references evidence_records (evidence_id),
+ unique (coverage_id,value_kind,as_of_on,recorded_at)
 );
 
--- 4b 契約期間與承保對象效力 · coverage_subject_effectivity　承保對象效力歷程
 create table policy.coverage_subject_effectivity (
-  coverage_id uuid not null,
-  subject_id uuid not null,
-  effective_on date not null,
+ coverage_id uuid not null,
+ subject_id uuid not null,
+ effective_on date not null,
   effective_time time,
-  recorded_at timestamptz not null,
-  status_code text not null check (btrim(status_code)<>''),
-  evidence_id uuid not null,
-  primary key (coverage_id,subject_id,effective_on,recorded_at),
-  foreign key (evidence_id) references evidence_records (evidence_id),
-  foreign key (coverage_id,subject_id) references coverage_subjects (coverage_id,subject_id), check (status_code in ('ACTIVE','SUSPENDED','ENDED'))
+ recorded_at timestamptz not null,
+ status_code text not null check (btrim(status_code)<>''),
+ evidence_id uuid not null,
+ primary key (coverage_id,subject_id,effective_on,recorded_at),
+ foreign key (evidence_id) references evidence_records (evidence_id),
+ foreign key (coverage_id,subject_id) references coverage_subjects (coverage_id,subject_id), check (status_code in ('ACTIVE','SUSPENDED','ENDED'))
 );
 
--- 4c 計畫版本與投保選擇 · benefit_plans　給付計畫
 create table product.benefit_plans (
-  plan_id uuid not null,
-  plan_code text not null check (btrim(plan_code)<>''),
-  primary key (plan_id),
-  unique (plan_code)
+ plan_id uuid not null,
+ plan_code text not null check (btrim(plan_code)<>''),
+ primary key (plan_id),
+ unique (plan_code)
 );
 
--- 4c 計畫版本與投保選擇 · benefit_plan_versions　給付計畫版本
 create table product.benefit_plan_versions (
-  plan_version_id uuid not null,
-  plan_id uuid not null,
-  version_code text not null check (btrim(version_code)<>''),
-  evidence_id uuid not null,
-  primary key (plan_version_id),
-  foreign key (plan_id) references benefit_plans (plan_id),
-  foreign key (evidence_id) references evidence_records (evidence_id),
-  unique (plan_id,version_code)
+ plan_version_id uuid not null,
+ plan_id uuid not null,
+ version_code text not null check (btrim(version_code)<>''),
+ evidence_id uuid not null,
+ primary key (plan_version_id),
+ foreign key (plan_id) references benefit_plans (plan_id),
+ foreign key (evidence_id) references evidence_records (evidence_id),
+ unique (plan_id,version_code)
 );
 
--- 4c 計畫版本與投保選擇 · plan_benefit_terms　計畫給付條件
 create table product.plan_benefit_terms (
-  plan_version_id uuid not null,
-  scope_code text not null check (btrim(scope_code)<>''),
-  term_code text not null check (btrim(term_code)<>''),
-  quantity numeric(28,10) not null check (quantity<>'NaN'::numeric),
-  unit_code text not null check (btrim(unit_code)<>''),
-  primary key (plan_version_id,scope_code,term_code),
-  foreign key (plan_version_id) references benefit_plan_versions (plan_version_id),
-  check (quantity>=0)
+ plan_version_id uuid not null,
+ scope_code text not null check (btrim(scope_code)<>''),
+ term_code text not null check (btrim(term_code)<>''),
+ quantity numeric(28,10) not null check (quantity<>'NaN'::numeric),
+ unit_code text not null check (btrim(unit_code)<>''),
+ primary key (plan_version_id,scope_code,term_code),
+ foreign key (plan_version_id) references benefit_plan_versions (plan_version_id),
+ check (quantity>=0)
 );
 
--- 4c 計畫版本與投保選擇 · coverage_plan_selections　承保計畫選擇歷程
 create table policy.coverage_plan_selections (
-  coverage_term_id uuid not null,
-  plan_version_id uuid not null,
-  units numeric(28,10) not null check (units<>'NaN'::numeric),
-  primary key (coverage_term_id),
-  foreign key (coverage_term_id) references coverage_terms (coverage_term_id),
-  foreign key (plan_version_id) references benefit_plan_versions (plan_version_id),
-  check (units>0)
+ coverage_term_id uuid not null,
+ plan_version_id uuid not null,
+ units numeric(28,10) not null check (units<>'NaN'::numeric),
+ primary key (coverage_term_id),
+ foreign key (coverage_term_id) references coverage_terms (coverage_term_id),
+ foreign key (plan_version_id) references benefit_plan_versions (plan_version_id),
+ check (units>0)
 );
 
--- 5 團險與方案 · group_coverage_units　團險承保單位
 create table policy.group_coverage_units (
-  coverage_id uuid not null,
-  unit_id uuid not null,
-  plan_ref text not null,
-  primary key (coverage_id, unit_id),
-  foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
-  foreign key (unit_id) references organization_units (unit_id) on delete restrict,
-  check (btrim(plan_ref) <> '')
+ coverage_id uuid not null,
+ unit_id uuid not null,
+ plan_ref text not null,
+ primary key (coverage_id, unit_id),
+ foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
+ foreign key (unit_id) references organization_units (unit_id) on delete restrict,
+ check (btrim(plan_ref) <> '')
 );
 
--- 5 團險與方案 · group_enrollments　團險加退保
 create table policy.group_enrollments (
-  enrollment_id uuid not null,
-  coverage_id uuid not null,
-  insured_id uuid not null,
-  member_id uuid not null,
-  valid_from date not null,
-  recorded_at timestamptz not null,
-  valid_until date,
-  primary key (enrollment_id),
-  unique (coverage_id, insured_id, member_id, valid_from, recorded_at),
-  foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
-  foreign key (insured_id) references persons (party_id) on delete restrict,
-  foreign key (member_id) references persons (party_id) on delete restrict,
-  check (valid_until is null or valid_until >= valid_from)
+ enrollment_id uuid not null,
+ coverage_id uuid not null,
+ insured_id uuid not null,
+ member_id uuid not null,
+ valid_from date not null,
+ recorded_at timestamptz not null,
+ valid_until date,
+ primary key (enrollment_id),
+ unique (coverage_id, insured_id, member_id, valid_from, recorded_at),
+ foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
+ foreign key (insured_id) references persons (party_id) on delete restrict,
+ foreign key (member_id) references persons (party_id) on delete restrict,
+ check (valid_until is null or valid_until >= valid_from)
 );
 
--- 5 團險與方案 · enrollment_evidence　加退保憑據
 create table policy.enrollment_evidence (
-  enrollment_id uuid not null,
-  evidence_id uuid not null,
-  primary key (enrollment_id, evidence_id),
-  foreign key (enrollment_id) references group_enrollments (enrollment_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+ enrollment_id uuid not null,
+ evidence_id uuid not null,
+ primary key (enrollment_id, evidence_id),
+ foreign key (enrollment_id) references group_enrollments (enrollment_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 5 團險與方案 · plan_benefits　團險方案給付
 create table policy.plan_benefits (
-  plan_ref text not null,
-  coverage_id uuid not null,
-  benefit_ref text not null,
-  primary key (plan_ref, coverage_id, benefit_ref),
-  foreign key (coverage_id, benefit_ref) references coverage_benefits (coverage_id, benefit_ref) on delete restrict,
-  check (btrim(plan_ref) <> ''),
-  check (btrim(benefit_ref) <> '')
+ plan_ref text not null,
+ coverage_id uuid not null,
+ benefit_ref text not null,
+ primary key (plan_ref, coverage_id, benefit_ref),
+ foreign key (coverage_id, benefit_ref) references coverage_benefits (coverage_id, benefit_ref) on delete restrict,
+ check (btrim(plan_ref) <> ''),
+ check (btrim(benefit_ref) <> '')
 );
 
--- 6 給付規則與判準 · calculation_rule_versions　理算規則版本
 create table product.calculation_rule_versions (
-  rule_version_id uuid not null,
-  rule_code text not null,
-  version_code text not null,
-  valid_from date not null,
-  valid_until date,
-  recorded_at timestamptz not null,
-  artifact_ref text not null,
-  primary key (rule_version_id),
-  unique (rule_code, version_code),
-  check (btrim(rule_code) <> ''),
-  check (btrim(version_code) <> ''),
-  check (btrim(artifact_ref) <> ''),
-  check (artifact_ref ~ '^sha256:[0-9a-f]{64}$'),
-  check (valid_until > valid_from)
+ rule_version_id uuid not null,
+ rule_code text not null,
+ version_code text not null,
+ valid_from date not null,
+ valid_until date,
+ recorded_at timestamptz not null,
+ artifact_ref text not null,
+ primary key (rule_version_id),
+ unique (rule_code, version_code),
+ check (btrim(rule_code) <> ''),
+ check (btrim(version_code) <> ''),
+ check (btrim(artifact_ref) <> ''),
+ check (artifact_ref ~ '^sha256:[0-9a-f]{64}$'),
+ check (valid_until > valid_from)
 );
 
--- 6 給付規則與判準 · benefit_rules　保險給付規則
 create table product.benefit_rules (
-  rule_version_id uuid not null,
-  product_ref text not null check (btrim(product_ref)<>''),
-  clause_version_id uuid not null,
-  benefit_code text not null,
-  expense_limited boolean not null,
-  primary key (rule_version_id),
-  foreign key (rule_version_id) references calculation_rule_versions (rule_version_id),
-  foreign key (clause_version_id,benefit_code) references clause_benefits (clause_version_id,benefit_code)
+ rule_version_id uuid not null,
+ product_ref text not null check (btrim(product_ref)<>''),
+ clause_version_id uuid not null,
+ benefit_code text not null,
+ expense_limited boolean not null,
+ primary key (rule_version_id),
+ foreign key (rule_version_id) references calculation_rule_versions (rule_version_id),
+ foreign key (clause_version_id,benefit_code) references clause_benefits (clause_version_id,benefit_code)
 );
 
--- 6 給付規則與判準 · rule_modifiers　規則包修改條款
 create table product.rule_modifiers (
-  rule_version_id uuid not null,
-  modifier_clause_version_id uuid not null,
-  primary key (rule_version_id,modifier_clause_version_id),
-  foreign key (rule_version_id) references benefit_rules (rule_version_id),
-  foreign key (modifier_clause_version_id) references clause_versions (clause_version_id)
+ rule_version_id uuid not null,
+ modifier_clause_version_id uuid not null,
+ primary key (rule_version_id,modifier_clause_version_id),
+ foreign key (rule_version_id) references benefit_rules (rule_version_id),
+ foreign key (modifier_clause_version_id) references clause_versions (clause_version_id)
 );
 
--- 6 給付規則與判準 · benefit_criteria　給付要件
 create table product.benefit_criteria (
-  rule_version_id uuid not null,
-  criterion_ref text not null check (btrim(criterion_ref)<>''),
-  primary key (rule_version_id,criterion_ref),
-  foreign key (rule_version_id) references benefit_rules (rule_version_id)
+ rule_version_id uuid not null,
+ criterion_ref text not null check (btrim(criterion_ref)<>''),
+ primary key (rule_version_id,criterion_ref),
+ foreign key (rule_version_id) references benefit_rules (rule_version_id)
 );
 
--- 6 給付規則與判準 · criterion_outcomes　判準允許結果
 create table product.criterion_outcomes (
-  criterion_ref text not null check (btrim(criterion_ref) <> ''),
-  result_code text not null check (btrim(result_code) <> ''),
-  primary key (criterion_ref,result_code)
+ criterion_ref text not null check (btrim(criterion_ref) <> ''),
+ result_code text not null check (btrim(result_code) <> ''),
+ primary key (criterion_ref,result_code)
 );
 
--- 6 給付規則與判準 · benefit_coordination_rules　給付項目協調規則
 create table product.benefit_coordination_rules (
-  rule_version_id uuid not null,
-  mode_code text not null check (mode_code in ('DIFFERENCE','HIGHEST','EXCLUSIVE','TERMINATED')),
-  primary key (rule_version_id),
-  foreign key (rule_version_id) references benefit_rules (rule_version_id)
+ rule_version_id uuid not null,
+ mode_code text not null check (mode_code in ('DIFFERENCE','HIGHEST','EXCLUSIVE','TERMINATED')),
+ primary key (rule_version_id),
+ foreign key (rule_version_id) references benefit_rules (rule_version_id)
 );
 
--- 6 給付規則與判準 · benefit_dependencies　給付項目間的扣抵與互斥
 create table policy.benefit_dependencies (
-  coverage_id uuid not null,
-  benefit_ref text not null,
-  rule_version_id uuid not null,
-  source_coverage_id uuid not null,
-  source_benefit_ref text not null,
-  primary key (coverage_id,benefit_ref,rule_version_id,source_coverage_id,source_benefit_ref),
-  foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref),
-  foreign key (rule_version_id) references benefit_coordination_rules (rule_version_id),
-  foreign key (source_coverage_id,source_benefit_ref) references coverage_benefits (coverage_id,benefit_ref),
-  check ((coverage_id,benefit_ref)<>(source_coverage_id,source_benefit_ref))
+ coverage_id uuid not null,
+ benefit_ref text not null,
+ rule_version_id uuid not null,
+ source_coverage_id uuid not null,
+ source_benefit_ref text not null,
+ primary key (coverage_id,benefit_ref,rule_version_id,source_coverage_id,source_benefit_ref),
+ foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref),
+ foreign key (rule_version_id) references benefit_coordination_rules (rule_version_id),
+ foreign key (source_coverage_id,source_benefit_ref) references coverage_benefits (coverage_id,benefit_ref),
+ check ((coverage_id,benefit_ref)<>(source_coverage_id,source_benefit_ref))
 );
 
--- 6 給付規則與判準 · benefit_deadline_rules　給付期限規則
 create table policy.benefit_deadline_rules (
-  coverage_id uuid not null,
-  benefit_ref text not null check (btrim(benefit_ref) <> ''),
-  rule_ref text not null check (btrim(rule_ref) <> ''),
-  primary key (coverage_id,benefit_ref,rule_ref),
-  foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref) on delete restrict
+ coverage_id uuid not null,
+ benefit_ref text not null check (btrim(benefit_ref) <> ''),
+ rule_ref text not null check (btrim(rule_ref) <> ''),
+ primary key (coverage_id,benefit_ref,rule_ref),
+ foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref) on delete restrict
 );
 
--- 6 給付規則與判準 · required_reviews　必要覆核
 create table product.required_reviews (
-  rule_version_id uuid not null,
-  stage_code text not null,
-  primary key (rule_version_id, stage_code),
-  foreign key (rule_version_id) references calculation_rule_versions (rule_version_id) on delete restrict,
-  check (btrim(stage_code) <> '')
+ rule_version_id uuid not null,
+ stage_code text not null,
+ primary key (rule_version_id, stage_code),
+ foreign key (rule_version_id) references calculation_rule_versions (rule_version_id) on delete restrict,
+ check (btrim(stage_code) <> '')
 );
 
--- 7 限額設定 · limit_programs　限額制度
 create table product.limit_programs (
-  program_ref text not null,
-  scope_kind text not null,
-  unit_code text not null,
-  currency_code text,
-  mode_code text not null,
-  primary key (program_ref),
-  check (btrim(program_ref) <> ''),
-  check (btrim(scope_kind) <> ''),
-  check (btrim(unit_code) <> ''),
-  check (btrim(currency_code) <> ''),
-  check (btrim(mode_code) <> ''),
-  check (mode_code in ('NET','RULE') and (mode_code<>'NET' or unit_code='AMOUNT')),
-  check ((unit_code='AMOUNT')=(currency_code is not null))
+ program_ref text not null,
+ scope_kind text not null,
+ unit_code text not null,
+ currency_code text,
+ mode_code text not null,
+ primary key (program_ref),
+ check (btrim(program_ref) <> ''),
+ check (btrim(scope_kind) <> ''),
+ check (btrim(unit_code) <> ''),
+ check (btrim(currency_code) <> ''),
+ check (btrim(mode_code) <> ''),
+ check (mode_code in ('NET','RULE') and (mode_code<>'NET' or unit_code='AMOUNT')),
+ check ((unit_code='AMOUNT')=(currency_code is not null))
 );
 
--- 7 限額設定 · coverage_limits　給付適用限額
 create table policy.coverage_limits (
-  coverage_id uuid not null,
-  benefit_ref text not null,
-  program_ref text not null,
-  primary key (coverage_id, benefit_ref, program_ref),
-  foreign key (program_ref) references limit_programs (program_ref) on delete restrict,
-  foreign key (coverage_id, benefit_ref) references coverage_benefits (coverage_id, benefit_ref) on delete restrict,
-  check (btrim(benefit_ref) <> ''),
-  check (btrim(program_ref) <> '')
+ coverage_id uuid not null,
+ benefit_ref text not null,
+ program_ref text not null,
+ primary key (coverage_id, benefit_ref, program_ref),
+ foreign key (program_ref) references limit_programs (program_ref) on delete restrict,
+ foreign key (coverage_id, benefit_ref) references coverage_benefits (coverage_id, benefit_ref) on delete restrict,
+ check (btrim(benefit_ref) <> ''),
+ check (btrim(program_ref) <> '')
 );
 
--- 8 受理與分案 · claim_submissions　理賠申請
 create table claim.claim_submissions (
-  submission_id uuid not null,
-  received_at timestamptz not null,
-  lock_version bigint not null default 1,
-  primary key (submission_id),
-  check (lock_version >= 1)
+ submission_id uuid not null,
+ received_at timestamptz not null,
+ lock_version bigint not null default 1,
+ primary key (submission_id),
+ check (lock_version >= 1)
 );
 
--- 8 受理與分案 · submission_items　理賠請求項目
 create table claim.submission_items (
-  item_id uuid not null,
-  submission_id uuid not null,
-  request_code text,
-  lock_version bigint not null default 1,
-  primary key (item_id),
-  foreign key (submission_id) references claim_submissions (submission_id) on delete restrict,
-  check (btrim(request_code) <> ''),
-  check (lock_version >= 1)
+ item_id uuid not null,
+ submission_id uuid not null,
+ request_code text,
+ lock_version bigint not null default 1,
+ primary key (item_id),
+ foreign key (submission_id) references claim_submissions (submission_id) on delete restrict,
+ check (btrim(request_code) <> ''),
+ check (lock_version >= 1)
 );
 
--- 8 受理與分案 · item_parties　請求項目關係人
 create table claim.item_parties (
-  item_id uuid not null,
-  party_id uuid not null,
-  role_code text not null,
-  primary key (item_id, party_id, role_code),
-  foreign key (item_id) references submission_items (item_id) on delete restrict,
-  foreign key (party_id) references parties (party_id) on delete restrict,
-  check (btrim(role_code) <> '')
+ item_id uuid not null,
+ party_id uuid not null,
+ role_code text not null,
+ primary key (item_id, party_id, role_code),
+ foreign key (item_id) references submission_items (item_id) on delete restrict,
+ foreign key (party_id) references parties (party_id) on delete restrict,
+ check (btrim(role_code) <> '')
 );
 
--- 8 受理與分案 · item_evidence　請求項目憑據
 create table claim.item_evidence (
-  item_id uuid not null,
-  evidence_id uuid not null,
-  primary key (item_id, evidence_id),
-  foreign key (item_id) references submission_items (item_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+ item_id uuid not null,
+ evidence_id uuid not null,
+ primary key (item_id, evidence_id),
+ foreign key (item_id) references submission_items (item_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 8 受理與分案 · policy_claims　理賠案件
 create table claim.policy_claims (
-  claim_id uuid not null,
-  policy_id uuid not null,
-  currency_code text not null,
-  lock_version bigint not null default 1,
-  primary key (claim_id),
-  foreign key (policy_id) references policies (policy_id) on delete restrict,
-  check (btrim(currency_code) <> ''),
-  check (lock_version >= 1)
+ claim_id uuid not null,
+ policy_id uuid not null,
+ currency_code text not null,
+ lock_version bigint not null default 1,
+ primary key (claim_id),
+ foreign key (policy_id) references policies (policy_id) on delete restrict,
+ check (btrim(currency_code) <> ''),
+ check (lock_version >= 1)
 );
 
--- 8 受理與分案 · claim_item_assignments　請求項目分案
 create table claim.claim_item_assignments (
-  claim_id uuid not null,
-  item_id uuid not null,
-  assigned_at timestamptz not null,
-  primary key (claim_id, item_id),
-  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-  foreign key (item_id) references submission_items (item_id) on delete restrict
+ claim_id uuid not null,
+ item_id uuid not null,
+ assigned_at timestamptz not null,
+ primary key (claim_id, item_id),
+ foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+ foreign key (item_id) references submission_items (item_id) on delete restrict
 );
 
--- 8 受理與分案 · claim_links　案件關聯
 create table claim.claim_links (
-  claim_id uuid not null,
-  related_id uuid not null,
-  link_code text not null,
-  primary key (claim_id, related_id),
-  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-  foreign key (related_id) references policy_claims (claim_id) on delete restrict,
-  check (btrim(link_code) <> ''),
-  check (claim_id<>related_id and link_code in ('SPLIT','MERGE','TRANSFER'))
+ claim_id uuid not null,
+ related_id uuid not null,
+ link_code text not null,
+ primary key (claim_id, related_id),
+ foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+ foreign key (related_id) references policy_claims (claim_id) on delete restrict,
+ check (btrim(link_code) <> ''),
+ check (claim_id<>related_id and link_code in ('SPLIT','MERGE','TRANSFER'))
 );
 
--- 8 受理與分案 · claim_identities　案件採用身分查證
 create table claim.claim_identities (
-  claim_id uuid not null,
-  identity_entry_id uuid not null,
-  reviewed_at timestamptz not null,
-  primary key (claim_id, identity_entry_id, reviewed_at),
-  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-  foreign key (identity_entry_id, reviewed_at) references identity_reviews (identity_entry_id, reviewed_at) on delete restrict
+ claim_id uuid not null,
+ identity_entry_id uuid not null,
+ reviewed_at timestamptz not null,
+ primary key (claim_id, identity_entry_id, reviewed_at),
+ foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+ foreign key (identity_entry_id, reviewed_at) references identity_reviews (identity_entry_id, reviewed_at) on delete restrict
 );
 
--- 8 受理與分案 · claim_targets　案件比對對象
 create table claim.claim_targets (
-  claim_id uuid not null,
-  subject_id uuid not null,
-  primary key (claim_id, subject_id),
-  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-  foreign key (subject_id) references insured_subjects (subject_id) on delete restrict
+ claim_id uuid not null,
+ subject_id uuid not null,
+ primary key (claim_id, subject_id),
+ foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+ foreign key (subject_id) references insured_subjects (subject_id) on delete restrict
 );
 
--- 8 受理與分案 · claim_events　案件狀態異動
 create table claim.claim_events (
-  claim_id uuid not null,
-  event_no integer not null,
-  state_code text not null,
-  occurred_at timestamptz not null,
-  actor_ref text not null,
-  reason text,
-  primary key (claim_id, event_no),
-  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-  check (btrim(state_code) <> ''),
-  check (btrim(actor_ref) <> ''),
-  check (btrim(reason) <> ''),
-  check (event_no > 0)
+ claim_id uuid not null,
+ event_no integer not null,
+ state_code text not null,
+ occurred_at timestamptz not null,
+ actor_ref text not null,
+ reason text,
+ primary key (claim_id, event_no),
+ foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+ check (btrim(state_code) <> ''),
+ check (btrim(actor_ref) <> ''),
+ check (btrim(reason) <> ''),
+ check (event_no > 0)
 );
 
--- 9 事故與成因 · incidents　申報事故
 create table claim.incidents (
-  incident_id uuid not null,
-  reported_on_date date not null,
-  lock_version bigint not null default 1,
-  primary key (incident_id),
-  check (lock_version >= 1)
+ incident_id uuid not null,
+ reported_on_date date not null,
+ lock_version bigint not null default 1,
+ primary key (incident_id),
+ check (lock_version >= 1)
 );
 
--- 7 限額設定 · limit_scopes　限額歸屬範圍
 create table adjudication.limit_scopes (
-  scope_ref text not null,
-  scope_kind text not null,
-  party_id uuid,
-  incident_id uuid,
-  subject_id uuid,
-  primary key (scope_ref),
-  foreign key (party_id) references parties (party_id) on delete restrict,
-  foreign key (incident_id) references incidents (incident_id) on delete restrict,
-  foreign key (subject_id) references insured_subjects (subject_id) on delete restrict,
-  check (btrim(scope_ref) <> ''),
-  check (btrim(scope_kind) <> ''),
-  check (num_nonnulls(party_id,incident_id,subject_id)<=1),
-  check ((scope_kind='PERSON')=(party_id is not null)),
-  check ((scope_kind='INCIDENT')=(incident_id is not null)),
-  check ((scope_kind='SUBJECT')=(subject_id is not null))
+ scope_ref text not null,
+ scope_kind text not null,
+ party_id uuid,
+ incident_id uuid,
+ subject_id uuid,
+ primary key (scope_ref),
+ foreign key (party_id) references parties (party_id) on delete restrict,
+ foreign key (incident_id) references incidents (incident_id) on delete restrict,
+ foreign key (subject_id) references insured_subjects (subject_id) on delete restrict,
+ check (btrim(scope_ref) <> ''),
+ check (btrim(scope_kind) <> ''),
+ check (num_nonnulls(party_id,incident_id,subject_id)<=1),
+ check ((scope_kind='PERSON')=(party_id is not null)),
+ check ((scope_kind='INCIDENT')=(incident_id is not null)),
+ check ((scope_kind='SUBJECT')=(subject_id is not null))
 );
 
--- 7 限額設定 · limit_accounts　限額帳戶
 create table adjudication.limit_accounts (
-  account_ref text not null,
-  program_ref text not null,
-  scope_ref text not null,
-  valid_from date not null,
-  valid_until date not null,
-  ceiling numeric(22,4) not null,
-  primary key (account_ref),
-  unique (program_ref, scope_ref, valid_from),
-  foreign key (program_ref) references limit_programs (program_ref) on delete restrict,
-  foreign key (scope_ref) references limit_scopes (scope_ref) on delete restrict,
-  check (btrim(account_ref) <> ''),
-  check (btrim(program_ref) <> ''),
-  check (btrim(scope_ref) <> ''),
-  check (ceiling <> 'NaN'::numeric),
-  check (valid_until>valid_from and ceiling>0)
+ account_ref text not null,
+ program_ref text not null,
+ scope_ref text not null,
+ valid_from date not null,
+ valid_until date not null,
+ ceiling numeric(22,4) not null,
+ primary key (account_ref),
+ unique (program_ref, scope_ref, valid_from),
+ foreign key (program_ref) references limit_programs (program_ref) on delete restrict,
+ foreign key (scope_ref) references limit_scopes (scope_ref) on delete restrict,
+ check (btrim(account_ref) <> ''),
+ check (btrim(program_ref) <> ''),
+ check (btrim(scope_ref) <> ''),
+ check (ceiling <> 'NaN'::numeric),
+ check (valid_until>valid_from and ceiling>0)
 );
 
--- 9 事故與成因 · incident_parties　事故關係人
 create table claim.incident_parties (
-  incident_party_id uuid not null,
-  incident_id uuid not null,
-  party_id uuid not null,
-  lock_version bigint not null default 1,
-  primary key (incident_party_id),
-  unique (incident_id, party_id),
-  foreign key (incident_id) references incidents (incident_id) on delete restrict,
-  foreign key (party_id) references parties (party_id) on delete restrict,
-  check (lock_version >= 1)
+ incident_party_id uuid not null,
+ incident_id uuid not null,
+ party_id uuid not null,
+ lock_version bigint not null default 1,
+ primary key (incident_party_id),
+ unique (incident_id, party_id),
+ foreign key (incident_id) references incidents (incident_id) on delete restrict,
+ foreign key (party_id) references parties (party_id) on delete restrict,
+ check (lock_version >= 1)
 );
 
--- 9 事故與成因 · incident_roles　事故角色
 create table claim.incident_roles (
-  incident_party_id uuid not null,
-  role_code text not null,
-  primary key (incident_party_id, role_code),
-  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
-  check (btrim(role_code) <> '')
+ incident_party_id uuid not null,
+ role_code text not null,
+ primary key (incident_party_id, role_code),
+ foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
+ check (btrim(role_code) <> '')
 );
 
--- 9 事故與成因 · incident_categories　事故類別
 create table claim.incident_categories (
-  incident_id uuid not null,
-  category_code text not null,
-  primary key (incident_id, category_code),
-  foreign key (incident_id) references incidents (incident_id) on delete restrict,
-  check (btrim(category_code) <> '')
+ incident_id uuid not null,
+ category_code text not null,
+ primary key (incident_id, category_code),
+ foreign key (incident_id) references incidents (incident_id) on delete restrict,
+ check (btrim(category_code) <> '')
 );
 
 
--- 9 事故與成因 · item_incidents　請求項目與事故
 create table claim.item_incidents (
-  item_id uuid not null,
-  incident_id uuid not null,
-  primary key (item_id, incident_id),
-  foreign key (item_id) references submission_items (item_id) on delete restrict,
-  foreign key (incident_id) references incidents (incident_id) on delete restrict
+ item_id uuid not null,
+ incident_id uuid not null,
+ primary key (item_id, incident_id),
+ foreign key (item_id) references submission_items (item_id) on delete restrict,
+ foreign key (incident_id) references incidents (incident_id) on delete restrict
 );
 
--- 9 事故與成因 · incident_links　事故關聯
 create table claim.incident_links (
-  prior_id uuid not null,
-  subsequent_id uuid not null,
-  primary key (prior_id, subsequent_id),
-  foreign key (prior_id) references incidents (incident_id) on delete restrict,
-  foreign key (subsequent_id) references incidents (incident_id) on delete restrict,
-  check (prior_id <> subsequent_id)
+ prior_id uuid not null,
+ subsequent_id uuid not null,
+ primary key (prior_id, subsequent_id),
+ foreign key (prior_id) references incidents (incident_id) on delete restrict,
+ foreign key (subsequent_id) references incidents (incident_id) on delete restrict,
+ check (prior_id <> subsequent_id)
 );
 
--- 9 事故與成因 · incident_revisions　事故版本
 create table claim.incident_revisions (
-  revision_id uuid not null,
-  incident_id uuid not null,
-  effective_on date not null,
-  recorded_at timestamptz not null,
-  primary key (revision_id),
-  unique (incident_id, recorded_at),
-  foreign key (incident_id) references incidents (incident_id) on delete restrict
+ revision_id uuid not null,
+ incident_id uuid not null,
+ effective_on date not null,
+ recorded_at timestamptz not null,
+ primary key (revision_id),
+ unique (incident_id, recorded_at),
+ foreign key (incident_id) references incidents (incident_id) on delete restrict
 );
 
--- 9 事故與成因 · revision_causes　事故版本原因
 create table claim.revision_causes (
-  revision_id uuid not null,
-  cause_code text not null,
-  primary key (revision_id, cause_code),
-  foreign key (revision_id) references incident_revisions (revision_id) on delete restrict,
-  check (btrim(cause_code) <> '')
+ revision_id uuid not null,
+ cause_code text not null,
+ primary key (revision_id, cause_code),
+ foreign key (revision_id) references incident_revisions (revision_id) on delete restrict,
+ check (btrim(cause_code) <> '')
 );
 
--- 9 事故與成因 · revision_evidence　事故版本憑據
 create table claim.revision_evidence (
-  revision_id uuid not null,
-  evidence_id uuid not null,
-  primary key (revision_id, evidence_id),
-  foreign key (revision_id) references incident_revisions (revision_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+ revision_id uuid not null,
+ evidence_id uuid not null,
+ primary key (revision_id, evidence_id),
+ foreign key (revision_id) references incident_revisions (revision_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 10 審理單元與派案 · benefit_occurrences　給付審理事由
 create table claim.benefit_occurrences (
-  claim_id uuid not null,
-  coverage_id uuid not null,
-  benefit_ref text not null,
-  subject_id uuid not null,
-  occurrence_ref text not null,
-  basis_id uuid not null,
-  primary key (claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref),
-  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-  foreign key (basis_id) references evidence_records (evidence_id) on delete restrict,
-  foreign key (coverage_id, benefit_ref, subject_id) references benefit_subjects (coverage_id, benefit_ref, subject_id) on delete restrict,
-  check (btrim(benefit_ref) <> ''),
-  check (btrim(occurrence_ref) <> '')
+ claim_id uuid not null,
+ coverage_id uuid not null,
+ benefit_ref text not null,
+ subject_id uuid not null,
+ occurrence_ref text not null,
+ basis_id uuid not null,
+ primary key (claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref),
+ foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+ foreign key (basis_id) references evidence_records (evidence_id) on delete restrict,
+ foreign key (coverage_id, benefit_ref, subject_id) references benefit_subjects (coverage_id, benefit_ref, subject_id) on delete restrict,
+ check (btrim(benefit_ref) <> ''),
+ check (btrim(occurrence_ref) <> '')
 );
 
--- 10 審理單元與派案 · claim_review_units　理賠審理單元
 create table claim.claim_review_units (
-  review_unit_id uuid not null,
-  claim_id uuid not null,
-  coverage_id uuid not null,
-  subject_id uuid not null,
-  benefit_ref text not null,
-  occurrence_ref text not null,
-  lock_version bigint not null default 1,
-  primary key (review_unit_id),
-  unique (claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref),
-  foreign key (claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref) references benefit_occurrences (claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref) on delete restrict,
-  check (btrim(benefit_ref) <> ''),
-  check (btrim(occurrence_ref) <> ''),
-  check (lock_version >= 1)
+ review_unit_id uuid not null,
+ claim_id uuid not null,
+ coverage_id uuid not null,
+ subject_id uuid not null,
+ benefit_ref text not null,
+ occurrence_ref text not null,
+ lock_version bigint not null default 1,
+ primary key (review_unit_id),
+ unique (claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref),
+ foreign key (claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref) references benefit_occurrences (claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref) on delete restrict,
+ check (btrim(benefit_ref) <> ''),
+ check (btrim(occurrence_ref) <> ''),
+ check (lock_version >= 1)
 );
 
--- 10 審理單元與派案 · item_review_units　請求與審理單元
 create table claim.item_review_units (
-  item_id uuid not null,
-  review_unit_id uuid not null,
-  primary key (item_id, review_unit_id),
-  foreign key (item_id) references submission_items (item_id) on delete restrict,
-  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
+ item_id uuid not null,
+ review_unit_id uuid not null,
+ primary key (item_id, review_unit_id),
+ foreign key (item_id) references submission_items (item_id) on delete restrict,
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
 );
 
--- 10 審理單元與派案 · review_unit_claimants　理賠請求人
 create table claim.review_unit_claimants (
-  review_unit_id uuid not null,
-  party_id uuid not null,
-  primary key (review_unit_id),
-  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-  foreign key (party_id) references parties (party_id) on delete restrict
+ review_unit_id uuid not null,
+ party_id uuid not null,
+ primary key (review_unit_id),
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+ foreign key (party_id) references parties (party_id) on delete restrict
 );
 
--- 10 審理單元與派案 · review_unit_incidents　審理單元與事故
 create table claim.review_unit_incidents (
-  review_unit_id uuid not null,
-  incident_id uuid not null,
-  primary key (review_unit_id, incident_id),
-  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-  foreign key (incident_id) references incidents (incident_id) on delete restrict
+ review_unit_id uuid not null,
+ incident_id uuid not null,
+ primary key (review_unit_id, incident_id),
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+ foreign key (incident_id) references incidents (incident_id) on delete restrict
 );
 
--- 10 審理單元與派案 · affected_parties　第三人傷者
 -- @module loss
 create table liability.affected_parties (
-  review_unit_id uuid not null,
-  incident_party_id uuid not null,
-  primary key (review_unit_id,incident_party_id),
-  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict
+ review_unit_id uuid not null,
+ incident_party_id uuid not null,
+ primary key (review_unit_id,incident_party_id),
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+ foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict
 );
 
--- 10 審理單元與派案 · benefit_due_events　到期給付基準
 create table claim.benefit_due_events (
-  review_unit_id uuid not null,
-  due_on date not null,
-  party_id uuid not null,
-  lock_version bigint not null default 1,
-  primary key (review_unit_id),
-  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-  foreign key (party_id) references parties (party_id) on delete restrict,
-  check (lock_version >= 1)
+ review_unit_id uuid not null,
+ due_on date not null,
+ party_id uuid not null,
+ lock_version bigint not null default 1,
+ primary key (review_unit_id),
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+ foreign key (party_id) references parties (party_id) on delete restrict,
+ check (lock_version >= 1)
 );
 
--- 10 審理單元與派案 · claim_unit_assignments　案件承辦單位
 create table claim.claim_unit_assignments (
-  claim_id uuid not null,
-  duty_code text not null,
-  effective_at timestamptz not null,
-  recorded_at timestamptz not null,
-  unit_id uuid,
-  primary key (claim_id, duty_code, effective_at, recorded_at),
-  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-  foreign key (unit_id) references organization_units (unit_id) on delete restrict,
-  check (btrim(duty_code) <> '')
+ claim_id uuid not null,
+ duty_code text not null,
+ effective_at timestamptz not null,
+ recorded_at timestamptz not null,
+ unit_id uuid,
+ primary key (claim_id, duty_code, effective_at, recorded_at),
+ foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+ foreign key (unit_id) references organization_units (unit_id) on delete restrict,
+ check (btrim(duty_code) <> '')
 );
 
--- 10 審理單元與派案 · review_unit_events　審理單元狀態異動
 create table claim.review_unit_events (
-  review_unit_id uuid not null,
-  event_no integer not null,
-  state_code text not null,
-  occurred_at timestamptz not null,
-  actor_ref text not null,
-  reason text,
-  reopen_kind text,
-  check ((state_code='REOPENED')=(reopen_kind is not null) and reopen_kind in ('ADMIN','REASSESS')),
-  primary key (review_unit_id, event_no),
-  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-  check (btrim(state_code) <> ''),
-  check (btrim(actor_ref) <> ''),
-  check (btrim(reason) <> ''),
-  check (event_no > 0)
+ review_unit_id uuid not null,
+ event_no integer not null,
+ state_code text not null,
+ occurred_at timestamptz not null,
+ actor_ref text not null,
+ reason text,
+ reopen_kind text,
+ check ((state_code='REOPENED')=(reopen_kind is not null) and reopen_kind in ('ADMIN','REASSESS')),
+ primary key (review_unit_id, event_no),
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+ check (btrim(state_code) <> ''),
+ check (btrim(actor_ref) <> ''),
+ check (btrim(reason) <> ''),
+ check (event_no > 0)
 );
 
--- 10 審理單元與派案 · review_unit_scopes　審理單元限額歸屬
 create table claim.review_unit_scopes (
-  review_unit_id uuid not null,
-  program_ref text not null,
-  scope_ref text not null,
-  evidence_id uuid not null,
-  primary key (review_unit_id, program_ref),
-  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-  foreign key (program_ref) references limit_programs (program_ref) on delete restrict,
-  foreign key (scope_ref) references limit_scopes (scope_ref) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-  check (btrim(program_ref) <> ''),
-  check (btrim(scope_ref) <> '')
+ review_unit_id uuid not null,
+ program_ref text not null,
+ scope_ref text not null,
+ evidence_id uuid not null,
+ primary key (review_unit_id, program_ref),
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+ foreign key (program_ref) references limit_programs (program_ref) on delete restrict,
+ foreign key (scope_ref) references limit_scopes (scope_ref) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+ check (btrim(program_ref) <> ''),
+ check (btrim(scope_ref) <> '')
 );
 
--- 11 承保效力與資格 · coverage_assessments　承保比對結果
 create table claim.coverage_assessments (
-  claim_id uuid not null,
-  item_id uuid not null,
-  assessed_at timestamptz not null,
-  result_code text not null,
-  reviewer_ref text not null,
-  reason text,
-  primary key (claim_id, item_id, assessed_at),
-  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-  foreign key (item_id) references submission_items (item_id) on delete restrict,
-  check (btrim(result_code) <> ''),
-  check (btrim(reviewer_ref) <> ''),
-  check (btrim(reason) <> ''),
-  check (result_code in ('PENDING','MATCHED','NOT_INSURED','OUT_OF_PERIOD','SUBJECT_NOT_COVERED','DUPLICATE','WITHDRAWN','TRANSFERRED')),
-  check (result_code in ('PENDING','MATCHED') or reason is not null)
+ claim_id uuid not null,
+ item_id uuid not null,
+ assessed_at timestamptz not null,
+ result_code text not null,
+ reviewer_ref text not null,
+ reason text,
+ primary key (claim_id, item_id, assessed_at),
+ foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+ foreign key (item_id) references submission_items (item_id) on delete restrict,
+ check (btrim(result_code) <> ''),
+ check (btrim(reviewer_ref) <> ''),
+ check (btrim(reason) <> ''),
+ check (result_code in ('PENDING','MATCHED','NOT_INSURED','OUT_OF_PERIOD','SUBJECT_NOT_COVERED','DUPLICATE','WITHDRAWN','TRANSFERRED')),
+ check (result_code in ('PENDING','MATCHED') or reason is not null)
 );
 
--- 11 承保效力與資格 · member_eligibility　成員承保資格
 -- @module extensions
 create table claim.member_eligibility (
-  review_unit_id uuid not null,
-  party_id uuid not null,
-  covered_from date,
-  covered_until date,
-  lock_version bigint not null default 1,
-  primary key (review_unit_id),
-  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-  foreign key (party_id) references parties (party_id) on delete restrict,
-  check (covered_until is null or (covered_from is not null and covered_until > covered_from)),
-  check (lock_version >= 1)
+ review_unit_id uuid not null,
+ party_id uuid not null,
+ covered_from date,
+ covered_until date,
+ lock_version bigint not null default 1,
+ primary key (review_unit_id),
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+ foreign key (party_id) references parties (party_id) on delete restrict,
+ check (covered_until is null or (covered_from is not null and covered_until > covered_from)),
+ check (lock_version >= 1)
 );
 
--- 11 承保效力與資格 · member_eligibility_evidence　成員資格憑據
 -- @module extensions
 create table claim.member_eligibility_evidence (
-  review_unit_id uuid not null,
-  evidence_id uuid not null,
-  primary key (review_unit_id, evidence_id),
-  foreign key (review_unit_id) references member_eligibility (review_unit_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+ review_unit_id uuid not null,
+ evidence_id uuid not null,
+ primary key (review_unit_id, evidence_id),
+ foreign key (review_unit_id) references member_eligibility (review_unit_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 12 補件與給付期限 · document_requirements　理賠應備文件
 create table claim.document_requirements (
-  requirement_id uuid not null,
-  review_unit_id uuid not null,
-  requirement_ref text not null check (btrim(requirement_ref)<>''),
-  requested_at timestamptz not null,
-  beneficiary_id uuid,
-  foreign key (beneficiary_id) references parties (party_id),
-  primary key (requirement_id),
-  unique (review_unit_id,requirement_ref),
-  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
+ requirement_id uuid not null,
+ review_unit_id uuid not null,
+ requirement_ref text not null check (btrim(requirement_ref)<>''),
+ requested_at timestamptz not null,
+ beneficiary_id uuid,
+ foreign key (beneficiary_id) references parties (party_id),
+ primary key (requirement_id),
+ unique (review_unit_id,requirement_ref),
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
 );
 
--- 12 補件與給付期限 · requirement_assessments　文件需求審查
 create table claim.requirement_assessments (
-  finding_id uuid not null,
-  requirement_id uuid not null,
-  assessed_at timestamptz not null,
-  result_code text not null check (result_code in ('MISSING','MET','SUBSTITUTE','WAIVED')),
-  reviewer_ref text not null check (btrim(reviewer_ref)<>''),
-  primary key (finding_id),
-  unique (requirement_id,assessed_at),
-  foreign key (requirement_id) references document_requirements (requirement_id) on delete restrict
+ finding_id uuid not null,
+ requirement_id uuid not null,
+ assessed_at timestamptz not null,
+ result_code text not null check (result_code in ('MISSING','MET','SUBSTITUTE','WAIVED')),
+ reviewer_ref text not null check (btrim(reviewer_ref)<>''),
+ primary key (finding_id),
+ unique (requirement_id,assessed_at),
+ foreign key (requirement_id) references document_requirements (requirement_id) on delete restrict
 );
 
--- 12 補件與給付期限 · requirement_evidence　文件審查憑據
 create table claim.requirement_evidence (
-  finding_id uuid not null,
-  evidence_id uuid not null,
-  primary key (finding_id,evidence_id),
-  foreign key (finding_id) references requirement_assessments (finding_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+ finding_id uuid not null,
+ evidence_id uuid not null,
+ primary key (finding_id,evidence_id),
+ foreign key (finding_id) references requirement_assessments (finding_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 12 補件與給付期限 · completeness_assessments　文件齊備認定
 create table claim.completeness_assessments (
-  completeness_id uuid not null,
-  review_unit_id uuid not null,
-  assessed_at timestamptz not null,
-  complete_on date,
-  assessor_ref text not null check (btrim(assessor_ref)<>''),
-  beneficiary_id uuid,
-  foreign key (beneficiary_id) references parties (party_id),
-  primary key (completeness_id),
+ completeness_id uuid not null,
+ review_unit_id uuid not null,
+ assessed_at timestamptz not null,
+ complete_on date,
+ assessor_ref text not null check (btrim(assessor_ref)<>''),
+ beneficiary_id uuid,
+ foreign key (beneficiary_id) references parties (party_id),
+ primary key (completeness_id),
   unique nulls not distinct (review_unit_id,beneficiary_id,assessed_at),
-  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
 );
 
--- 12 補件與給付期限 · claim_deadlines　理賠期限
 create table claim.claim_deadlines (
-  deadline_id uuid not null,
-  completeness_id uuid not null,
-  rule_ref text not null check (btrim(rule_ref) <> ''),
-  purpose text not null check (purpose in ('REVIEW','PAYMENT')),
-  due_on date not null,
-  starts_on date not null,
-  assessed_at timestamptz not null,
-  assessor_ref text not null check (btrim(assessor_ref) <> ''),
-  primary key (deadline_id),
-  unique (completeness_id,purpose,assessed_at),
-  foreign key (completeness_id) references completeness_assessments (completeness_id) on delete restrict,
-  check (starts_on>=due_on)
+ deadline_id uuid not null,
+ completeness_id uuid not null,
+ rule_ref text not null check (btrim(rule_ref) <> ''),
+ purpose text not null check (purpose in ('REVIEW','PAYMENT')),
+ due_on date not null,
+ starts_on date not null,
+ assessed_at timestamptz not null,
+ assessor_ref text not null check (btrim(assessor_ref) <> ''),
+ primary key (deadline_id),
+ unique (completeness_id,purpose,assessed_at),
+ foreign key (completeness_id) references completeness_assessments (completeness_id) on delete restrict,
+ check (starts_on>=due_on)
 );
 
--- 12 補件與給付期限 · deadline_evidence　期限認定憑據
 create table claim.deadline_evidence (
-  deadline_id uuid not null,
-  evidence_id uuid not null,
-  primary key (deadline_id,evidence_id),
-  foreign key (deadline_id) references claim_deadlines (deadline_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+ deadline_id uuid not null,
+ evidence_id uuid not null,
+ primary key (deadline_id,evidence_id),
+ foreign key (deadline_id) references claim_deadlines (deadline_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 13 準備金 · reserve_categories　準備金類別
 -- @module reserves
 create table claim.reserve_categories (
-  category_code text not null,
-  cost_type text not null,
-  primary key (category_code),
-  check (btrim(category_code) <> ''),
-  check (btrim(cost_type) <> ''),
-  check (cost_type in ('INDEMNITY','EXPENSE'))
+ category_code text not null,
+ cost_type text not null,
+ primary key (category_code),
+ check (btrim(category_code) <> ''),
+ check (btrim(cost_type) <> ''),
+ check (cost_type in ('INDEMNITY','EXPENSE'))
 );
 
--- 13 準備金 · claim_reserve_lines　個案賠款準備金明細
 -- @module reserves
 create table claim.claim_reserve_lines (
-  reserve_line_id uuid not null,
-  review_unit_id uuid not null,
-  category_code text not null,
-  primary key (reserve_line_id),
-  unique (review_unit_id, category_code),
-  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-  foreign key (category_code) references reserve_categories (category_code) on delete restrict,
-  check (btrim(category_code) <> '')
+ reserve_line_id uuid not null,
+ review_unit_id uuid not null,
+ category_code text not null,
+ primary key (reserve_line_id),
+ unique (review_unit_id, category_code),
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+ foreign key (category_code) references reserve_categories (category_code) on delete restrict,
+ check (btrim(category_code) <> '')
 );
 
--- 13 準備金 · reserve_movements　準備金異動
 -- @module reserves
 create table claim.reserve_movements (
-  posting_ref text not null,
-  reserve_line_id uuid not null,
-  posted_on date not null,
-  delta_amount numeric(22,4) not null,
-  primary key (posting_ref),
-  foreign key (reserve_line_id) references claim_reserve_lines (reserve_line_id) on delete restrict,
-  check (btrim(posting_ref) <> ''),
-  check (delta_amount <> 'NaN'::numeric),
-  check (delta_amount <> 0)
+ posting_ref text not null,
+ reserve_line_id uuid not null,
+ posted_on date not null,
+ delta_amount numeric(22,4) not null,
+ primary key (posting_ref),
+ foreign key (reserve_line_id) references claim_reserve_lines (reserve_line_id) on delete restrict,
+ check (btrim(posting_ref) <> ''),
+ check (delta_amount <> 'NaN'::numeric),
+ check (delta_amount <> 0)
 );
 
--- 13 準備金 · reserve_reversals　準備金沖正
 -- @module reserves
 create table claim.reserve_reversals (
-  original_ref text not null,
-  reversing_ref text not null,
-  primary key (original_ref),
-  unique (reversing_ref),
-  foreign key (original_ref) references reserve_movements (posting_ref) on delete restrict,
-  foreign key (reversing_ref) references reserve_movements (posting_ref) on delete restrict,
-  check (btrim(original_ref) <> ''),
-  check (btrim(reversing_ref) <> ''),
-  check (original_ref <> reversing_ref)
+ original_ref text not null,
+ reversing_ref text not null,
+ primary key (original_ref),
+ unique (reversing_ref),
+ foreign key (original_ref) references reserve_movements (posting_ref) on delete restrict,
+ foreign key (reversing_ref) references reserve_movements (posting_ref) on delete restrict,
+ check (btrim(original_ref) <> ''),
+ check (btrim(reversing_ref) <> ''),
+ check (original_ref <> reversing_ref)
 );
 
--- 14 專項查證 · death_findings　身故查證
 create table claim.death_findings (
-  incident_party_id uuid not null,
-  checked_at timestamptz not null,
-  finding_code text not null,
-  primary key (incident_party_id, checked_at),
-  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
-  check (btrim(finding_code) <> ''),
-  check (finding_code in ('REPORTED','CERTIFIED','DECLARED','REVOKED'))
+ incident_party_id uuid not null,
+ checked_at timestamptz not null,
+ finding_code text not null,
+ primary key (incident_party_id, checked_at),
+ foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
+ check (btrim(finding_code) <> ''),
+ check (finding_code in ('REPORTED','CERTIFIED','DECLARED','REVOKED'))
 );
 
--- 14 專項查證 · death_finding_evidence　身故查證憑據
 create table claim.death_finding_evidence (
-  incident_party_id uuid not null,
-  checked_at timestamptz not null,
-  evidence_id uuid not null,
-  primary key (incident_party_id, checked_at, evidence_id),
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-  foreign key (incident_party_id, checked_at) references death_findings (incident_party_id, checked_at) on delete restrict
+ incident_party_id uuid not null,
+ checked_at timestamptz not null,
+ evidence_id uuid not null,
+ primary key (incident_party_id, checked_at, evidence_id),
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+ foreign key (incident_party_id, checked_at) references death_findings (incident_party_id, checked_at) on delete restrict
 );
 
--- 14 專項查證 · functional_findings　失能及長照認定
 create table claim.functional_findings (
-  finding_id uuid not null,
-  incident_party_id uuid not null,
-  criterion_ref text not null,
-  result_code text not null,
-  effective_on date not null,
-  primary key (finding_id),
-  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
-  check (btrim(criterion_ref) <> ''),
-  check (btrim(result_code) <> '')
+ finding_id uuid not null,
+ incident_party_id uuid not null,
+ criterion_ref text not null,
+ result_code text not null,
+ effective_on date not null,
+ primary key (finding_id),
+ foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
+ check (btrim(criterion_ref) <> ''),
+ check (btrim(result_code) <> '')
 );
 
--- 14 專項查證 · functional_finding_evidence　失能及長照認定憑據
 create table claim.functional_finding_evidence (
-  finding_id uuid not null,
-  evidence_id uuid not null,
-  primary key (finding_id, evidence_id),
-  foreign key (finding_id) references functional_findings (finding_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+ finding_id uuid not null,
+ evidence_id uuid not null,
+ primary key (finding_id, evidence_id),
+ foreign key (finding_id) references functional_findings (finding_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 14 專項查證 · survival_checks　生存查證
 create table claim.survival_checks (
-  check_id uuid not null,
-  party_id uuid not null,
-  as_of_date date not null,
-  result_code text not null,
-  primary key (check_id),
-  foreign key (party_id) references persons (party_id) on delete restrict,
-  check (btrim(result_code) <> ''),
-  check (result_code in ('ALIVE','DECEASED','UNVERIFIED'))
+ check_id uuid not null,
+ party_id uuid not null,
+ as_of_date date not null,
+ result_code text not null,
+ primary key (check_id),
+ foreign key (party_id) references persons (party_id) on delete restrict,
+ check (btrim(result_code) <> ''),
+ check (result_code in ('ALIVE','DECEASED','UNVERIFIED'))
 );
 
--- 14 專項查證 · survival_check_evidence　生存查證憑據
 create table claim.survival_check_evidence (
-  check_id uuid not null,
-  evidence_id uuid not null,
-  primary key (check_id, evidence_id),
-  foreign key (check_id) references survival_checks (check_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+ check_id uuid not null,
+ evidence_id uuid not null,
+ primary key (check_id, evidence_id),
+ foreign key (check_id) references survival_checks (check_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 15 診療及臨床事實 · medical_encounters　就醫紀錄
 -- @module medical
 create table medical.medical_encounters (
-  encounter_id uuid not null,
-  incident_party_id uuid not null,
-  encounter_type text not null,
-  facility_ref text,
-  started_on date not null,
-  ended_on date,
-  lock_version bigint not null default 1,
-  primary key (encounter_id),
-  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
-  check (btrim(encounter_type) <> ''),
-  check (encounter_type in ('INPATIENT','EMERGENCY','OUTPATIENT','OTHER')),
-  check (btrim(facility_ref) <> ''),
-  check (ended_on >= started_on),
-  check (lock_version >= 1)
+ encounter_id uuid not null,
+ incident_party_id uuid not null,
+ encounter_type text not null,
+ facility_ref text,
+ started_on date not null,
+ ended_on date,
+ lock_version bigint not null default 1,
+ primary key (encounter_id),
+ foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
+ check (btrim(encounter_type) <> ''),
+ check (encounter_type in ('INPATIENT','EMERGENCY','OUTPATIENT','OTHER')),
+ check (btrim(facility_ref) <> ''),
+ check (ended_on >= started_on),
+ check (lock_version >= 1)
 );
 
--- 15 診療及臨床事實 · ward_segments　病房區段
 -- @module medical
 create table medical.ward_segments (
-  encounter_id uuid not null,
-  started_at timestamptz not null,
-  ended_at timestamptz,
-  ward_code text not null,
-  lock_version bigint not null default 1,
-  primary key (encounter_id, started_at),
-  foreign key (encounter_id) references medical_encounters (encounter_id) on delete restrict,
-  check (btrim(ward_code) <> ''),
-  check (ended_at > started_at),
-  check (lock_version >= 1)
+ encounter_id uuid not null,
+ started_at timestamptz not null,
+ ended_at timestamptz,
+ ward_code text not null,
+ lock_version bigint not null default 1,
+ primary key (encounter_id, started_at),
+ foreign key (encounter_id) references medical_encounters (encounter_id) on delete restrict,
+ check (btrim(ward_code) <> ''),
+ check (ended_at > started_at),
+ check (lock_version >= 1)
 );
 
--- 15 診療及臨床事實 · item_stays　請求項目與住院
 -- @module medical
 create table medical.item_stays (
-  item_id uuid not null,
-  encounter_id uuid not null,
-  primary key (item_id, encounter_id),
-  foreign key (item_id) references submission_items (item_id) on delete restrict,
-  foreign key (encounter_id) references medical_encounters (encounter_id) on delete restrict
+ item_id uuid not null,
+ encounter_id uuid not null,
+ primary key (item_id, encounter_id),
+ foreign key (item_id) references submission_items (item_id) on delete restrict,
+ foreign key (encounter_id) references medical_encounters (encounter_id) on delete restrict
 );
 
--- 15 診療及臨床事實 · diagnoses　診斷
 -- @module medical
 create table medical.diagnoses (
-  incident_party_id uuid not null,
-  diagnosis_code text not null,
-  confirmed_on date not null,
-  primary key (incident_party_id, diagnosis_code, confirmed_on),
-  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
-  check (btrim(diagnosis_code) <> '')
+ incident_party_id uuid not null,
+ diagnosis_code text not null,
+ confirmed_on date not null,
+ primary key (incident_party_id, diagnosis_code, confirmed_on),
+ foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
+ check (btrim(diagnosis_code) <> '')
 );
 
--- 15 診療及臨床事實 · diagnosis_evidence　診斷憑據
 -- @module medical
 create table medical.diagnosis_evidence (
-  incident_party_id uuid not null,
-  diagnosis_code text not null,
-  confirmed_on date not null,
-  evidence_id uuid not null,
-  primary key (incident_party_id, diagnosis_code, confirmed_on, evidence_id),
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-  foreign key (incident_party_id, diagnosis_code, confirmed_on) references diagnoses (incident_party_id, diagnosis_code, confirmed_on) on delete restrict,
-  check (btrim(diagnosis_code) <> '')
+ incident_party_id uuid not null,
+ diagnosis_code text not null,
+ confirmed_on date not null,
+ evidence_id uuid not null,
+ primary key (incident_party_id, diagnosis_code, confirmed_on, evidence_id),
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+ foreign key (incident_party_id, diagnosis_code, confirmed_on) references diagnoses (incident_party_id, diagnosis_code, confirmed_on) on delete restrict,
+ check (btrim(diagnosis_code) <> '')
 );
 
--- 15 診療及臨床事實 · diagnosis_versions　診斷版本
 -- @module medical
 create table medical.diagnosis_versions (
-  fact_version_id uuid not null,
-  fact_ref text not null check (btrim(fact_ref)<>''),
-  incident_party_id uuid not null,
-  diagnosis_code text not null,
-  confirmed_on date not null,
-  recorded_at timestamptz not null,
-  state_code text not null check (state_code in ('ASSERTED','WITHDRAWN')),
-  primary key (fact_version_id),
-  unique (fact_ref,recorded_at),
-  foreign key (incident_party_id,diagnosis_code,confirmed_on) references diagnoses (incident_party_id,diagnosis_code,confirmed_on) on delete restrict
+ fact_version_id uuid not null,
+ fact_ref text not null check (btrim(fact_ref)<>''),
+ incident_party_id uuid not null,
+ diagnosis_code text not null,
+ confirmed_on date not null,
+ recorded_at timestamptz not null,
+ state_code text not null check (state_code in ('ASSERTED','WITHDRAWN')),
+ primary key (fact_version_id),
+ unique (fact_ref,recorded_at),
+ foreign key (incident_party_id,diagnosis_code,confirmed_on) references diagnoses (incident_party_id,diagnosis_code,confirmed_on) on delete restrict
 );
 
--- 15 診療及臨床事實 · diagnosis_sources　診斷版本來源
 -- @module medical
 create table medical.diagnosis_sources (
-  fact_version_id uuid not null,
-  evidence_id uuid not null,
-  primary key (fact_version_id,evidence_id),
-  foreign key (fact_version_id) references diagnosis_versions (fact_version_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+ fact_version_id uuid not null,
+ evidence_id uuid not null,
+ primary key (fact_version_id,evidence_id),
+ foreign key (fact_version_id) references diagnosis_versions (fact_version_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 15 診療及臨床事實 · procedures　手術及處置
 -- @module medical
 create table medical.procedures (
-  procedure_id uuid not null,
-  incident_party_id uuid not null,
-  procedure_code text not null,
-  performed_on date not null,
-  lock_version bigint not null default 1,
-  primary key (procedure_id),
-  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
-  check (btrim(procedure_code) <> ''),
-  check (lock_version >= 1)
+ procedure_id uuid not null,
+ incident_party_id uuid not null,
+ procedure_code text not null,
+ performed_on date not null,
+ lock_version bigint not null default 1,
+ primary key (procedure_id),
+ foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
+ check (btrim(procedure_code) <> ''),
+ check (lock_version >= 1)
 );
 
--- 15 診療及臨床事實 · assessments　臨床評估
 -- @module medical
 create table medical.assessments (
-  assessment_id uuid not null,
-  incident_party_id uuid not null,
-  assessed_on date not null,
-  lock_version bigint not null default 1,
-  primary key (assessment_id),
-  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
-  check (lock_version >= 1)
+ assessment_id uuid not null,
+ incident_party_id uuid not null,
+ assessed_on date not null,
+ lock_version bigint not null default 1,
+ primary key (assessment_id),
+ foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
+ check (lock_version >= 1)
 );
 
--- 15 診療及臨床事實 · assessment_metrics　量表指標
 -- @module medical
 create table medical.assessment_metrics (
-  instrument_code text not null,
-  version_code text not null,
-  metric_code text not null,
-  primary key (instrument_code, version_code, metric_code),
-  check (btrim(instrument_code) <> ''),
-  check (btrim(version_code) <> ''),
-  check (btrim(metric_code) <> '')
+ instrument_code text not null,
+ version_code text not null,
+ metric_code text not null,
+ primary key (instrument_code, version_code, metric_code),
+ check (btrim(instrument_code) <> ''),
+ check (btrim(version_code) <> ''),
+ check (btrim(metric_code) <> '')
 );
 
--- 15 診療及臨床事實 · assessment_results　量測結果
 -- @module medical
 create table medical.assessment_results (
-  assessment_id uuid not null,
-  instrument_code text not null,
-  version_code text not null,
-  metric_code text not null,
-  measured_value numeric(16,6) not null,
-  lock_version bigint not null default 1,
-  primary key (assessment_id, instrument_code, version_code, metric_code),
-  foreign key (assessment_id) references assessments (assessment_id) on delete restrict,
-  foreign key (instrument_code, version_code, metric_code) references assessment_metrics (instrument_code, version_code, metric_code) on delete restrict,
-  check (btrim(instrument_code) <> ''),
-  check (btrim(version_code) <> ''),
-  check (btrim(metric_code) <> ''),
-  check (measured_value <> 'NaN'::numeric),
-  check (lock_version >= 1)
+ assessment_id uuid not null,
+ instrument_code text not null,
+ version_code text not null,
+ metric_code text not null,
+ measured_value numeric(16,6) not null,
+ lock_version bigint not null default 1,
+ primary key (assessment_id, instrument_code, version_code, metric_code),
+ foreign key (assessment_id) references assessments (assessment_id) on delete restrict,
+ foreign key (instrument_code, version_code, metric_code) references assessment_metrics (instrument_code, version_code, metric_code) on delete restrict,
+ check (btrim(instrument_code) <> ''),
+ check (btrim(version_code) <> ''),
+ check (btrim(metric_code) <> ''),
+ check (measured_value <> 'NaN'::numeric),
+ check (lock_version >= 1)
 );
 
--- 15a 事故時點、治療場次與部位 · incident_windows　事故時間區間
 -- @module extensions
 create table claim.incident_windows (
-  revision_id uuid not null,
-  started_at timestamptz not null,
-  ended_at timestamptz,
-  zone_name text not null check (btrim(zone_name)<>''),
-  primary key (revision_id),
-  foreign key (revision_id) references incident_revisions (revision_id),
-  check (ended_at is null or ended_at>started_at)
+ revision_id uuid not null,
+ started_at timestamptz not null,
+ ended_at timestamptz,
+ zone_name text not null check (btrim(zone_name)<>''),
+ primary key (revision_id),
+ foreign key (revision_id) references incident_revisions (revision_id),
+ check (ended_at is null or ended_at>started_at)
 );
 
--- 15a 事故時點、治療場次與部位 · procedure_sessions　診療場次
 -- @module medical
 create table medical.procedure_sessions (
-  session_id uuid not null,
-  encounter_id uuid not null,
-  session_no integer not null,
-  primary key (session_id),
-  foreign key (encounter_id) references medical_encounters (encounter_id),
-  unique (encounter_id,session_no), check (session_no>0)
+ session_id uuid not null,
+ encounter_id uuid not null,
+ session_no integer not null,
+ primary key (session_id),
+ foreign key (encounter_id) references medical_encounters (encounter_id),
+ unique (encounter_id,session_no), check (session_no>0)
 );
 
--- 15a 事故時點、治療場次與部位 · procedure_encounters　處置場次歸屬
 -- @module medical
 create table medical.procedure_encounters (
-  procedure_id uuid not null,
-  session_id uuid not null,
-  primary key (procedure_id),
-  foreign key (procedure_id) references procedures (procedure_id),
-  foreign key (session_id) references procedure_sessions (session_id)
+ procedure_id uuid not null,
+ session_id uuid not null,
+ primary key (procedure_id),
+ foreign key (procedure_id) references procedures (procedure_id),
+ foreign key (session_id) references procedure_sessions (session_id)
 );
 
--- 15a 事故時點、治療場次與部位 · procedure_sites　處置部位
 -- @module medical
 create table medical.procedure_sites (
-  procedure_id uuid not null,
-  site_code text not null check (btrim(site_code)<>''),
-  side_code text not null check (btrim(side_code)<>''),
-  primary key (procedure_id,site_code,side_code),
-  foreign key (procedure_id) references procedures (procedure_id)
+ procedure_id uuid not null,
+ site_code text not null check (btrim(site_code)<>''),
+ side_code text not null check (btrim(side_code)<>''),
+ primary key (procedure_id,site_code,side_code),
+ foreign key (procedure_id) references procedures (procedure_id)
 );
 
--- 16 收據與費用歸屬 · medical_receipts　醫療收據
 -- @module medical
 create table medical.medical_receipts (
-  receipt_ref text not null,
-  incident_party_id uuid not null,
-  currency_code text not null,
-  lock_version bigint not null default 1,
-  primary key (receipt_ref),
-  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
-  check (btrim(receipt_ref) <> ''),
-  check (btrim(currency_code) <> ''),
-  check (lock_version >= 1)
+ receipt_ref text not null,
+ incident_party_id uuid not null,
+ currency_code text not null,
+ lock_version bigint not null default 1,
+ primary key (receipt_ref),
+ foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
+ check (btrim(receipt_ref) <> ''),
+ check (btrim(currency_code) <> ''),
+ check (lock_version >= 1)
 );
 
--- 16 收據與費用歸屬 · receipt_lines　收據明細
 -- @module medical
 create table medical.receipt_lines (
-  receipt_ref text not null,
-  line_no integer not null,
-  reported_care_code text,
-  expense_code text not null,
-  self_paid numeric(22,4) not null,
-  lock_version bigint not null default 1,
-  primary key (receipt_ref, line_no),
-  foreign key (receipt_ref) references medical_receipts (receipt_ref) on delete restrict,
-  check (btrim(receipt_ref) <> ''),
-  check (btrim(reported_care_code) <> ''),
-  check (btrim(expense_code) <> ''),
-  check (self_paid <> 'NaN'::numeric),
-  check (line_no > 0),
-  check (self_paid >= 0),
-  check (reported_care_code in ('INPATIENT','OUTPATIENT','EMERGENCY','OTHER')),
-  check (lock_version >= 1)
+ receipt_ref text not null,
+ line_no integer not null,
+ reported_care_code text,
+ expense_code text not null,
+ self_paid numeric(22,4) not null,
+ lock_version bigint not null default 1,
+ primary key (receipt_ref, line_no),
+ foreign key (receipt_ref) references medical_receipts (receipt_ref) on delete restrict,
+ check (btrim(receipt_ref) <> ''),
+ check (btrim(reported_care_code) <> ''),
+ check (btrim(expense_code) <> ''),
+ check (self_paid <> 'NaN'::numeric),
+ check (line_no > 0),
+ check (self_paid >= 0),
+ check (reported_care_code in ('INPATIENT','OUTPATIENT','EMERGENCY','OTHER')),
+ check (lock_version >= 1)
 );
 
--- 16 收據與費用歸屬 · receipt_line_encounters　收據明細與就醫
 -- @module medical
 create table medical.receipt_line_encounters (
-  receipt_ref text not null,
-  line_no integer not null,
-  encounter_id uuid not null,
-  primary key (receipt_ref, line_no, encounter_id),
-  foreign key (encounter_id) references medical_encounters (encounter_id) on delete restrict,
-  foreign key (receipt_ref, line_no) references receipt_lines (receipt_ref, line_no) on delete restrict,
-  check (btrim(receipt_ref) <> '')
+ receipt_ref text not null,
+ line_no integer not null,
+ encounter_id uuid not null,
+ primary key (receipt_ref, line_no, encounter_id),
+ foreign key (encounter_id) references medical_encounters (encounter_id) on delete restrict,
+ foreign key (receipt_ref, line_no) references receipt_lines (receipt_ref, line_no) on delete restrict,
+ check (btrim(receipt_ref) <> '')
 );
 
--- 16 收據與費用歸屬 · item_receipt_lines　請求項目與收據明細
 -- @module medical
 create table medical.item_receipt_lines (
-  item_id uuid not null,
-  receipt_ref text not null,
-  line_no integer not null,
-  primary key (item_id, receipt_ref, line_no),
-  foreign key (item_id) references submission_items (item_id) on delete restrict,
-  foreign key (receipt_ref, line_no) references receipt_lines (receipt_ref, line_no) on delete restrict,
-  check (btrim(receipt_ref) <> '')
+ item_id uuid not null,
+ receipt_ref text not null,
+ line_no integer not null,
+ primary key (item_id, receipt_ref, line_no),
+ foreign key (item_id) references submission_items (item_id) on delete restrict,
+ foreign key (receipt_ref, line_no) references receipt_lines (receipt_ref, line_no) on delete restrict,
+ check (btrim(receipt_ref) <> '')
 );
 
--- 16 收據與費用歸屬 · expense_splits　費用分攤
 -- @module medical
 create table medical.expense_splits (
-  receipt_ref text not null,
-  line_no integer not null,
-  encounter_id uuid not null,
-  amount numeric(22,4) not null,
-  primary key (receipt_ref, line_no, encounter_id),
-  foreign key (receipt_ref, line_no, encounter_id) references receipt_line_encounters (receipt_ref, line_no, encounter_id) on delete restrict,
-  check (btrim(receipt_ref) <> ''),
-  check (amount <> 'NaN'::numeric),
-  check (amount > 0)
+ receipt_ref text not null,
+ line_no integer not null,
+ encounter_id uuid not null,
+ amount numeric(22,4) not null,
+ primary key (receipt_ref, line_no, encounter_id),
+ foreign key (receipt_ref, line_no, encounter_id) references receipt_line_encounters (receipt_ref, line_no, encounter_id) on delete restrict,
+ check (btrim(receipt_ref) <> ''),
+ check (amount <> 'NaN'::numeric),
+ check (amount > 0)
 );
 
--- 17 損失與責任 · losses　損失
 -- @module loss
 create table property.losses (
-  loss_id uuid not null,
-  incident_party_id uuid not null,
-  object_id uuid,
-  loss_kind text not null,
-  lock_version bigint not null default 1,
-  primary key (loss_id),
-  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
-  foreign key (object_id) references risk_objects (object_id) on delete restrict,
-  check (btrim(loss_kind) <> ''),
-  check (loss_kind <> 'PROPERTY' or object_id is not null),
-  check (lock_version >= 1)
+ loss_id uuid not null,
+ incident_party_id uuid not null,
+ object_id uuid,
+ loss_kind text not null,
+ lock_version bigint not null default 1,
+ primary key (loss_id),
+ foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
+ foreign key (object_id) references risk_objects (object_id) on delete restrict,
+ check (btrim(loss_kind) <> ''),
+ check (loss_kind <> 'PROPERTY' or object_id is not null),
+ check (lock_version >= 1)
 );
 
--- 17 損失與責任 · item_losses　請求項目與損失
 -- @module loss
 create table property.item_losses (
-  item_id uuid not null,
-  loss_id uuid not null,
-  primary key (item_id, loss_id),
-  foreign key (item_id) references submission_items (item_id) on delete restrict,
-  foreign key (loss_id) references losses (loss_id) on delete restrict
+ item_id uuid not null,
+ loss_id uuid not null,
+ primary key (item_id, loss_id),
+ foreign key (item_id) references submission_items (item_id) on delete restrict,
+ foreign key (loss_id) references losses (loss_id) on delete restrict
 );
 
--- 17 損失與責任 · review_unit_losses　審理單元與損失
 -- @module loss
 create table property.review_unit_losses (
-  review_unit_id uuid not null,
-  loss_id uuid not null,
-  primary key (review_unit_id, loss_id),
-  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-  foreign key (loss_id) references losses (loss_id) on delete restrict
+ review_unit_id uuid not null,
+ loss_id uuid not null,
+ primary key (review_unit_id, loss_id),
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+ foreign key (loss_id) references losses (loss_id) on delete restrict
 );
 
--- 18 給付要件認定 · assessment_cases　給付要件認定標的
 create table adjudication.assessment_cases (
-  assessment_case_id uuid not null,
-  review_unit_id uuid not null,
-  criterion_ref text not null check (btrim(criterion_ref)<>''),
-  assessment_ref text not null check (btrim(assessment_ref)<>''),
-  primary key (assessment_case_id),
-  unique (review_unit_id,criterion_ref,assessment_ref),
-  foreign key (review_unit_id) references claim_review_units (review_unit_id)
+ assessment_case_id uuid not null,
+ review_unit_id uuid not null,
+ criterion_ref text not null check (btrim(criterion_ref)<>''),
+ assessment_ref text not null check (btrim(assessment_ref)<>''),
+ primary key (assessment_case_id),
+ unique (review_unit_id,criterion_ref,assessment_ref),
+ foreign key (review_unit_id) references claim_review_units (review_unit_id)
 );
 
--- 18 給付要件認定 · benefit_eligibility_assessments　保險給付要件認定
 create table adjudication.benefit_eligibility_assessments (
-  determination_id uuid not null,
-  assessment_case_id uuid not null,
-  effective_on date not null,
-  result_code text not null check (btrim(result_code)<>''),
-  assessed_at timestamptz not null,
-  assessor_ref text not null check (btrim(assessor_ref)<>''),
-  primary key (determination_id),
-  foreign key (assessment_case_id) references assessment_cases (assessment_case_id)
+ determination_id uuid not null,
+ assessment_case_id uuid not null,
+ effective_on date not null,
+ result_code text not null check (btrim(result_code)<>''),
+ assessed_at timestamptz not null,
+ assessor_ref text not null check (btrim(assessor_ref)<>''),
+ primary key (determination_id),
+ foreign key (assessment_case_id) references assessment_cases (assessment_case_id)
 );
 
--- 18 給付要件認定 · assessment_relations　認定前後關係
 create table adjudication.assessment_relations (
-  previous_id uuid not null,
-  replacement_id uuid not null,
-  relation_type text not null check (relation_type in ('PROGRESSION','CORRECTION','CONFIRMATION','REVOCATION','REASSESSMENT','COMPARISON')),
-  reason text not null check (btrim(reason)<>''),
-  primary key (previous_id,replacement_id),
-  foreign key (previous_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
-  foreign key (replacement_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
-  check (previous_id<>replacement_id)
+ previous_id uuid not null,
+ replacement_id uuid not null,
+ relation_type text not null check (relation_type in ('PROGRESSION','CORRECTION','CONFIRMATION','REVOCATION','REASSESSMENT','COMPARISON')),
+ reason text not null check (btrim(reason)<>''),
+ primary key (previous_id,replacement_id),
+ foreign key (previous_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
+ foreign key (replacement_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
+ check (previous_id<>replacement_id)
 );
 
--- 18 給付要件認定 · assessment_evidence　給付要件認定憑據
 create table adjudication.assessment_evidence (
-  determination_id uuid not null,
-  evidence_id uuid not null,
-  primary key (determination_id,evidence_id),
-  foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+ determination_id uuid not null,
+ evidence_id uuid not null,
+ primary key (determination_id,evidence_id),
+ foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 18 給付要件認定 · assessment_diagnoses　採信診斷
 -- @module medical
 create table adjudication.assessment_diagnoses (
-  determination_id uuid not null,
-  fact_version_id uuid not null,
-  primary key (determination_id,fact_version_id),
-  foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
-  foreign key (fact_version_id) references diagnosis_versions (fact_version_id) on delete restrict
+ determination_id uuid not null,
+ fact_version_id uuid not null,
+ primary key (determination_id,fact_version_id),
+ foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
+ foreign key (fact_version_id) references diagnosis_versions (fact_version_id) on delete restrict
 );
 
--- 18 給付要件認定 · assessment_procedures　採信手術
 -- @module medical
 create table adjudication.assessment_procedures (
-  determination_id uuid not null,
-  procedure_id uuid not null,
-  primary key (determination_id,procedure_id),
-  foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
-  foreign key (procedure_id) references procedures (procedure_id) on delete restrict
+ determination_id uuid not null,
+ procedure_id uuid not null,
+ primary key (determination_id,procedure_id),
+ foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
+ foreign key (procedure_id) references procedures (procedure_id) on delete restrict
 );
 
--- 18 給付要件認定 · assessment_observations　採信量測
 -- @module medical
 create table adjudication.assessment_observations (
-  determination_id uuid not null,
-  assessment_id uuid not null,
-  instrument_code text not null check (btrim(instrument_code) <> ''),
-  version_code text not null check (btrim(version_code) <> ''),
-  metric_code text not null check (btrim(metric_code) <> ''),
-  primary key (determination_id,assessment_id,instrument_code,version_code,metric_code),
-  foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
-  foreign key (assessment_id,instrument_code,version_code,metric_code) references assessment_results (assessment_id,instrument_code,version_code,metric_code) on delete restrict
+ determination_id uuid not null,
+ assessment_id uuid not null,
+ instrument_code text not null check (btrim(instrument_code) <> ''),
+ version_code text not null check (btrim(version_code) <> ''),
+ metric_code text not null check (btrim(metric_code) <> ''),
+ primary key (determination_id,assessment_id,instrument_code,version_code,metric_code),
+ foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
+ foreign key (assessment_id,instrument_code,version_code,metric_code) references assessment_results (assessment_id,instrument_code,version_code,metric_code) on delete restrict
 );
 
--- 18a 契約給付事件與持續資格 · benefit_event_groups　給付事件認定群組
 create table adjudication.benefit_event_groups (
-  event_group_id uuid not null,
-  clause_version_id uuid not null,
-  purpose text not null check (btrim(purpose)<>''),
-  window_start timestamptz,
-  window_end timestamptz,
-  determined_at timestamptz not null,
-  evidence_id uuid not null,
-  primary key (event_group_id),
-  foreign key (clause_version_id) references clause_versions (clause_version_id),
-  foreign key (evidence_id) references evidence_records (evidence_id),
-  check ((window_start is null)=(window_end is null) and (window_end is null or window_end>window_start))
+ event_group_id uuid not null,
+ clause_version_id uuid not null,
+ purpose text not null check (btrim(purpose)<>''),
+ window_start timestamptz,
+ window_end timestamptz,
+ determined_at timestamptz not null,
+ evidence_id uuid not null,
+ primary key (event_group_id),
+ foreign key (clause_version_id) references clause_versions (clause_version_id),
+ foreign key (evidence_id) references evidence_records (evidence_id),
+ check ((window_start is null)=(window_end is null) and (window_end is null or window_end>window_start))
 );
 
--- 18a 契約給付事件與持續資格 · benefit_event_encounters　群組就醫明細
 -- @module medical
 create table adjudication.benefit_event_encounters (
-  event_group_id uuid not null,
-  encounter_id uuid not null,
-  primary key (event_group_id,encounter_id),
-  foreign key (event_group_id) references benefit_event_groups (event_group_id),
-  foreign key (encounter_id) references medical_encounters (encounter_id)
+ event_group_id uuid not null,
+ encounter_id uuid not null,
+ primary key (event_group_id,encounter_id),
+ foreign key (event_group_id) references benefit_event_groups (event_group_id),
+ foreign key (encounter_id) references medical_encounters (encounter_id)
 );
 
--- 18a 契約給付事件與持續資格 · benefit_event_incidents　群組事故明細
 create table adjudication.benefit_event_incidents (
-  event_group_id uuid not null,
-  revision_id uuid not null,
-  primary key (event_group_id,revision_id),
-  foreign key (event_group_id) references benefit_event_groups (event_group_id),
-  foreign key (revision_id) references incident_revisions (revision_id)
+ event_group_id uuid not null,
+ revision_id uuid not null,
+ primary key (event_group_id,revision_id),
+ foreign key (event_group_id) references benefit_event_groups (event_group_id),
+ foreign key (revision_id) references incident_revisions (revision_id)
 );
 
--- 18a 契約給付事件與持續資格 · benefit_event_procedures　群組處置明細
 -- @module medical
 create table adjudication.benefit_event_procedures (
-  event_group_id uuid not null,
-  procedure_id uuid not null,
-  primary key (event_group_id,procedure_id),
-  foreign key (event_group_id) references benefit_event_groups (event_group_id),
-  foreign key (procedure_id) references procedures (procedure_id)
+ event_group_id uuid not null,
+ procedure_id uuid not null,
+ primary key (event_group_id,procedure_id),
+ foreign key (event_group_id) references benefit_event_groups (event_group_id),
+ foreign key (procedure_id) references procedures (procedure_id)
 );
 
--- 18a 契約給付事件與持續資格 · qualification_intervals　持續資格認定期間
 create table adjudication.qualification_intervals (
-  interval_id uuid not null,
-  determination_id uuid not null,
-  purpose text not null check (btrim(purpose)<>''),
-  threshold_on date,
-  result_code text not null check (btrim(result_code)<>''),
-  valid_from date not null,
-  valid_until date,
-  recorded_at timestamptz not null,
-  evidence_id uuid not null,
-  primary key (interval_id),
-  foreign key (determination_id) references benefit_eligibility_assessments (determination_id),
-  foreign key (evidence_id) references evidence_records (evidence_id),
-  check (valid_until is null or valid_until>valid_from)
+ interval_id uuid not null,
+ determination_id uuid not null,
+ purpose text not null check (btrim(purpose)<>''),
+ threshold_on date,
+ result_code text not null check (btrim(result_code)<>''),
+ valid_from date not null,
+ valid_until date,
+ recorded_at timestamptz not null,
+ evidence_id uuid not null,
+ primary key (interval_id),
+ foreign key (determination_id) references benefit_eligibility_assessments (determination_id),
+ foreign key (evidence_id) references evidence_records (evidence_id),
+ check (valid_until is null or valid_until>valid_from)
 );
 
--- 18b 給付選擇與互斥範圍 · election_scopes　互斥給付範圍
 -- @module coordination
 create table adjudication.election_scopes (
-  scope_id uuid not null,
-  scope_ref text not null check (btrim(scope_ref)<>''),
-  evidence_id uuid not null,
-  primary key (scope_id),
-  foreign key (evidence_id) references evidence_records (evidence_id),
-  unique (scope_ref)
+ scope_id uuid not null,
+ scope_ref text not null check (btrim(scope_ref)<>''),
+ evidence_id uuid not null,
+ primary key (scope_id),
+ foreign key (evidence_id) references evidence_records (evidence_id),
+ unique (scope_ref)
 );
 
--- 18b 給付選擇與互斥範圍 · benefit_election_items　給付選項明細
 -- @module coordination
 create table adjudication.benefit_election_items (
-  scope_id uuid not null,
-  review_unit_id uuid not null,
-  option_code text not null check (btrim(option_code)<>''),
-  primary key (scope_id,review_unit_id),
-  foreign key (scope_id) references election_scopes (scope_id),
-  foreign key (review_unit_id) references claim_review_units (review_unit_id)
+ scope_id uuid not null,
+ review_unit_id uuid not null,
+ option_code text not null check (btrim(option_code)<>''),
+ primary key (scope_id,review_unit_id),
+ foreign key (scope_id) references election_scopes (scope_id),
+ foreign key (review_unit_id) references claim_review_units (review_unit_id)
 );
 
--- 18b 給付選擇與互斥範圍 · benefit_elections　給付選擇歷程
 -- @module coordination
 create table adjudication.benefit_elections (
-  election_id uuid not null,
-  scope_id uuid not null,
-  actor_id uuid not null,
-  principal_id uuid,
-  chosen_option text check (btrim(chosen_option)<>''),
-  chosen_at timestamptz not null,
-  evidence_id uuid not null,
-  primary key (election_id),
-  foreign key (scope_id) references election_scopes (scope_id),
-  foreign key (actor_id) references parties (party_id),
-  foreign key (principal_id) references parties (party_id),
-  foreign key (evidence_id) references evidence_records (evidence_id),
-  unique (scope_id,chosen_at)
+ election_id uuid not null,
+ scope_id uuid not null,
+ actor_id uuid not null,
+ principal_id uuid,
+ chosen_option text check (btrim(chosen_option)<>''),
+ chosen_at timestamptz not null,
+ evidence_id uuid not null,
+ primary key (election_id),
+ foreign key (scope_id) references election_scopes (scope_id),
+ foreign key (actor_id) references parties (party_id),
+ foreign key (principal_id) references parties (party_id),
+ foreign key (evidence_id) references evidence_records (evidence_id),
+ unique (scope_id,chosen_at)
 );
 
--- 18c 跨保單分攤與其他保險給付 · other_insurance_coverages　其他保險承保資料
 -- @module coordination
 create table adjudication.other_insurance_coverages (
-  other_id uuid not null,
-  insurer_id uuid not null,
-  contract_ref text not null check (btrim(contract_ref)<>''),
-  local_coverage_id uuid,
-  insured_id uuid not null,
-  applied_at timestamptz,
-  insured_amount numeric(22,4) check (insured_amount<>'NaN'::numeric),
-  currency_code text not null check (btrim(currency_code)<>''),
-  recorded_at timestamptz not null,
-  evidence_id uuid not null,
-  primary key (other_id),
-  foreign key (insurer_id) references organizations (party_id),
-  foreign key (local_coverage_id) references policy_coverages (coverage_id),
-  foreign key (insured_id) references parties (party_id),
-  foreign key (evidence_id) references evidence_records (evidence_id),
-  check (insured_amount>=0)
+ other_id uuid not null,
+ insurer_id uuid not null,
+ contract_ref text not null check (btrim(contract_ref)<>''),
+ local_coverage_id uuid,
+ insured_id uuid not null,
+ applied_at timestamptz,
+ insured_amount numeric(22,4) check (insured_amount<>'NaN'::numeric),
+ currency_code text not null check (btrim(currency_code)<>''),
+ recorded_at timestamptz not null,
+ evidence_id uuid not null,
+ primary key (other_id),
+ foreign key (insurer_id) references organizations (party_id),
+ foreign key (local_coverage_id) references policy_coverages (coverage_id),
+ foreign key (insured_id) references parties (party_id),
+ foreign key (evidence_id) references evidence_records (evidence_id),
+ check (insured_amount>=0)
 );
 
--- 18d 他保付款事件 · external_payment_events　他保付款事件
 -- @module coordination
 create table adjudication.external_payment_events (
-  external_event_id uuid not null,
-  issuer_ref text not null check (btrim(issuer_ref)<>''),
-  source_ref text not null check (btrim(source_ref)<>''),
-  primary key (external_event_id),
-  unique (issuer_ref,source_ref)
+ external_event_id uuid not null,
+ issuer_ref text not null check (btrim(issuer_ref)<>''),
+ source_ref text not null check (btrim(source_ref)<>''),
+ primary key (external_event_id),
+ unique (issuer_ref,source_ref)
 );
 
--- 18c 跨保單分攤與其他保險給付 · other_insurance_payments　其他保險給付紀錄
 -- @module coordination
 create table adjudication.other_insurance_payments (
-  payment_id uuid not null,
-  other_id uuid not null,
-  external_event_id uuid not null,
-  paid_amount numeric(22,4) not null check (paid_amount<>'NaN'::numeric),
-  recorded_at timestamptz not null,
-  proof_kind text not null check (btrim(proof_kind)<>''),
-  primary key (payment_id),
-  foreign key (other_id) references other_insurance_coverages (other_id),
-  foreign key (external_event_id) references external_payment_events (external_event_id), unique (external_event_id,recorded_at), check (paid_amount>=0)
+ payment_id uuid not null,
+ other_id uuid not null,
+ external_event_id uuid not null,
+ paid_amount numeric(22,4) not null check (paid_amount<>'NaN'::numeric),
+ recorded_at timestamptz not null,
+ proof_kind text not null check (btrim(proof_kind)<>''),
+ primary key (payment_id),
+ foreign key (other_id) references other_insurance_coverages (other_id),
+ foreign key (external_event_id) references external_payment_events (external_event_id), unique (external_event_id,recorded_at), check (paid_amount>=0)
 );
 
--- 18c 跨保單分攤與其他保險給付 · other_payment_evidence　其他給付憑據
 -- @module coordination
 create table adjudication.other_payment_evidence (
-  payment_id uuid not null,
-  evidence_id uuid not null,
-  primary key (payment_id,evidence_id),
-  foreign key (payment_id) references other_insurance_payments (payment_id),
-  foreign key (evidence_id) references evidence_records (evidence_id)
+ payment_id uuid not null,
+ evidence_id uuid not null,
+ primary key (payment_id,evidence_id),
+ foreign key (payment_id) references other_insurance_payments (payment_id),
+ foreign key (evidence_id) references evidence_records (evidence_id)
 );
 
--- 18c 跨保單分攤與其他保險給付 · other_payment_expenses　他保給付費用分攤
 -- @module medical
 create table adjudication.other_payment_expenses (
-  payment_id uuid not null,
-  receipt_ref text not null check (btrim(receipt_ref)<>''),
-  line_no integer not null,
-  amount numeric(22,4) not null check (amount<>'NaN'::numeric),
-  primary key (payment_id,receipt_ref,line_no),
-  foreign key (payment_id) references other_insurance_payments (payment_id),
-  foreign key (receipt_ref,line_no) references receipt_lines (receipt_ref,line_no), check (amount>0)
+ payment_id uuid not null,
+ receipt_ref text not null check (btrim(receipt_ref)<>''),
+ line_no integer not null,
+ amount numeric(22,4) not null check (amount<>'NaN'::numeric),
+ primary key (payment_id,receipt_ref,line_no),
+ foreign key (payment_id) references other_insurance_payments (payment_id),
+ foreign key (receipt_ref,line_no) references receipt_lines (receipt_ref,line_no), check (amount>0)
 );
 
--- 19 理算基準與採信 · claim_calculations　理賠理算
 create table adjudication.claim_calculations (
-  run_id uuid not null,
-  review_unit_id uuid not null,
-  rule_version_id uuid not null,
-  basis_on date not null,
-  knowledge_at timestamptz not null,
-  calculated_at timestamptz not null,
-  snapshot_id uuid not null,
-  prepared_by text not null,
-  primary key (run_id),
-  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-  foreign key (rule_version_id) references calculation_rule_versions (rule_version_id) on delete restrict,
-  foreign key (snapshot_id) references evidence_records (evidence_id) on delete restrict,
-  check (knowledge_at <= calculated_at),
-  check (btrim(prepared_by) <> '')
+ run_id uuid not null,
+ review_unit_id uuid not null,
+ rule_version_id uuid not null,
+ basis_on date not null,
+ knowledge_at timestamptz not null,
+ calculated_at timestamptz not null,
+ snapshot_id uuid not null,
+ prepared_by text not null,
+ primary key (run_id),
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+ foreign key (rule_version_id) references calculation_rule_versions (rule_version_id) on delete restrict,
+ foreign key (snapshot_id) references evidence_records (evidence_id) on delete restrict,
+ check (knowledge_at <= calculated_at),
+ check (btrim(prepared_by) <> '')
 );
 
 
--- 19 理算基準與採信 · run_basis_dates　理算基準日
 create table adjudication.run_basis_dates (
-  run_id uuid not null,
-  purpose text not null,
-  basis_on date not null,
-  evidence_id uuid not null,
-  primary key (run_id, purpose, basis_on),
-  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-  check (btrim(purpose) <> '')
+ run_id uuid not null,
+ purpose text not null,
+ basis_on date not null,
+ evidence_id uuid not null,
+ primary key (run_id, purpose, basis_on),
+ foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+ check (btrim(purpose) <> '')
 );
 
--- 19 契約依據 · run_coverage_terms　理算採用承保條件
 create table adjudication.run_coverage_terms (
-  run_id uuid not null,
-  coverage_term_id uuid not null,
-  primary key (run_id,coverage_term_id),
-  foreign key (run_id) references claim_calculations (run_id),
-  foreign key (coverage_term_id) references coverage_terms (coverage_term_id)
+ run_id uuid not null,
+ coverage_term_id uuid not null,
+ primary key (run_id,coverage_term_id),
+ foreign key (run_id) references claim_calculations (run_id),
+ foreign key (coverage_term_id) references coverage_terms (coverage_term_id)
 );
 
--- 19 契約依據 · run_clauses　理算採用條款
 create table adjudication.run_clauses (
-  run_id uuid not null,
-  coverage_clause_id uuid not null,
-  primary key (run_id,coverage_clause_id),
-  foreign key (run_id) references claim_calculations (run_id),
-  foreign key (coverage_clause_id) references coverage_clauses (coverage_clause_id)
+ run_id uuid not null,
+ coverage_clause_id uuid not null,
+ primary key (run_id,coverage_clause_id),
+ foreign key (run_id) references claim_calculations (run_id),
+ foreign key (coverage_clause_id) references coverage_clauses (coverage_clause_id)
 );
 
--- 19 理算基準與採信 · run_terms　修改條款判斷
 create table adjudication.run_terms (
-  run_id uuid not null,
-  modifier_id uuid not null,
-  result_code text not null,
-  reason text,
-  primary key (run_id, modifier_id),
-  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-  foreign key (modifier_id) references policy_coverages (coverage_id) on delete restrict,
-  check (btrim(result_code) <> ''),
-  check (btrim(reason) <> ''),
-  check (result_code in ('APPLIED','EXCLUDED') and (result_code='APPLIED' or reason is not null))
+ run_id uuid not null,
+ modifier_id uuid not null,
+ result_code text not null,
+ reason text,
+ primary key (run_id, modifier_id),
+ foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+ foreign key (modifier_id) references policy_coverages (coverage_id) on delete restrict,
+ check (btrim(result_code) <> ''),
+ check (btrim(reason) <> ''),
+ check (result_code in ('APPLIED','EXCLUDED') and (result_code='APPLIED' or reason is not null))
 );
 
--- 19 理算基準與採信 · run_group_basis　團險理算依據
 create table adjudication.run_group_basis (
-    run_id uuid not null,
-    assignment_id uuid,
-    enrollment_id uuid,
-    exclusion_reason text,
-    primary key (run_id),
-    foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-    foreign key (assignment_id) references party_assignments (assignment_id) on delete restrict,
-    foreign key (enrollment_id) references group_enrollments (enrollment_id) on delete restrict,
-    check ((assignment_id is not null and enrollment_id is not null and exclusion_reason is null)
+ run_id uuid not null,
+ assignment_id uuid,
+ enrollment_id uuid,
+ exclusion_reason text,
+ primary key (run_id),
+ foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+ foreign key (assignment_id) references party_assignments (assignment_id) on delete restrict,
+ foreign key (enrollment_id) references group_enrollments (enrollment_id) on delete restrict,
+ check ((assignment_id is not null and enrollment_id is not null and exclusion_reason is null)
         or (assignment_id is null and enrollment_id is null and exclusion_reason is not null and btrim(exclusion_reason)<>''))
 );
 
--- 19 理算基準與採信 · run_identities　理算採用身分查證
 create table adjudication.run_identities (
-  run_id uuid not null,
-  identity_entry_id uuid not null,
-  reviewed_at timestamptz not null,
-  primary key (run_id, identity_entry_id, reviewed_at),
-  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-  foreign key (identity_entry_id, reviewed_at) references identity_reviews (identity_entry_id, reviewed_at) on delete restrict
+ run_id uuid not null,
+ identity_entry_id uuid not null,
+ reviewed_at timestamptz not null,
+ primary key (run_id, identity_entry_id, reviewed_at),
+ foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+ foreign key (identity_entry_id, reviewed_at) references identity_reviews (identity_entry_id, reviewed_at) on delete restrict
 );
 
--- 19 理算基準與採信 · run_incidents　理算採用事故
 create table adjudication.run_incidents (
-  run_id uuid not null,
-  revision_id uuid not null,
-  primary key (run_id, revision_id),
-  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-  foreign key (revision_id) references incident_revisions (revision_id) on delete restrict
+ run_id uuid not null,
+ revision_id uuid not null,
+ primary key (run_id, revision_id),
+ foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+ foreign key (revision_id) references incident_revisions (revision_id) on delete restrict
 );
 
--- 19 理算基準與採信 · run_evidence　理算憑據
 create table adjudication.run_evidence (
-  run_id uuid not null,
-  evidence_id uuid not null,
-  primary key (run_id, evidence_id),
-  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+ run_id uuid not null,
+ evidence_id uuid not null,
+ primary key (run_id, evidence_id),
+ foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 19 理算基準與採信 · run_assessments　理算採信認定
 create table adjudication.run_assessments (
-  basis_role text not null check (basis_role in ('CURRENT','PRIOR','BASELINE','COMPARATIVE')),
-  run_id uuid not null,
-  determination_id uuid not null,
-  primary key (run_id,determination_id),
-  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-  foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict
+ basis_role text not null check (basis_role in ('CURRENT','PRIOR','BASELINE','COMPARATIVE')),
+ run_id uuid not null,
+ determination_id uuid not null,
+ primary key (run_id,determination_id),
+ foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+ foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict
 );
 
--- 19a 理算採用的契約與事件依據 · run_coverage_clocks　理算保障時點
 -- @module extensions
 create table adjudication.run_coverage_clocks (
-  run_id uuid not null,
-  basis_at timestamptz not null,
-  zone_name text not null check (btrim(zone_name)<>''),
-  evidence_id uuid not null,
-  primary key (run_id),
-  foreign key (run_id) references claim_calculations (run_id),
-  foreign key (evidence_id) references evidence_records (evidence_id)
+ run_id uuid not null,
+ basis_at timestamptz not null,
+ zone_name text not null check (btrim(zone_name)<>''),
+ evidence_id uuid not null,
+ primary key (run_id),
+ foreign key (run_id) references claim_calculations (run_id),
+ foreign key (evidence_id) references evidence_records (evidence_id)
 );
 
--- 19a 理算採用的契約與事件依據 · run_periods　理算契約期間
 create table adjudication.run_periods (
-  run_id uuid not null,
-  span_id uuid not null,
-  schedule_id uuid,
-  primary key (run_id),
-  foreign key (run_id) references claim_calculations (run_id),
-  foreign key (span_id) references coverage_periods (span_id),
-  foreign key (schedule_id) references premium_payment_terms (schedule_id)
+ run_id uuid not null,
+ span_id uuid not null,
+ schedule_id uuid,
+ primary key (run_id),
+ foreign key (run_id) references claim_calculations (run_id),
+ foreign key (span_id) references coverage_periods (span_id),
+ foreign key (schedule_id) references premium_payment_terms (schedule_id)
 );
 
--- 19a 理算採用的契約與事件依據 · run_contract_values　理算契約價值
 create table adjudication.run_contract_values (
-  run_id uuid not null,
-  value_id uuid not null,
-  primary key (run_id,value_id),
-  foreign key (run_id) references claim_calculations (run_id),
-  foreign key (value_id) references contract_value_records (value_id)
+ run_id uuid not null,
+ value_id uuid not null,
+ primary key (run_id,value_id),
+ foreign key (run_id) references claim_calculations (run_id),
+ foreign key (value_id) references contract_value_records (value_id)
 );
 
--- 19a 理算採用的契約與事件依據 · run_event_groups　理算事件分組
 create table adjudication.run_event_groups (
-  run_id uuid not null,
-  event_group_id uuid not null,
-  primary key (run_id,event_group_id),
-  foreign key (run_id) references claim_calculations (run_id),
-  foreign key (event_group_id) references benefit_event_groups (event_group_id)
+ run_id uuid not null,
+ event_group_id uuid not null,
+ primary key (run_id,event_group_id),
+ foreign key (run_id) references claim_calculations (run_id),
+ foreign key (event_group_id) references benefit_event_groups (event_group_id)
 );
 
--- 19a 理算採用的契約與事件依據 · run_qualifications　理算持續資格
 create table adjudication.run_qualifications (
-  run_id uuid not null,
-  interval_id uuid not null,
-  primary key (run_id,interval_id),
-  foreign key (run_id) references claim_calculations (run_id),
-  foreign key (interval_id) references qualification_intervals (interval_id)
+ run_id uuid not null,
+ interval_id uuid not null,
+ primary key (run_id,interval_id),
+ foreign key (run_id) references claim_calculations (run_id),
+ foreign key (interval_id) references qualification_intervals (interval_id)
 );
 
--- 19a 理算採用的契約與事件依據 · run_elections　理算給付選擇
 -- @module coordination
 create table adjudication.run_elections (
-  run_id uuid not null,
-  election_id uuid not null,
-  primary key (run_id,election_id),
-  foreign key (run_id) references claim_calculations (run_id),
-  foreign key (election_id) references benefit_elections (election_id)
+ run_id uuid not null,
+ election_id uuid not null,
+ primary key (run_id,election_id),
+ foreign key (run_id) references claim_calculations (run_id),
+ foreign key (election_id) references benefit_elections (election_id)
 );
 
--- 20 理算與前項給付 · calculation_inputs　理算輸入
 create table adjudication.calculation_inputs (
-  run_id uuid not null,
-  input_code text not null,
-  item_no integer not null,
-  number_value numeric(28,10),
-  code_value text,
-  primary key (run_id, input_code, item_no),
-  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-  check (btrim(input_code) <> ''),
-  check (number_value <> 'NaN'::numeric),
-  check (btrim(code_value) <> ''),
-  check (item_no > 0),
-  check ((number_value is null) <> (code_value is null))
+ run_id uuid not null,
+ input_code text not null,
+ item_no integer not null,
+ number_value numeric(28,10),
+ code_value text,
+ primary key (run_id, input_code, item_no),
+ foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+ check (btrim(input_code) <> ''),
+ check (number_value <> 'NaN'::numeric),
+ check (btrim(code_value) <> ''),
+ check (item_no > 0),
+ check ((number_value is null) <> (code_value is null))
 );
 
--- 20 理算與前項給付 · input_evidence　理算輸入憑據
 create table adjudication.input_evidence (
-  run_id uuid not null,
-  input_code text not null,
-  item_no integer not null,
-  evidence_id uuid not null,
-  primary key (run_id, input_code, item_no, evidence_id),
-  foreign key (run_id, input_code, item_no) references calculation_inputs (run_id, input_code, item_no) on delete restrict,
-  foreign key (run_id, evidence_id) references run_evidence (run_id, evidence_id) on delete restrict,
-  check (btrim(input_code) <> '')
+ run_id uuid not null,
+ input_code text not null,
+ item_no integer not null,
+ evidence_id uuid not null,
+ primary key (run_id, input_code, item_no, evidence_id),
+ foreign key (run_id, input_code, item_no) references calculation_inputs (run_id, input_code, item_no) on delete restrict,
+ foreign key (run_id, evidence_id) references run_evidence (run_id, evidence_id) on delete restrict,
+ check (btrim(input_code) <> '')
 );
 
--- 20 理算與前項給付 · calculation_items　理算明細
 create table adjudication.calculation_items (
-  run_id uuid not null,
-  line_no integer not null,
-  component_code text not null,
-  amount numeric(22,4) not null,
-  primary key (run_id, line_no),
-  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-  check (btrim(component_code) <> ''),
-  check (amount <> 'NaN'::numeric),
-  check (line_no > 0)
+ run_id uuid not null,
+ line_no integer not null,
+ component_code text not null,
+ amount numeric(22,4) not null,
+ primary key (run_id, line_no),
+ foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+ check (btrim(component_code) <> ''),
+ check (amount <> 'NaN'::numeric),
+ check (line_no > 0)
 );
 
--- 20 理算與前項給付 · calculation_adjustments　理算調整
 create table adjudication.calculation_adjustments (
-  run_id uuid not null,
-  adjustment_no integer not null,
-  delta_amount numeric(22,4) not null,
-  reason text not null,
-  actor_ref text not null,
-  primary key (run_id, adjustment_no),
-  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-  check (delta_amount <> 'NaN'::numeric),
-  check (btrim(reason) <> ''),
-  check (btrim(actor_ref) <> ''),
-  check (adjustment_no > 0 and delta_amount <> 0)
+ run_id uuid not null,
+ adjustment_no integer not null,
+ delta_amount numeric(22,4) not null,
+ reason text not null,
+ actor_ref text not null,
+ primary key (run_id, adjustment_no),
+ foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+ check (delta_amount <> 'NaN'::numeric),
+ check (btrim(reason) <> ''),
+ check (btrim(actor_ref) <> ''),
+ check (adjustment_no > 0 and delta_amount <> 0)
 );
 
--- 20 理算與前項給付 · run_expenses　理算認列費用
 -- @module medical
 create table adjudication.run_expenses (
-  run_id uuid not null,
-  receipt_ref text not null,
-  line_no integer not null,
-  encounter_id uuid not null,
-  recognized numeric(22,4) not null,
-  primary key (run_id, receipt_ref, line_no, encounter_id),
-  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-  foreign key (receipt_ref, line_no, encounter_id) references expense_splits (receipt_ref, line_no, encounter_id) on delete restrict,
-  check (btrim(receipt_ref) <> ''),
-  check (recognized <> 'NaN'::numeric),
-  check (recognized > 0)
+ run_id uuid not null,
+ receipt_ref text not null,
+ line_no integer not null,
+ encounter_id uuid not null,
+ recognized numeric(22,4) not null,
+ primary key (run_id, receipt_ref, line_no, encounter_id),
+ foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+ foreign key (receipt_ref, line_no, encounter_id) references expense_splits (receipt_ref, line_no, encounter_id) on delete restrict,
+ check (btrim(receipt_ref) <> ''),
+ check (recognized <> 'NaN'::numeric),
+ check (recognized > 0)
 );
 
--- 20 理算與前項給付 · benefit_eligibility_periods　持續給付資格期間
 create table adjudication.benefit_eligibility_periods (
-  run_id uuid not null,
-  valid_from date not null,
-  valid_until date,
-  state_code text not null,
-  primary key (run_id, valid_from),
-  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-  check (btrim(state_code) <> ''),
-  check (state_code in ('FULL','PARTIAL','SUSPENDED')),
-  check (valid_until > valid_from)
+ run_id uuid not null,
+ valid_from date not null,
+ valid_until date,
+ state_code text not null,
+ primary key (run_id, valid_from),
+ foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+ check (btrim(state_code) <> ''),
+ check (state_code in ('FULL','PARTIAL','SUSPENDED')),
+ check (valid_until > valid_from)
 );
 
--- 20 理算與前項給付 · run_limits　理算限額用量
 create table adjudication.run_limits (
-  run_id uuid not null,
-  account_ref text not null,
-  target_usage numeric(22,4) not null,
-  basis_ref text not null,
-  primary key (run_id, account_ref),
-  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-  foreign key (account_ref) references limit_accounts (account_ref) on delete restrict,
-  check (btrim(account_ref) <> ''),
-  check (target_usage <> 'NaN'::numeric),
-  check (target_usage>=0),
-  check (btrim(basis_ref) <> '')
+ run_id uuid not null,
+ account_ref text not null,
+ target_usage numeric(22,4) not null,
+ basis_ref text not null,
+ primary key (run_id, account_ref),
+ foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+ foreign key (account_ref) references limit_accounts (account_ref) on delete restrict,
+ check (btrim(account_ref) <> ''),
+ check (target_usage <> 'NaN'::numeric),
+ check (target_usage>=0),
+ check (btrim(basis_ref) <> '')
 );
 
--- 20 理算與前項給付 · limit_bases　限額分攤依據
 create table adjudication.limit_bases (
-  run_id uuid not null,
-  program_ref text not null check (btrim(program_ref) <> ''),
-  basis_on date not null,
-  evidence_id uuid not null,
-  source_line text not null check (btrim(source_line) <> ''),
-  usage_qty numeric(22,4) not null,
-  primary key (run_id,program_ref,evidence_id,source_line),
-  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-  foreign key (program_ref) references limit_programs (program_ref) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-  check (usage_qty>=0 and usage_qty<'NaN'::numeric)
+ run_id uuid not null,
+ program_ref text not null check (btrim(program_ref) <> ''),
+ basis_on date not null,
+ evidence_id uuid not null,
+ source_line text not null check (btrim(source_line) <> ''),
+ usage_qty numeric(22,4) not null,
+ primary key (run_id,program_ref,evidence_id,source_line),
+ foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+ foreign key (program_ref) references limit_programs (program_ref) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+ check (usage_qty>=0 and usage_qty<'NaN'::numeric)
 );
 
--- 20a 分攤與理算步驟 · run_other_payments　理算採用他保給付
 -- @module coordination
 create table adjudication.run_other_payments (
-  run_id uuid not null,
-  payment_id uuid not null,
-  recognized numeric(22,4) not null check (recognized<>'NaN'::numeric),
-  exchange_evidence_id uuid,
-  foreign key (exchange_evidence_id) references evidence_records (evidence_id),
-  primary key (run_id,payment_id),
-  foreign key (run_id) references claim_calculations (run_id),
-  foreign key (payment_id) references other_insurance_payments (payment_id),
-  check (recognized>=0)
+ run_id uuid not null,
+ payment_id uuid not null,
+ recognized numeric(22,4) not null check (recognized<>'NaN'::numeric),
+ exchange_evidence_id uuid,
+ foreign key (exchange_evidence_id) references evidence_records (evidence_id),
+ primary key (run_id,payment_id),
+ foreign key (run_id) references claim_calculations (run_id),
+ foreign key (payment_id) references other_insurance_payments (payment_id),
+ check (recognized>=0)
 );
 
--- 20a 分攤與理算步驟 · coordination_shares　跨契約責任分攤
 -- @module coordination
 create table adjudication.coordination_shares (
-  run_id uuid not null,
-  other_id uuid not null,
-  priority_no integer not null,
-  share_amount numeric(22,4) not null check (share_amount<>'NaN'::numeric),
-  refund_amount numeric(22,4) check (refund_amount<>'NaN'::numeric),
-  evidence_id uuid not null,
-  primary key (run_id,other_id),
-  foreign key (run_id) references claim_calculations (run_id),
-  foreign key (other_id) references other_insurance_coverages (other_id),
-  foreign key (evidence_id) references evidence_records (evidence_id),
-  check (priority_no>0 and share_amount>=0 and refund_amount>=0)
+ run_id uuid not null,
+ other_id uuid not null,
+ priority_no integer not null,
+ share_amount numeric(22,4) not null check (share_amount<>'NaN'::numeric),
+ refund_amount numeric(22,4) check (refund_amount<>'NaN'::numeric),
+ evidence_id uuid not null,
+ primary key (run_id,other_id),
+ foreign key (run_id) references claim_calculations (run_id),
+ foreign key (other_id) references other_insurance_coverages (other_id),
+ foreign key (evidence_id) references evidence_records (evidence_id),
+ check (priority_no>0 and share_amount>=0 and refund_amount>=0)
 );
 
--- 20a 分攤與理算步驟 · calculation_steps　理算運算步驟
 create table adjudication.calculation_steps (
-  run_id uuid not null,
-  step_no integer not null,
-  operation_code text not null check (btrim(operation_code)<>''),
-  rounding_code text not null check (btrim(rounding_code)<>''),
-  result_value numeric(28,10) not null check (result_value<>'NaN'::numeric),
-  line_no integer,
-  primary key (run_id,step_no),
-  foreign key (run_id) references claim_calculations (run_id),
-  foreign key (run_id,line_no) references calculation_items (run_id,line_no), check (step_no>0)
+ run_id uuid not null,
+ step_no integer not null,
+ operation_code text not null check (btrim(operation_code)<>''),
+ rounding_code text not null check (btrim(rounding_code)<>''),
+ result_value numeric(28,10) not null check (result_value<>'NaN'::numeric),
+ line_no integer,
+ primary key (run_id,step_no),
+ foreign key (run_id) references claim_calculations (run_id),
+ foreign key (run_id,line_no) references calculation_items (run_id,line_no), check (step_no>0)
 );
 
--- 20a 分攤與理算步驟 · step_operands　理算運算元
 create table adjudication.step_operands (
-    run_id uuid not null,
-    step_no integer not null,
-    operand_no integer not null,
-    prior_step integer,
-    input_code text,
-    item_no integer,
-    primary key (run_id,step_no,operand_no),
-    foreign key (run_id,step_no) references calculation_steps (run_id,step_no),
-    foreign key (run_id,prior_step) references calculation_steps (run_id,step_no),
-    foreign key (run_id,input_code,item_no) references calculation_inputs (run_id,input_code,item_no),
-    check (operand_no>0),
-    check ((prior_step is not null and prior_step<step_no and input_code is null and item_no is null)
+ run_id uuid not null,
+ step_no integer not null,
+ operand_no integer not null,
+ prior_step integer,
+ input_code text,
+ item_no integer,
+ primary key (run_id,step_no,operand_no),
+ foreign key (run_id,step_no) references calculation_steps (run_id,step_no),
+ foreign key (run_id,prior_step) references calculation_steps (run_id,step_no),
+ foreign key (run_id,input_code,item_no) references calculation_inputs (run_id,input_code,item_no),
+ check (operand_no>0),
+ check ((prior_step is not null and prior_step<step_no and input_code is null and item_no is null)
         or (prior_step is null and input_code is not null and btrim(input_code)<>'' and item_no is not null))
 );
 
--- 20b 分段理算與契約更正 · calculation_segments　理算期間明細
 create table adjudication.calculation_segments (
-  run_id uuid not null,
-  step_no integer not null,
-  span_id uuid not null,
-  coverage_term_id uuid not null,
-  from_on date not null,
-  until_on date not null,
-  primary key (run_id,step_no),
-  foreign key (span_id) references coverage_periods (span_id),
-  foreign key (coverage_term_id) references coverage_terms (coverage_term_id),
-  foreign key (run_id,step_no) references calculation_steps (run_id,step_no), check (until_on>from_on)
+ run_id uuid not null,
+ step_no integer not null,
+ span_id uuid not null,
+ coverage_term_id uuid not null,
+ from_on date not null,
+ until_on date not null,
+ primary key (run_id,step_no),
+ foreign key (span_id) references coverage_periods (span_id),
+ foreign key (coverage_term_id) references coverage_terms (coverage_term_id),
+ foreign key (run_id,step_no) references calculation_steps (run_id,step_no), check (until_on>from_on)
 );
 
--- 20b 分段理算與契約更正 · run_corrections　理算採用更正
 create table adjudication.run_corrections (
-  run_id uuid not null,
-  coverage_term_id uuid not null,
-  impact_code text not null check (btrim(impact_code)<>''),
-  evidence_id uuid not null,
-  primary key (run_id,coverage_term_id,evidence_id),
-  foreign key (run_id) references claim_calculations (run_id),
-  foreign key (coverage_term_id) references coverage_terms (coverage_term_id),
-  foreign key (evidence_id) references evidence_records (evidence_id)
+ run_id uuid not null,
+ coverage_term_id uuid not null,
+ impact_code text not null check (btrim(impact_code)<>''),
+ evidence_id uuid not null,
+ primary key (run_id,coverage_term_id,evidence_id),
+ foreign key (run_id) references claim_calculations (run_id),
+ foreign key (coverage_term_id) references coverage_terms (coverage_term_id),
+ foreign key (evidence_id) references evidence_records (evidence_id)
 );
 
--- 21 覆核與例外 · review_candidates　候選手術
 -- @module medical
 create table adjudication.review_candidates (
-  claim_id uuid not null,
-  coverage_id uuid not null,
-  benefit_ref text not null check (btrim(benefit_ref) <> ''),
-  procedure_id uuid not null,
-  evidence_id uuid not null,
-  primary key (claim_id,coverage_id,benefit_ref,procedure_id),
-  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-  foreign key (procedure_id) references procedures (procedure_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-  foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref) on delete restrict
+ claim_id uuid not null,
+ coverage_id uuid not null,
+ benefit_ref text not null check (btrim(benefit_ref) <> ''),
+ procedure_id uuid not null,
+ evidence_id uuid not null,
+ primary key (claim_id,coverage_id,benefit_ref,procedure_id),
+ foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+ foreign key (procedure_id) references procedures (procedure_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+ foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref) on delete restrict
 );
 
--- 21 覆核與例外 · candidate_results　候選手術處理結果
 -- @module medical
 create table adjudication.candidate_results (
-  claim_id uuid not null,
-  coverage_id uuid not null,
-  benefit_ref text not null check (btrim(benefit_ref) <> ''),
-  procedure_id uuid not null,
-  review_unit_id uuid,
-  reason text check (btrim(reason) <> ''),
-  reviewed_at timestamptz not null,
-  reviewer_ref text not null check (btrim(reviewer_ref)<>''),
-  primary key (claim_id,coverage_id,benefit_ref,procedure_id,reviewed_at),
-  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-  foreign key (claim_id,coverage_id,benefit_ref,procedure_id) references review_candidates (claim_id,coverage_id,benefit_ref,procedure_id) on delete restrict,
-  check ((review_unit_id is null)<>(reason is null))
+ claim_id uuid not null,
+ coverage_id uuid not null,
+ benefit_ref text not null check (btrim(benefit_ref) <> ''),
+ procedure_id uuid not null,
+ review_unit_id uuid,
+ reason text check (btrim(reason) <> ''),
+ reviewed_at timestamptz not null,
+ reviewer_ref text not null check (btrim(reviewer_ref)<>''),
+ primary key (claim_id,coverage_id,benefit_ref,procedure_id,reviewed_at),
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+ foreign key (claim_id,coverage_id,benefit_ref,procedure_id) references review_candidates (claim_id,coverage_id,benefit_ref,procedure_id) on delete restrict,
+ check ((review_unit_id is null)<>(reason is null))
 );
 
--- 21 覆核與例外 · run_reviews　理算覆核
 create table adjudication.run_reviews (
-  run_id uuid not null,
-  step_no integer not null,
-  stage_code text not null,
-  actor_ref text not null,
-  reviewed_at timestamptz not null,
-  authority_ref text not null,
-  result_code text not null,
-  primary key (run_id, step_no),
-  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-  check (btrim(stage_code) <> ''),
-  check (btrim(actor_ref) <> ''),
-  check (btrim(authority_ref) <> ''),
-  check (btrim(result_code) <> ''),
-  check (step_no > 0 and result_code in ('AUTHORIZED','RETURNED'))
+ run_id uuid not null,
+ step_no integer not null,
+ stage_code text not null,
+ actor_ref text not null,
+ reviewed_at timestamptz not null,
+ authority_ref text not null,
+ result_code text not null,
+ primary key (run_id, step_no),
+ foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+ check (btrim(stage_code) <> ''),
+ check (btrim(actor_ref) <> ''),
+ check (btrim(authority_ref) <> ''),
+ check (btrim(result_code) <> ''),
+ check (step_no > 0 and result_code in ('AUTHORIZED','RETURNED'))
 );
 
--- 21 覆核與例外 · rule_conclusions　規則建議結果
 create table adjudication.rule_conclusions (
-  run_id uuid not null,
-  outcome text not null check (outcome in ('APPROVED','PARTIAL','DENIED')),
-  evidence_id uuid not null,
-  primary key (run_id),
-  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+ run_id uuid not null,
+ outcome text not null check (outcome in ('APPROVED','PARTIAL','DENIED')),
+ evidence_id uuid not null,
+ primary key (run_id),
+ foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 21 覆核與例外 · decision_exceptions　例外核准
 create table adjudication.decision_exceptions (
-  run_id uuid not null,
-  approved_code text not null check (approved_code in ('APPROVED','PARTIAL','DENIED')),
-  authority_ref text not null check (btrim(authority_ref)<>''),
-  reason text not null check (btrim(reason)<>''),
-  evidence_id uuid not null,
-  primary key (run_id),
-  foreign key (run_id) references rule_conclusions (run_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+ run_id uuid not null,
+ approved_code text not null check (approved_code in ('APPROVED','PARTIAL','DENIED')),
+ authority_ref text not null check (btrim(authority_ref)<>''),
+ reason text not null check (btrim(reason)<>''),
+ evidence_id uuid not null,
+ primary key (run_id),
+ foreign key (run_id) references rule_conclusions (run_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 22 核賠與通知 · claim_decisions　理賠決定
 create table adjudication.claim_decisions (
-  decision_id uuid not null,
-  cash_entitlement numeric(22,4),
-  prior_decision_id uuid,
-  run_id uuid not null,
-  decided_at timestamptz not null,
-  decision_code text not null,
-  reason text,
-  reviewer_ref text not null,
-  primary key (decision_id),
-  unique (run_id),
-  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-  foreign key (prior_decision_id) references claim_decisions (decision_id) on delete restrict,
-  check (cash_entitlement <> 'NaN'::numeric),
-  check (cash_entitlement >= 0),
-  check (decision_code <> 'DENIED' or coalesce(cash_entitlement,0) = 0),
-  check (btrim(decision_code) <> ''),
-  check (btrim(reason) <> ''),
-  check (btrim(reviewer_ref) <> ''),
-  check (decision_code in ('APPROVED','PARTIAL','DENIED')),
-  check (decision_code = 'APPROVED' or reason is not null)
+ decision_id uuid not null,
+ cash_entitlement numeric(22,4),
+ prior_decision_id uuid,
+ run_id uuid not null,
+ decided_at timestamptz not null,
+ decision_code text not null,
+ reason text,
+ reviewer_ref text not null,
+ primary key (decision_id),
+ unique (run_id),
+ foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+ foreign key (prior_decision_id) references claim_decisions (decision_id) on delete restrict,
+ check (cash_entitlement <> 'NaN'::numeric),
+ check (cash_entitlement >= 0),
+ check (decision_code <> 'DENIED' or coalesce(cash_entitlement,0) = 0),
+ check (btrim(decision_code) <> ''),
+ check (btrim(reason) <> ''),
+ check (btrim(reviewer_ref) <> ''),
+ check (decision_code in ('APPROVED','PARTIAL','DENIED')),
+ check (decision_code = 'APPROVED' or reason is not null)
 );
 
--- 22 核賠與通知 · decision_evidence　理賠決定憑據
 create table adjudication.decision_evidence (
-  decision_id uuid not null,
-  evidence_id uuid not null,
-  weight_code text not null,
-  reason text,
-  primary key (decision_id, evidence_id),
-  foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-  check (btrim(weight_code) <> ''),
-  check (btrim(reason) <> ''),
-  check (weight_code in ('ACCEPTED','PARTIAL','EXCLUDED')),
-  check (weight_code='ACCEPTED' or reason is not null)
+ decision_id uuid not null,
+ evidence_id uuid not null,
+ weight_code text not null,
+ reason text,
+ primary key (decision_id, evidence_id),
+ foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+ check (btrim(weight_code) <> ''),
+ check (btrim(reason) <> ''),
+ check (weight_code in ('ACCEPTED','PARTIAL','EXCLUDED')),
+ check (weight_code='ACCEPTED' or reason is not null)
 );
 
--- 22 核賠與通知 · decision_deaths　核賠採用身故查證
 create table adjudication.decision_deaths (
-  decision_id uuid not null,
-  incident_party_id uuid not null,
-  checked_at timestamptz not null,
-  primary key (decision_id),
-  foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
-  foreign key (incident_party_id, checked_at) references death_findings (incident_party_id, checked_at) on delete restrict
+ decision_id uuid not null,
+ incident_party_id uuid not null,
+ checked_at timestamptz not null,
+ primary key (decision_id),
+ foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
+ foreign key (incident_party_id, checked_at) references death_findings (incident_party_id, checked_at) on delete restrict
 );
 
--- 22 核賠與通知 · decision_causes　核賠採用事故原因
 create table adjudication.decision_causes (
-  decision_id uuid not null,
-  revision_id uuid not null,
-  cause_code text not null,
-  finding_code text not null,
-  primary key (decision_id, revision_id, cause_code),
-  foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
-  foreign key (revision_id, cause_code) references revision_causes (revision_id, cause_code) on delete restrict,
-  check (btrim(cause_code) <> ''),
-  check (btrim(finding_code) <> '')
+ decision_id uuid not null,
+ revision_id uuid not null,
+ cause_code text not null,
+ finding_code text not null,
+ primary key (decision_id, revision_id, cause_code),
+ foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
+ foreign key (revision_id, cause_code) references revision_causes (revision_id, cause_code) on delete restrict,
+ check (btrim(cause_code) <> ''),
+ check (btrim(finding_code) <> '')
 );
 
--- 22 核賠與通知 · decision_findings　核賠採用失能與長照認定
 create table adjudication.decision_findings (
-  decision_id uuid not null,
-  finding_id uuid not null,
-  basis_role text not null,
-  primary key (decision_id, finding_id),
-  foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
-  foreign key (finding_id) references functional_findings (finding_id) on delete restrict,
-  check (btrim(basis_role) <> ''),
-  check (basis_role in ('CURRENT','PRIOR'))
+ decision_id uuid not null,
+ finding_id uuid not null,
+ basis_role text not null,
+ primary key (decision_id, finding_id),
+ foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
+ foreign key (finding_id) references functional_findings (finding_id) on delete restrict,
+ check (btrim(basis_role) <> ''),
+ check (basis_role in ('CURRENT','PRIOR'))
 );
 
--- 22 核賠與通知 · decision_survival　核賠採用生存查證
 create table adjudication.decision_survival (
-  decision_id uuid not null,
-  check_id uuid not null,
-  primary key (decision_id),
-  foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
-  foreign key (check_id) references survival_checks (check_id) on delete restrict
+ decision_id uuid not null,
+ check_id uuid not null,
+ primary key (decision_id),
+ foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
+ foreign key (check_id) references survival_checks (check_id) on delete restrict
 );
 
--- 22 核賠與通知 · decision_losses　核定損失
 -- @module loss
 create table property.decision_losses (
-  decision_id uuid not null,
-  loss_id uuid not null,
-  assessed_amount numeric(22,4) not null,
-  liability_mode text,
-  primary key (decision_id, loss_id),
-  foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
-  foreign key (loss_id) references losses (loss_id) on delete restrict,
-  check (assessed_amount <> 'NaN'::numeric),
-  check (assessed_amount >= 0),
-  check (btrim(liability_mode) <> ''),
-  check (liability_mode in ('PROPORTIONAL','JOINT'))
+ decision_id uuid not null,
+ loss_id uuid not null,
+ assessed_amount numeric(22,4) not null,
+ liability_mode text,
+ primary key (decision_id, loss_id),
+ foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
+ foreign key (loss_id) references losses (loss_id) on delete restrict,
+ check (assessed_amount <> 'NaN'::numeric),
+ check (assessed_amount >= 0),
+ check (btrim(liability_mode) <> ''),
+ check (liability_mode in ('PROPORTIONAL','JOINT'))
 );
 
--- 17 損失與責任 · loss_assessment_evidence　定損憑據
 -- @module loss
 create table property.loss_assessment_evidence (
-  decision_id uuid not null,
-  loss_id uuid not null,
-  evidence_id uuid not null,
-  primary key (decision_id, loss_id, evidence_id),
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-  foreign key (decision_id, loss_id) references decision_losses (decision_id, loss_id) on delete restrict
+ decision_id uuid not null,
+ loss_id uuid not null,
+ evidence_id uuid not null,
+ primary key (decision_id, loss_id, evidence_id),
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+ foreign key (decision_id, loss_id) references decision_losses (decision_id, loss_id) on delete restrict
 );
 
--- 17 損失與責任 · liability_shares　賠償責任分攤
 -- @module loss
 create table liability.liability_shares (
-  decision_id uuid not null,
-  loss_id uuid not null,
-  party_id uuid not null,
-  share_ratio numeric(16,6) not null,
-  primary key (decision_id, loss_id, party_id),
-  foreign key (party_id) references parties (party_id) on delete restrict,
-  foreign key (decision_id, loss_id) references decision_losses (decision_id, loss_id) on delete restrict,
-  check (share_ratio <> 'NaN'::numeric),
-  check (share_ratio between 0 and 1)
+ decision_id uuid not null,
+ loss_id uuid not null,
+ party_id uuid not null,
+ share_ratio numeric(16,6) not null,
+ primary key (decision_id, loss_id, party_id),
+ foreign key (party_id) references parties (party_id) on delete restrict,
+ foreign key (decision_id, loss_id) references decision_losses (decision_id, loss_id) on delete restrict,
+ check (share_ratio <> 'NaN'::numeric),
+ check (share_ratio between 0 and 1)
 );
 
--- 22 核賠與通知 · decision_seals　理賠決定封存
 create table adjudication.decision_seals (
-  decision_id uuid not null,
-  sealed_at timestamptz not null,
-  primary key (decision_id),
-  foreign key (decision_id) references claim_decisions (decision_id) on delete restrict
+ decision_id uuid not null,
+ sealed_at timestamptz not null,
+ primary key (decision_id),
+ foreign key (decision_id) references claim_decisions (decision_id) on delete restrict
 );
 
--- 20 理算與前項給付 · calculation_prior_awards　理算引用的其他項目核定
 create table adjudication.calculation_prior_awards (
-  run_id uuid not null,
-  source_decision_id uuid not null,
-  line_no integer,
-  primary key (run_id,source_decision_id),
-  unique (run_id,line_no),
-  foreign key (run_id) references claim_calculations (run_id),
-  foreign key (source_decision_id) references decision_seals (decision_id),
-  foreign key (run_id,line_no) references calculation_items (run_id,line_no)
+ run_id uuid not null,
+ source_decision_id uuid not null,
+ line_no integer,
+ primary key (run_id,source_decision_id),
+ unique (run_id,line_no),
+ foreign key (run_id) references claim_calculations (run_id),
+ foreign key (source_decision_id) references decision_seals (decision_id),
+ foreign key (run_id,line_no) references calculation_items (run_id,line_no)
 );
 
--- 22 核賠與通知 · decision_notices　理賠決定通知
 create table adjudication.decision_notices (
-  decision_id uuid not null,
-  recipient_id uuid not null,
-  evidence_id uuid not null,
-  primary key (decision_id, recipient_id, evidence_id),
-  foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
-  foreign key (recipient_id) references parties (party_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+ decision_id uuid not null,
+ recipient_id uuid not null,
+ evidence_id uuid not null,
+ primary key (decision_id, recipient_id, evidence_id),
+ foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
+ foreign key (recipient_id) references parties (party_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 22 核賠與通知 · limit_movements　限額異動
 create table adjudication.limit_movements (
-  decision_id uuid not null,
-  account_ref text not null,
-  delta_amount numeric(22,4) not null,
-  primary key (decision_id, account_ref),
-  foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
-  foreign key (account_ref) references limit_accounts (account_ref) on delete restrict,
-  check (btrim(account_ref) <> ''),
-  check (delta_amount <> 'NaN'::numeric)
+ decision_id uuid not null,
+ account_ref text not null,
+ delta_amount numeric(22,4) not null,
+ primary key (decision_id, account_ref),
+ foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
+ foreign key (account_ref) references limit_accounts (account_ref) on delete restrict,
+ check (btrim(account_ref) <> ''),
+ check (delta_amount <> 'NaN'::numeric)
 );
 
--- 22a 額度保留、履行與承保異動 · limit_holds　額度預占與保留
 -- @module extensions
 create table adjudication.limit_holds (
-  hold_id uuid not null,
-  account_ref text not null check (btrim(account_ref)<>''),
-  entitlement_ref text not null check (btrim(entitlement_ref)<>''),
-  evidence_id uuid not null,
-  primary key (hold_id),
-  foreign key (account_ref) references limit_accounts (account_ref),
-  foreign key (evidence_id) references evidence_records (evidence_id),
-  unique (account_ref,entitlement_ref)
+ hold_id uuid not null,
+ account_ref text not null check (btrim(account_ref)<>''),
+ entitlement_ref text not null check (btrim(entitlement_ref)<>''),
+ evidence_id uuid not null,
+ primary key (hold_id),
+ foreign key (account_ref) references limit_accounts (account_ref),
+ foreign key (evidence_id) references evidence_records (evidence_id),
+ unique (account_ref,entitlement_ref)
 );
 
--- 22a 額度保留、履行與承保異動 · limit_hold_events　額度保留異動
 -- @module extensions
 create table adjudication.limit_hold_events (
-  hold_id uuid not null,
-  recorded_at timestamptz not null,
-  state_code text not null check (btrim(state_code)<>''),
-  held_qty numeric(22,4) not null check (held_qty<>'NaN'::numeric),
-  decision_id uuid,
-  evidence_id uuid not null,
-  primary key (hold_id,recorded_at),
-  foreign key (hold_id) references limit_holds (hold_id),
-  foreign key (decision_id) references claim_decisions (decision_id),
-  foreign key (evidence_id) references evidence_records (evidence_id),
-  check ((state_code in ('PENDING','RESERVED') and held_qty>0 and decision_id is null) or (state_code='RELEASED' and held_qty=0 and decision_id is null) or (state_code='POSTED' and held_qty=0 and decision_id is not null))
+ hold_id uuid not null,
+ recorded_at timestamptz not null,
+ state_code text not null check (btrim(state_code)<>''),
+ held_qty numeric(22,4) not null check (held_qty<>'NaN'::numeric),
+ decision_id uuid,
+ evidence_id uuid not null,
+ primary key (hold_id,recorded_at),
+ foreign key (hold_id) references limit_holds (hold_id),
+ foreign key (decision_id) references claim_decisions (decision_id),
+ foreign key (evidence_id) references evidence_records (evidence_id),
+ check ((state_code in ('PENDING','RESERVED') and held_qty>0 and decision_id is null) or (state_code='RELEASED' and held_qty=0 and decision_id is null) or (state_code='POSTED' and held_qty=0 and decision_id is not null))
 );
 
--- 22a 額度保留、履行與承保異動 · coverage_amount_movements　承保金額異動
 create table adjudication.coverage_amount_movements (
-  movement_id uuid not null,
-  coverage_term_id uuid not null,
-  amount_type text not null check (btrim(amount_type)<>''),
-  movement_kind text not null check (btrim(movement_kind)<>''),
-  delta_amount numeric(22,4) not null check (delta_amount<>'NaN'::numeric),
-  effective_at timestamptz not null,
-  recorded_at timestamptz not null,
-  decision_id uuid,
-  evidence_id uuid not null,
-  primary key (movement_id),
-  foreign key (decision_id) references claim_decisions (decision_id),
-  foreign key (evidence_id) references evidence_records (evidence_id),
-  foreign key (coverage_term_id,amount_type) references coverage_amounts (coverage_term_id,amount_type), check ((movement_kind='USE' and delta_amount<0 and decision_id is not null) or (movement_kind in ('RESTORE','REVERSAL') and delta_amount>0) or (movement_kind='ADJUST' and delta_amount<>0))
+ movement_id uuid not null,
+ coverage_term_id uuid not null,
+ amount_type text not null check (btrim(amount_type)<>''),
+ movement_kind text not null check (btrim(movement_kind)<>''),
+ delta_amount numeric(22,4) not null check (delta_amount<>'NaN'::numeric),
+ effective_at timestamptz not null,
+ recorded_at timestamptz not null,
+ decision_id uuid,
+ evidence_id uuid not null,
+ primary key (movement_id),
+ foreign key (decision_id) references claim_decisions (decision_id),
+ foreign key (evidence_id) references evidence_records (evidence_id),
+ foreign key (coverage_term_id,amount_type) references coverage_amounts (coverage_term_id,amount_type), check ((movement_kind='USE' and delta_amount<0 and decision_id is not null) or (movement_kind in ('RESTORE','REVERSAL') and delta_amount>0) or (movement_kind='ADJUST' and delta_amount<>0))
 );
 
--- 22a 額度保留、履行與承保異動 · decision_effects　給付引致承保效力異動
 -- @module extensions
 create table adjudication.decision_effects (
-  coverage_id uuid not null,
-  effective_on date not null,
-  recorded_at timestamptz not null,
-  decision_id uuid not null,
-  evidence_id uuid not null,
-  primary key (coverage_id,effective_on,recorded_at),
-  foreign key (decision_id) references claim_decisions (decision_id),
-  foreign key (evidence_id) references evidence_records (evidence_id),
-  foreign key (coverage_id,effective_on,recorded_at) references coverage_effectivity (coverage_id,effective_on,recorded_at)
+ coverage_id uuid not null,
+ effective_on date not null,
+ recorded_at timestamptz not null,
+ decision_id uuid not null,
+ evidence_id uuid not null,
+ primary key (coverage_id,effective_on,recorded_at),
+ foreign key (decision_id) references claim_decisions (decision_id),
+ foreign key (evidence_id) references evidence_records (evidence_id),
+ foreign key (coverage_id,effective_on,recorded_at) references coverage_effectivity (coverage_id,effective_on,recorded_at)
 );
 
--- 22b 受益權分配決定與封存 · allocation_decisions　分配決定
 create table entitlement.allocation_decisions (
-  allocation_decision_id uuid not null,
-  claim_decision_id uuid not null,
-  prior_allocation_decision_id uuid,
-  decided_at timestamptz not null,
-  reviewer_ref text not null check (btrim(reviewer_ref)<>''),
-  reason_code text not null check (btrim(reason_code)<>''),
-  check (reason_code in ('INITIAL','TRANSFER','DISQUALIFICATION','REASSESSMENT','CORRECTION','RECOVERY')),
-  primary key (allocation_decision_id),
-  foreign key (claim_decision_id) references claim_decisions (decision_id),
-  foreign key (prior_allocation_decision_id) references allocation_decisions (allocation_decision_id)
+ allocation_decision_id uuid not null,
+ claim_decision_id uuid not null,
+ prior_allocation_decision_id uuid,
+ decided_at timestamptz not null,
+ reviewer_ref text not null check (btrim(reviewer_ref)<>''),
+ reason_code text not null check (btrim(reason_code)<>''),
+ check (reason_code in ('INITIAL','TRANSFER','DISQUALIFICATION','REASSESSMENT','CORRECTION','RECOVERY')),
+ primary key (allocation_decision_id),
+ foreign key (claim_decision_id) references claim_decisions (decision_id),
+ foreign key (prior_allocation_decision_id) references allocation_decisions (allocation_decision_id)
 );
 
--- 22b 受益權分配決定與封存 · allocation_evidence　分配決定憑據
 create table entitlement.allocation_evidence (
-  allocation_decision_id uuid not null,
-  evidence_id uuid not null,
-  primary key (allocation_decision_id,evidence_id),
-  foreign key (allocation_decision_id) references allocation_decisions (allocation_decision_id),
-  foreign key (evidence_id) references evidence_records (evidence_id)
+ allocation_decision_id uuid not null,
+ evidence_id uuid not null,
+ primary key (allocation_decision_id,evidence_id),
+ foreign key (allocation_decision_id) references allocation_decisions (allocation_decision_id),
+ foreign key (evidence_id) references evidence_records (evidence_id)
 );
 
--- 22b 受益權分配決定與封存 · allocation_seals　分配封存
 create table entitlement.allocation_seals (
-  allocation_decision_id uuid not null,
-  sealed_at timestamptz not null,
-  primary key (allocation_decision_id),
-  foreign key (allocation_decision_id) references allocation_decisions (allocation_decision_id)
+ allocation_decision_id uuid not null,
+ sealed_at timestamptz not null,
+ primary key (allocation_decision_id),
+ foreign key (allocation_decision_id) references allocation_decisions (allocation_decision_id)
 );
 
--- 23 給付權利與義務 · beneficiary_findings　給付權利人認定
 create table entitlement.beneficiary_findings (
-  allocation_decision_id uuid not null,
-  beneficiary_id uuid not null,
-  basis_code text not null,
-  result_code text not null,
-  right_amount numeric(22,4),
-  primary key (allocation_decision_id, beneficiary_id),
-  foreign key (allocation_decision_id) references allocation_decisions (allocation_decision_id) on delete restrict,
-  foreign key (beneficiary_id) references parties (party_id) on delete restrict,
-  check (btrim(basis_code) <> ''),
-  check (btrim(result_code) <> ''),
-  check (result_code in ('ELIGIBLE','WAIVED','INELIGIBLE')),
-  check (right_amount <> 'NaN'::numeric),
-  check (right_amount is null or (result_code='ELIGIBLE' and right_amount>0))
+ allocation_decision_id uuid not null,
+ beneficiary_id uuid not null,
+ basis_code text not null,
+ result_code text not null,
+ right_amount numeric(22,4),
+ primary key (allocation_decision_id, beneficiary_id),
+ foreign key (allocation_decision_id) references allocation_decisions (allocation_decision_id) on delete restrict,
+ foreign key (beneficiary_id) references parties (party_id) on delete restrict,
+ check (btrim(basis_code) <> ''),
+ check (btrim(result_code) <> ''),
+ check (result_code in ('ELIGIBLE','WAIVED','INELIGIBLE')),
+ check (right_amount <> 'NaN'::numeric),
+ check (right_amount is null or (result_code='ELIGIBLE' and right_amount>0))
 );
 
--- 23 給付權利與義務 · beneficiary_finding_evidence　給付權利認定憑據
 create table entitlement.beneficiary_finding_evidence (
-  allocation_decision_id uuid not null,
-  beneficiary_id uuid not null,
-  evidence_id uuid not null,
-  primary key (allocation_decision_id, beneficiary_id, evidence_id),
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-  foreign key (allocation_decision_id, beneficiary_id) references beneficiary_findings (allocation_decision_id, beneficiary_id) on delete restrict
+ allocation_decision_id uuid not null,
+ beneficiary_id uuid not null,
+ evidence_id uuid not null,
+ primary key (allocation_decision_id, beneficiary_id, evidence_id),
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+ foreign key (allocation_decision_id, beneficiary_id) references beneficiary_findings (allocation_decision_id, beneficiary_id) on delete restrict
 );
 
--- 23 給付權利與義務 · benefit_obligations　保險給付義務
 create table entitlement.benefit_obligations (
-  obligation_id uuid not null,
-  review_unit_id uuid not null,
-  obligation_ref text not null check (btrim(obligation_ref)<>''),
-  primary key (obligation_id),
-  unique (review_unit_id,obligation_ref),
-  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
+ obligation_id uuid not null,
+ review_unit_id uuid not null,
+ obligation_ref text not null check (btrim(obligation_ref)<>''),
+ primary key (obligation_id),
+ unique (review_unit_id,obligation_ref),
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
 );
 
--- 23 給付權利與義務 · period_rights　各版給付權利
 create table entitlement.period_rights (
-  allocation_decision_id uuid not null,
-  beneficiary_id uuid not null,
-  obligation_id uuid not null,
-  foreign key (obligation_id) references benefit_obligations (obligation_id) on delete restrict,
-  amount numeric(22,4) not null,
-  primary key (allocation_decision_id,beneficiary_id,obligation_id),
-  check (amount>0 and amount<'NaN'::numeric),
-  foreign key (allocation_decision_id,beneficiary_id) references beneficiary_findings (allocation_decision_id,beneficiary_id) on delete restrict
+ allocation_decision_id uuid not null,
+ beneficiary_id uuid not null,
+ obligation_id uuid not null,
+ foreign key (obligation_id) references benefit_obligations (obligation_id) on delete restrict,
+ amount numeric(22,4) not null,
+ primary key (allocation_decision_id,beneficiary_id,obligation_id),
+ check (amount>0 and amount<'NaN'::numeric),
+ foreign key (allocation_decision_id,beneficiary_id) references beneficiary_findings (allocation_decision_id,beneficiary_id) on delete restrict
 );
 
--- 23 給付權利與義務 · awarded_benefits　核定給付內容
 create table entitlement.awarded_benefits (
-  benefit_id uuid not null,
-  allocation_decision_id uuid not null,
-  benefit_kind text not null,
-  primary key (benefit_id),
-  unique (allocation_decision_id, benefit_kind),
-  foreign key (allocation_decision_id) references allocation_decisions (allocation_decision_id) on delete restrict,
-  check (btrim(benefit_kind) <> ''),
-  check (benefit_kind in ('CASH','WAIVER'))
+ benefit_id uuid not null,
+ allocation_decision_id uuid not null,
+ benefit_kind text not null,
+ primary key (benefit_id),
+ unique (allocation_decision_id, benefit_kind),
+ foreign key (allocation_decision_id) references allocation_decisions (allocation_decision_id) on delete restrict,
+ check (btrim(benefit_kind) <> ''),
+ check (benefit_kind in ('CASH','WAIVER'))
 );
 
--- 23 給付權利與義務 · premium_waivers　保費豁免
 -- @module finance
 create table entitlement.premium_waivers (
-  benefit_id uuid not null,
-  premium_ref text not null,
-  starts_on date not null,
-  ends_before date,
-  primary key (benefit_id, premium_ref, starts_on),
-  foreign key (benefit_id) references awarded_benefits (benefit_id) on delete restrict,
-  check (btrim(premium_ref) <> ''),
-  check (ends_before > starts_on)
+ benefit_id uuid not null,
+ premium_ref text not null,
+ starts_on date not null,
+ ends_before date,
+ primary key (benefit_id, premium_ref, starts_on),
+ foreign key (benefit_id) references awarded_benefits (benefit_id) on delete restrict,
+ check (btrim(premium_ref) <> ''),
+ check (ends_before > starts_on)
 );
 
--- 23 給付權利與義務 · waiver_events　豁免狀態異動
 -- @module finance
 create table entitlement.waiver_events (
-  benefit_id uuid not null,
-  premium_ref text not null,
-  starts_on date not null,
-  effective_on date not null,
-  state_code text not null,
-  evidence_id uuid not null,
-  primary key (benefit_id, premium_ref, starts_on, effective_on),
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-  foreign key (benefit_id, premium_ref, starts_on) references premium_waivers (benefit_id, premium_ref, starts_on) on delete restrict,
-  check (btrim(premium_ref) <> ''),
-  check (btrim(state_code) <> ''),
-  check (effective_on>=starts_on and state_code in ('APPLIED','SUSPENDED','RESUMED','REVOKED'))
+ benefit_id uuid not null,
+ premium_ref text not null,
+ starts_on date not null,
+ effective_on date not null,
+ state_code text not null,
+ evidence_id uuid not null,
+ primary key (benefit_id, premium_ref, starts_on, effective_on),
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+ foreign key (benefit_id, premium_ref, starts_on) references premium_waivers (benefit_id, premium_ref, starts_on) on delete restrict,
+ check (btrim(premium_ref) <> ''),
+ check (btrim(state_code) <> ''),
+ check (effective_on>=starts_on and state_code in ('APPLIED','SUSPENDED','RESUMED','REVOKED'))
 );
 
--- 23 給付權利與義務 · fund_redemptions　基金贖回
 -- @module finance
 create table entitlement.fund_redemptions (
-  trade_ref text not null,
-  decision_id uuid not null,
-  fund_ref text not null,
-  valuation_on date not null,
-  units numeric(16,6) not null,
-  proceeds numeric(22,4) not null,
-  primary key (trade_ref),
-  foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
-  check (btrim(trade_ref) <> ''),
-  check (btrim(fund_ref) <> ''),
-  check (units <> 'NaN'::numeric),
-  check (proceeds <> 'NaN'::numeric),
-  check (units > 0 and proceeds >= 0)
+ trade_ref text not null,
+ decision_id uuid not null,
+ fund_ref text not null,
+ valuation_on date not null,
+ units numeric(16,6) not null,
+ proceeds numeric(22,4) not null,
+ primary key (trade_ref),
+ foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
+ check (btrim(trade_ref) <> ''),
+ check (btrim(fund_ref) <> ''),
+ check (units <> 'NaN'::numeric),
+ check (proceeds <> 'NaN'::numeric),
+ check (units > 0 and proceeds >= 0)
 );
 
--- 23a 擔保權與清償順位 · security_interests　標的擔保權
 -- @module loss
 create table liability.security_interests (
-  interest_id uuid not null,
-  subject_id uuid not null,
-  creditor_id uuid not null,
-  debtor_id uuid not null,
-  evidence_id uuid not null,
-  primary key (interest_id),
-  foreign key (subject_id) references insured_subjects (subject_id),
-  foreign key (creditor_id) references parties (party_id),
-  foreign key (debtor_id) references parties (party_id),
-  foreign key (evidence_id) references evidence_records (evidence_id)
+ interest_id uuid not null,
+ subject_id uuid not null,
+ creditor_id uuid not null,
+ debtor_id uuid not null,
+ evidence_id uuid not null,
+ primary key (interest_id),
+ foreign key (subject_id) references insured_subjects (subject_id),
+ foreign key (creditor_id) references parties (party_id),
+ foreign key (debtor_id) references parties (party_id),
+ foreign key (evidence_id) references evidence_records (evidence_id)
 );
 
--- 23a 擔保權與清償順位 · priority_settlements　優先清償明細
 -- @module loss
 create table liability.priority_settlements (
-  allocation_decision_id uuid not null,
-  interest_id uuid not null,
-  priority_no integer not null,
-  outstanding numeric(22,4) not null check (outstanding<>'NaN'::numeric),
-  allocated numeric(22,4) not null check (allocated<>'NaN'::numeric),
-  evidence_id uuid not null,
-  primary key (allocation_decision_id,interest_id),
-  foreign key (allocation_decision_id) references allocation_decisions (allocation_decision_id),
-  foreign key (interest_id) references security_interests (interest_id),
-  foreign key (evidence_id) references evidence_records (evidence_id),
-  check (priority_no>0 and allocated>=0 and allocated<=outstanding)
+ allocation_decision_id uuid not null,
+ interest_id uuid not null,
+ priority_no integer not null,
+ outstanding numeric(22,4) not null check (outstanding<>'NaN'::numeric),
+ allocated numeric(22,4) not null check (allocated<>'NaN'::numeric),
+ evidence_id uuid not null,
+ primary key (allocation_decision_id,interest_id),
+ foreign key (allocation_decision_id) references allocation_decisions (allocation_decision_id),
+ foreign key (interest_id) references security_interests (interest_id),
+ foreign key (evidence_id) references evidence_records (evidence_id),
+ check (priority_no>0 and allocated>=0 and allocated<=outstanding)
 );
 
--- 24 分期與分配 · benefit_installments　保險給付期次
 create table entitlement.benefit_installments (
-  installment_id uuid not null,
-  benefit_id uuid not null,
-  installment_no integer not null,
-  due_on date not null,
-  approved_amount numeric(22,4) not null,
-  entitlement_on date not null,
-  obligation_id uuid not null,
-  foreign key (obligation_id) references benefit_obligations (obligation_id) on delete restrict,
-  primary key (installment_id),
-  unique (benefit_id, installment_no),
-  foreign key (benefit_id) references awarded_benefits (benefit_id) on delete restrict,
-  check (approved_amount <> 'NaN'::numeric),
-  check (installment_no > 0 and approved_amount > 0)
+ installment_id uuid not null,
+ benefit_id uuid not null,
+ installment_no integer not null,
+ due_on date not null,
+ approved_amount numeric(22,4) not null,
+ entitlement_on date not null,
+ obligation_id uuid not null,
+ foreign key (obligation_id) references benefit_obligations (obligation_id) on delete restrict,
+ primary key (installment_id),
+ unique (benefit_id, installment_no),
+ foreign key (benefit_id) references awarded_benefits (benefit_id) on delete restrict,
+ check (approved_amount <> 'NaN'::numeric),
+ check (installment_no > 0 and approved_amount > 0)
 );
 
--- 24 分期與分配 · installment_survival　期次生存查證
 create table entitlement.installment_survival (
-  installment_id uuid not null,
-  check_id uuid not null,
-  primary key (installment_id, check_id),
-  foreign key (installment_id) references benefit_installments (installment_id) on delete restrict,
-  foreign key (check_id) references survival_checks (check_id) on delete restrict
+ installment_id uuid not null,
+ check_id uuid not null,
+ primary key (installment_id, check_id),
+ foreign key (installment_id) references benefit_installments (installment_id) on delete restrict,
+ foreign key (check_id) references survival_checks (check_id) on delete restrict
 );
 
--- 24 分期與分配 · installment_findings　期次失能與長照認定
 create table entitlement.installment_findings (
-  installment_id uuid not null,
-  finding_id uuid not null,
-  primary key (installment_id, finding_id),
-  foreign key (installment_id) references benefit_installments (installment_id) on delete restrict,
-  foreign key (finding_id) references functional_findings (finding_id) on delete restrict
+ installment_id uuid not null,
+ finding_id uuid not null,
+ primary key (installment_id, finding_id),
+ foreign key (installment_id) references benefit_installments (installment_id) on delete restrict,
+ foreign key (finding_id) references functional_findings (finding_id) on delete restrict
 );
 
--- 24 分期與分配 · installment_events　期次付款管制
 create table entitlement.installment_events (
-  installment_id uuid not null,
-  event_no integer not null,
-  state_code text not null,
-  evidence_id uuid not null,
-  primary key (installment_id, event_no),
-  foreign key (installment_id) references benefit_installments (installment_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-  check (btrim(state_code) <> ''),
-  check (event_no>0 and state_code in ('HELD','RELEASED','CANCELLED'))
+ installment_id uuid not null,
+ event_no integer not null,
+ state_code text not null,
+ evidence_id uuid not null,
+ primary key (installment_id, event_no),
+ foreign key (installment_id) references benefit_installments (installment_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+ check (btrim(state_code) <> ''),
+ check (event_no>0 and state_code in ('HELD','RELEASED','CANCELLED'))
 );
 
--- 24 分期與分配 · benefit_allocations　給付權利人分配明細
 create table entitlement.benefit_allocations (
-  allocation_id uuid not null,
-  installment_id uuid not null,
-  beneficiary_id uuid not null,
-  principal numeric(22,4) not null,
-  primary key (allocation_id),
-  unique (installment_id, beneficiary_id),
-  foreign key (installment_id) references benefit_installments (installment_id) on delete restrict,
-  foreign key (beneficiary_id) references parties (party_id) on delete restrict,
-  check (principal <> 'NaN'::numeric),
-  check (principal > 0)
+ allocation_id uuid not null,
+ installment_id uuid not null,
+ beneficiary_id uuid not null,
+ principal numeric(22,4) not null,
+ primary key (allocation_id),
+ unique (installment_id, beneficiary_id),
+ foreign key (installment_id) references benefit_installments (installment_id) on delete restrict,
+ foreign key (beneficiary_id) references parties (party_id) on delete restrict,
+ check (principal <> 'NaN'::numeric),
+ check (principal > 0)
 );
 
--- 24 分期與分配 · settlement_adjustments　給付結算調整
 create table settlement.settlement_adjustments (
-  allocation_id uuid not null,
-  adjustment_ref text not null,
-  adjustment_code text not null,
-  amount numeric(22,4) not null,
-  primary key (allocation_id, adjustment_ref),
-  foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
-  check (btrim(adjustment_ref) <> ''),
-  check (btrim(adjustment_code) <> ''),
-  check (amount <> 'NaN'::numeric),
-  check (amount <> 0),
-  check (adjustment_code in ('REVISION','INTEREST','TAX','OFFSET'))
+ allocation_id uuid not null,
+ adjustment_ref text not null,
+ adjustment_code text not null,
+ amount numeric(22,4) not null,
+ primary key (allocation_id, adjustment_ref),
+ foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
+ check (btrim(adjustment_ref) <> ''),
+ check (btrim(adjustment_code) <> ''),
+ check (amount <> 'NaN'::numeric),
+ check (amount <> 0),
+ check (adjustment_code in ('REVISION','INTEREST','TAX','OFFSET'))
 );
 
--- 25 遲延利息 · late_interest_calculations　遲延利息理算
 create table settlement.late_interest_calculations (
-  calculation_id uuid not null,
-  deadline_id uuid not null,
-  allocation_id uuid not null,
-  foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
-  until_on date not null,
-  calculated_at timestamptz not null,
-  evidence_id uuid not null,
-  primary key (calculation_id),
-  unique (allocation_id,calculated_at),
-  foreign key (deadline_id) references claim_deadlines (deadline_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+ calculation_id uuid not null,
+ deadline_id uuid not null,
+ allocation_id uuid not null,
+ foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
+ until_on date not null,
+ calculated_at timestamptz not null,
+ evidence_id uuid not null,
+ primary key (calculation_id),
+ unique (allocation_id,calculated_at),
+ foreign key (deadline_id) references claim_deadlines (deadline_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 25 遲延利息 · interest_suspensions　停計期間
 create table settlement.interest_suspensions (
-  calculation_id uuid not null,
-  from_on date not null,
-  until_on date not null,
-  reason_code text not null check (btrim(reason_code) <> ''),
-  evidence_id uuid not null,
-  primary key (calculation_id,from_on),
-  foreign key (calculation_id) references late_interest_calculations (calculation_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-  check (until_on>from_on)
+ calculation_id uuid not null,
+ from_on date not null,
+ until_on date not null,
+ reason_code text not null check (btrim(reason_code) <> ''),
+ evidence_id uuid not null,
+ primary key (calculation_id,from_on),
+ foreign key (calculation_id) references late_interest_calculations (calculation_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+ check (until_on>from_on)
 );
 
--- 25 遲延利息 · interest_segments　計息區段
 create table settlement.interest_segments (
-  calculation_id uuid not null,
-  from_on date not null,
-  until_on date not null,
-  principal numeric(22,4) not null,
-  annual_rate numeric(18,12) not null,
-  amount numeric(22,4) not null,
-  primary key (calculation_id,from_on),
-  foreign key (calculation_id) references late_interest_calculations (calculation_id) on delete restrict,
-  check (until_on>from_on and principal>0 and principal<'NaN'::numeric and annual_rate>=0 and annual_rate<'NaN'::numeric and amount>=0 and amount<'NaN'::numeric)
+ calculation_id uuid not null,
+ from_on date not null,
+ until_on date not null,
+ principal numeric(22,4) not null,
+ annual_rate numeric(18,12) not null,
+ amount numeric(22,4) not null,
+ primary key (calculation_id,from_on),
+ foreign key (calculation_id) references late_interest_calculations (calculation_id) on delete restrict,
+ check (until_on>from_on and principal>0 and principal<'NaN'::numeric and annual_rate>=0 and annual_rate<'NaN'::numeric and amount>=0 and amount<'NaN'::numeric)
 );
 
--- 25a 債權抵銷與付款前結算 · offset_debts　可抵銷債權
 -- @module finance
 create table settlement.offset_debts (
-  debt_id uuid not null,
-  debtor_id uuid not null,
-  debt_ref text not null check (btrim(debt_ref)<>''),
-  debt_kind text not null check (btrim(debt_kind)<>''),
-  currency_code text not null check (btrim(currency_code)<>''),
-  amount numeric(22,4) not null check (amount<>'NaN'::numeric),
-  evidence_id uuid not null,
-  primary key (debt_id),
-  foreign key (debtor_id) references parties (party_id),
-  foreign key (evidence_id) references evidence_records (evidence_id),
-  unique (debt_ref), check (amount>0)
+ debt_id uuid not null,
+ debtor_id uuid not null,
+ debt_ref text not null check (btrim(debt_ref)<>''),
+ debt_kind text not null check (btrim(debt_kind)<>''),
+ currency_code text not null check (btrim(currency_code)<>''),
+ amount numeric(22,4) not null check (amount<>'NaN'::numeric),
+ evidence_id uuid not null,
+ primary key (debt_id),
+ foreign key (debtor_id) references parties (party_id),
+ foreign key (evidence_id) references evidence_records (evidence_id),
+ unique (debt_ref), check (amount>0)
 );
 
--- 25a 債權抵銷與付款前結算 · offset_applications　債權抵銷明細
 -- @module finance
 create table settlement.offset_applications (
-  allocation_id uuid not null,
-  adjustment_ref text not null check (btrim(adjustment_ref)<>''),
-  debt_id uuid not null,
-  effective_on date not null,
-  primary key (allocation_id,adjustment_ref),
-  foreign key (debt_id) references offset_debts (debt_id),
-  foreign key (allocation_id,adjustment_ref) references settlement_adjustments (allocation_id,adjustment_ref)
+ allocation_id uuid not null,
+ adjustment_ref text not null check (btrim(adjustment_ref)<>''),
+ debt_id uuid not null,
+ effective_on date not null,
+ primary key (allocation_id,adjustment_ref),
+ foreign key (debt_id) references offset_debts (debt_id),
+ foreign key (allocation_id,adjustment_ref) references settlement_adjustments (allocation_id,adjustment_ref)
 );
 
--- 25a 債權抵銷與付款前結算 · settlements　結算核准
 create table settlement.settlements (
-  settlement_id uuid not null,
-  approved_at timestamptz not null,
-  approver_ref text not null check (btrim(approver_ref)<>''),
-  primary key (settlement_id)
+ settlement_id uuid not null,
+ approved_at timestamptz not null,
+ approver_ref text not null check (btrim(approver_ref)<>''),
+ primary key (settlement_id)
 );
 
--- 25a 債權抵銷與付款前結算 · settlement_items　結算明細
 create table settlement.settlement_items (
-  settlement_id uuid not null,
-  allocation_id uuid not null,
-  principal_open numeric(22,4) not null check (principal_open<>'NaN'::numeric),
-  interest_open numeric(22,4) not null check (interest_open<>'NaN'::numeric),
-  primary key (settlement_id,allocation_id),
-  foreign key (settlement_id) references settlements (settlement_id) deferrable initially deferred,
-  foreign key (allocation_id) references benefit_allocations (allocation_id),
-  check (principal_open>=0 and interest_open>=0 and principal_open+interest_open>0)
+ settlement_id uuid not null,
+ allocation_id uuid not null,
+ principal_open numeric(22,4) not null check (principal_open<>'NaN'::numeric),
+ interest_open numeric(22,4) not null check (interest_open<>'NaN'::numeric),
+ primary key (settlement_id,allocation_id),
+ foreign key (settlement_id) references settlements (settlement_id) deferrable initially deferred,
+ foreign key (allocation_id) references benefit_allocations (allocation_id),
+ check (principal_open>=0 and interest_open>=0 and principal_open+interest_open>0)
 );
 
--- 26 付款與退匯 · settlement_authorizations　結算調整授權
 create table settlement.settlement_authorizations (
-  authorization_ref text not null,
-  allocation_id uuid not null,
-  adjustment_code text not null,
-  amount numeric(22,4) not null,
-  approver_ref text not null,
-  evidence_id uuid not null,
-  accrual_from date,
-  accrual_until date,
-  primary key (authorization_ref),
-  foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-  check (btrim(authorization_ref) <> ''),
-  check (btrim(adjustment_code) <> ''),
-  check (amount <> 'NaN'::numeric),
-  check (btrim(approver_ref) <> ''),
-  check (((adjustment_code='INTEREST' and amount<>0 and accrual_from is not null and accrual_until is not null and accrual_until>accrual_from) or (adjustment_code in ('TAX','OFFSET') and amount<0 and accrual_from is null and accrual_until is null)))
+ authorization_ref text not null,
+ allocation_id uuid not null,
+ adjustment_code text not null,
+ amount numeric(22,4) not null,
+ approver_ref text not null,
+ evidence_id uuid not null,
+ accrual_from date,
+ accrual_until date,
+ primary key (authorization_ref),
+ foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+ check (btrim(authorization_ref) <> ''),
+ check (btrim(adjustment_code) <> ''),
+ check (amount <> 'NaN'::numeric),
+ check (btrim(approver_ref) <> ''),
+ check (((adjustment_code='INTEREST' and amount<>0 and accrual_from is not null and accrual_until is not null and accrual_until>accrual_from) or (adjustment_code in ('TAX','OFFSET') and amount<0 and accrual_from is null and accrual_until is null)))
 );
 
--- 25 遲延利息 · late_interest_decisions　遲延利息核定
 create table settlement.late_interest_decisions (
-  calculation_id uuid not null,
-  decided_at timestamptz not null,
-  reviewer_ref text not null check (btrim(reviewer_ref) <> ''),
-  amount numeric(22,4) not null,
-  reason text check (btrim(reason) <> ''),
-  authorization_ref text check (btrim(authorization_ref) <> ''),
-  primary key (calculation_id),
-  foreign key (calculation_id) references late_interest_calculations (calculation_id) on delete restrict,
-  foreign key (authorization_ref) references settlement_authorizations (authorization_ref) on delete restrict,
-  unique (authorization_ref),
-  check (amount>=0 and amount<'NaN'::numeric)
+ calculation_id uuid not null,
+ decided_at timestamptz not null,
+ reviewer_ref text not null check (btrim(reviewer_ref) <> ''),
+ amount numeric(22,4) not null,
+ reason text check (btrim(reason) <> ''),
+ authorization_ref text check (btrim(authorization_ref) <> ''),
+ primary key (calculation_id),
+ foreign key (calculation_id) references late_interest_calculations (calculation_id) on delete restrict,
+ foreign key (authorization_ref) references settlement_authorizations (authorization_ref) on delete restrict,
+ unique (authorization_ref),
+ check (amount>=0 and amount<'NaN'::numeric)
 );
 
--- 26 付款與退匯 · payment_instructions　付款指示
 create table payment.payment_instructions (
-  instruction_id uuid not null,
-  idempotency_key text not null,
-  payee_id uuid not null,
-  currency_code text not null,
-  requested_amount numeric(22,4) not null,
-  primary key (instruction_id),
-  unique (idempotency_key),
-  foreign key (payee_id) references parties (party_id) on delete restrict,
-  check (btrim(idempotency_key) <> ''),
-  check (btrim(currency_code) <> ''),
-  check (requested_amount <> 'NaN'::numeric),
-  check (requested_amount > 0)
+ instruction_id uuid not null,
+ idempotency_key text not null,
+ payee_id uuid not null,
+ currency_code text not null,
+ requested_amount numeric(22,4) not null,
+ primary key (instruction_id),
+ unique (idempotency_key),
+ foreign key (payee_id) references parties (party_id) on delete restrict,
+ check (btrim(idempotency_key) <> ''),
+ check (btrim(currency_code) <> ''),
+ check (requested_amount <> 'NaN'::numeric),
+ check (requested_amount > 0)
 );
 
--- 26 付款與退匯 · fx_confirmations　匯率確認
 -- @module finance
 create table payment.fx_confirmations (
-  instruction_id uuid not null,
-  rate numeric(16,6) not null,
-  rounding_scale integer not null,
-  evidence_id uuid not null,
-  primary key (instruction_id),
-  foreign key (instruction_id) references payment_instructions (instruction_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-  check (rate <> 'NaN'::numeric),
-  check (rate>0 and rounding_scale between 0 and 4)
+ instruction_id uuid not null,
+ rate numeric(16,6) not null,
+ rounding_scale integer not null,
+ evidence_id uuid not null,
+ primary key (instruction_id),
+ foreign key (instruction_id) references payment_instructions (instruction_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+ check (rate <> 'NaN'::numeric),
+ check (rate>0 and rounding_scale between 0 and 4)
 );
 
--- 26 付款與退匯 · instruction_lines　付款指示明細
 create table payment.instruction_lines (
-  instruction_id uuid not null,
-  allocation_id uuid not null,
-  reserved_amount numeric(22,4) not null,
-  interest_amount numeric(22,4) not null check (interest_amount between 0 and reserved_amount),
-  settlement_id uuid not null,
-  foreign key (settlement_id,allocation_id) references settlement_items (settlement_id,allocation_id),
-  primary key (instruction_id, allocation_id),
-  foreign key (instruction_id) references payment_instructions (instruction_id) on delete restrict,
-  check (reserved_amount <> 'NaN'::numeric),
-  check (reserved_amount > 0)
+ instruction_id uuid not null,
+ allocation_id uuid not null,
+ reserved_amount numeric(22,4) not null,
+ interest_amount numeric(22,4) not null check (interest_amount between 0 and reserved_amount),
+ settlement_id uuid not null,
+ foreign key (settlement_id,allocation_id) references settlement_items (settlement_id,allocation_id),
+ primary key (instruction_id, allocation_id),
+ foreign key (instruction_id) references payment_instructions (instruction_id) on delete restrict,
+ check (reserved_amount <> 'NaN'::numeric),
+ check (reserved_amount > 0)
 );
 
--- 26 付款與退匯 · payment_events　付款狀態異動
 create table payment.payment_events (
-  instruction_id uuid not null,
-  event_no integer not null,
-  state_code text not null,
-  occurred_at timestamptz not null,
-  actor_ref text not null,
-  reason text,
-  primary key (instruction_id, event_no),
-  foreign key (instruction_id) references payment_instructions (instruction_id) on delete restrict,
-  check (btrim(state_code) <> ''),
-  check (btrim(actor_ref) <> ''),
-  check (btrim(reason) <> ''),
-  check (event_no > 0)
+ instruction_id uuid not null,
+ event_no integer not null,
+ state_code text not null,
+ occurred_at timestamptz not null,
+ actor_ref text not null,
+ reason text,
+ primary key (instruction_id, event_no),
+ foreign key (instruction_id) references payment_instructions (instruction_id) on delete restrict,
+ check (btrim(state_code) <> ''),
+ check (btrim(actor_ref) <> ''),
+ check (btrim(reason) <> ''),
+ check (event_no > 0)
 );
 
--- 26 付款與退匯 · payouts　實際付款
 create table payment.payouts (
-  payment_ref text not null,
-  instruction_id uuid not null,
-  payee_id uuid not null,
-  paid_on date not null,
-  currency_code text not null,
-  paid_amount numeric(22,4) not null,
-  primary key (payment_ref),
-  unique (instruction_id),
-  foreign key (instruction_id) references payment_instructions (instruction_id) on delete restrict,
-  foreign key (payee_id) references parties (party_id) on delete restrict,
-  check (btrim(payment_ref) <> ''),
-  check (btrim(currency_code) <> ''),
-  check (paid_amount <> 'NaN'::numeric),
-  check (paid_amount > 0)
+ payment_ref text not null,
+ instruction_id uuid not null,
+ payee_id uuid not null,
+ paid_on date not null,
+ currency_code text not null,
+ paid_amount numeric(22,4) not null,
+ primary key (payment_ref),
+ unique (instruction_id),
+ foreign key (instruction_id) references payment_instructions (instruction_id) on delete restrict,
+ foreign key (payee_id) references parties (party_id) on delete restrict,
+ check (btrim(payment_ref) <> ''),
+ check (btrim(currency_code) <> ''),
+ check (paid_amount <> 'NaN'::numeric),
+ check (paid_amount > 0)
 );
 
--- 26 付款與退匯 · payout_lines　實付明細
 create table payment.payout_lines (
-  payment_ref text not null,
-  allocation_id uuid not null,
-  settled_amount numeric(22,4) not null,
-  primary key (payment_ref, allocation_id),
-  foreign key (payment_ref) references payouts (payment_ref) on delete restrict,
-  foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
-  check (btrim(payment_ref) <> ''),
-  check (settled_amount <> 'NaN'::numeric),
-  check (settled_amount > 0)
+ payment_ref text not null,
+ allocation_id uuid not null,
+ settled_amount numeric(22,4) not null,
+ primary key (payment_ref, allocation_id),
+ foreign key (payment_ref) references payouts (payment_ref) on delete restrict,
+ foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
+ check (btrim(payment_ref) <> ''),
+ check (settled_amount <> 'NaN'::numeric),
+ check (settled_amount > 0)
 );
 
--- 26 付款與退匯 · payout_reversals　付款沖正
 create table payment.payout_reversals (
-  payment_ref text not null,
-  reversal_ref text not null,
-  reversed_on date not null,
-  reason text not null,
-  primary key (payment_ref),
-  unique (reversal_ref),
-  foreign key (payment_ref) references payouts (payment_ref) on delete restrict,
-  check (btrim(payment_ref) <> ''),
-  check (btrim(reversal_ref) <> ''),
-  check (btrim(reason) <> '')
+ payment_ref text not null,
+ reversal_ref text not null,
+ reversed_on date not null,
+ reason text not null,
+ primary key (payment_ref),
+ unique (reversal_ref),
+ foreign key (payment_ref) references payouts (payment_ref) on delete restrict,
+ check (btrim(payment_ref) <> ''),
+ check (btrim(reversal_ref) <> ''),
+ check (btrim(reason) <> '')
 );
 
--- 26 付款與退匯 · interest_returns　溢付利息收回
 create table settlement.interest_returns (
-  receipt_ref text not null check (btrim(receipt_ref)<>''),
-  allocation_id uuid not null,
-  received_on date not null,
-  amount numeric(22,4) not null check (amount>0 and amount<'NaN'::numeric),
-  primary key (receipt_ref),
-  foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict
+ receipt_ref text not null check (btrim(receipt_ref)<>''),
+ allocation_id uuid not null,
+ received_on date not null,
+ amount numeric(22,4) not null check (amount>0 and amount<'NaN'::numeric),
+ primary key (receipt_ref),
+ foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict
 );
 
--- 26a 實付與承保效力 · payout_effects　實付引致承保效力異動
 -- @module extensions
 create table payment.payout_effects (
-  coverage_id uuid not null,
-  effective_on date not null,
-  recorded_at timestamptz not null,
-  payment_ref text not null check (btrim(payment_ref)<>''),
-  allocation_id uuid not null,
-  evidence_id uuid not null,
-  primary key (coverage_id,effective_on,recorded_at),
-  foreign key (evidence_id) references evidence_records (evidence_id),
-  foreign key (coverage_id,effective_on,recorded_at) references coverage_effectivity (coverage_id,effective_on,recorded_at), foreign key (payment_ref,allocation_id) references payout_lines (payment_ref,allocation_id)
+ coverage_id uuid not null,
+ effective_on date not null,
+ recorded_at timestamptz not null,
+ payment_ref text not null check (btrim(payment_ref)<>''),
+ allocation_id uuid not null,
+ evidence_id uuid not null,
+ primary key (coverage_id,effective_on,recorded_at),
+ foreign key (evidence_id) references evidence_records (evidence_id),
+ foreign key (coverage_id,effective_on,recorded_at) references coverage_effectivity (coverage_id,effective_on,recorded_at), foreign key (payment_ref,allocation_id) references payout_lines (payment_ref,allocation_id)
 );
 
--- 27 追收與抵銷 · claim_recoveries　理賠回收
 create table recovery.claim_recoveries (
-  recovery_id uuid not null,
-  review_unit_id uuid not null,
-  recovery_kind text not null,
-  counterparty_id uuid not null,
-  basis_ref text not null,
-  expected_amount numeric(22,4) not null,
-  primary key (recovery_id),
-  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-  foreign key (counterparty_id) references parties (party_id) on delete restrict,
-  check (btrim(recovery_kind) <> ''),
-  check (btrim(basis_ref) <> ''),
-  check (expected_amount <> 'NaN'::numeric),
-  check (expected_amount > 0)
+ recovery_id uuid not null,
+ review_unit_id uuid not null,
+ recovery_kind text not null,
+ counterparty_id uuid not null,
+ basis_ref text not null,
+ expected_amount numeric(22,4) not null,
+ primary key (recovery_id),
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+ foreign key (counterparty_id) references parties (party_id) on delete restrict,
+ check (btrim(recovery_kind) <> ''),
+ check (btrim(basis_ref) <> ''),
+ check (expected_amount <> 'NaN'::numeric),
+ check (expected_amount > 0)
 );
 
--- 27 追收與抵銷 · decision_recoveries　改判追收
 create table recovery.decision_recoveries (
-  recovery_id uuid not null,
-  allocation_decision_id uuid not null,
-  primary key (recovery_id),
-  foreign key (recovery_id) references claim_recoveries (recovery_id) on delete restrict,
-  foreign key (allocation_decision_id) references allocation_decisions (allocation_decision_id) on delete restrict
+ recovery_id uuid not null,
+ allocation_decision_id uuid not null,
+ primary key (recovery_id),
+ foreign key (recovery_id) references claim_recoveries (recovery_id) on delete restrict,
+ foreign key (allocation_decision_id) references allocation_decisions (allocation_decision_id) on delete restrict
 );
 
--- 27 追收與抵銷 · recovery_sources　追收來源
 create table recovery.recovery_sources (
-  recovery_id uuid not null,
-  payment_ref text not null,
-  allocation_id uuid not null,
-  amount numeric(22,4) not null,
-  primary key (recovery_id, payment_ref, allocation_id),
-  foreign key (recovery_id) references claim_recoveries (recovery_id) on delete restrict,
-  foreign key (payment_ref, allocation_id) references payout_lines (payment_ref, allocation_id) on delete restrict,
-  check (btrim(payment_ref) <> ''),
-  check (amount <> 'NaN'::numeric),
-  check (amount > 0)
+ recovery_id uuid not null,
+ payment_ref text not null,
+ allocation_id uuid not null,
+ amount numeric(22,4) not null,
+ primary key (recovery_id, payment_ref, allocation_id),
+ foreign key (recovery_id) references claim_recoveries (recovery_id) on delete restrict,
+ foreign key (payment_ref, allocation_id) references payout_lines (payment_ref, allocation_id) on delete restrict,
+ check (btrim(payment_ref) <> ''),
+ check (amount <> 'NaN'::numeric),
+ check (amount > 0)
 );
 
--- 27 追收與抵銷 · decision_offsets　改判沖減
 create table entitlement.decision_offsets (
-  allocation_id uuid not null,
-  adjustment_ref text not null,
-  allocation_decision_id uuid not null,
-  primary key (allocation_id, adjustment_ref),
-  foreign key (allocation_decision_id) references allocation_decisions (allocation_decision_id) on delete restrict,
-  foreign key (allocation_id, adjustment_ref) references settlement_adjustments (allocation_id, adjustment_ref) on delete restrict,
-  check (btrim(adjustment_ref) <> '')
+ allocation_id uuid not null,
+ adjustment_ref text not null,
+ allocation_decision_id uuid not null,
+ primary key (allocation_id, adjustment_ref),
+ foreign key (allocation_decision_id) references allocation_decisions (allocation_decision_id) on delete restrict,
+ foreign key (allocation_id, adjustment_ref) references settlement_adjustments (allocation_id, adjustment_ref) on delete restrict,
+ check (btrim(adjustment_ref) <> '')
 );
 
--- 27 追收與抵銷 · collection_authorities　代領授權
 -- @module finance
 create table payment.collection_authorities (
-  instruction_id uuid not null,
-  allocation_id uuid not null,
-  evidence_id uuid not null,
-  primary key (instruction_id, allocation_id, evidence_id),
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-  foreign key (instruction_id, allocation_id) references instruction_lines (instruction_id, allocation_id) on delete restrict
+ instruction_id uuid not null,
+ allocation_id uuid not null,
+ evidence_id uuid not null,
+ primary key (instruction_id, allocation_id, evidence_id),
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+ foreign key (instruction_id, allocation_id) references instruction_lines (instruction_id, allocation_id) on delete restrict
 );
 
--- 27 追收與抵銷 · recovery_releases　追收沖銷
 create table recovery.recovery_releases (
-  allocation_decision_id uuid not null,
-  recovery_id uuid not null,
-  payment_ref text not null check (btrim(payment_ref) <> ''),
-  allocation_id uuid not null,
-  amount numeric(22,4) not null,
-  primary key (allocation_decision_id,recovery_id,payment_ref,allocation_id),
-  foreign key (allocation_decision_id) references allocation_decisions (allocation_decision_id) on delete restrict,
-  foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
-  check (amount>0 and amount<'NaN'::numeric),
-  foreign key (recovery_id,payment_ref,allocation_id) references recovery_sources (recovery_id,payment_ref,allocation_id) on delete restrict
+ allocation_decision_id uuid not null,
+ recovery_id uuid not null,
+ payment_ref text not null check (btrim(payment_ref) <> ''),
+ allocation_id uuid not null,
+ amount numeric(22,4) not null,
+ primary key (allocation_decision_id,recovery_id,payment_ref,allocation_id),
+ foreign key (allocation_decision_id) references allocation_decisions (allocation_decision_id) on delete restrict,
+ foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
+ check (amount>0 and amount<'NaN'::numeric),
+ foreign key (recovery_id,payment_ref,allocation_id) references recovery_sources (recovery_id,payment_ref,allocation_id) on delete restrict
 );
 
--- 27 追收與抵銷 · recovery_receipts　理賠回收款實收
 create table recovery.recovery_receipts (
-  receipt_key text not null,
-  recovery_id uuid not null,
-  received_on date not null,
-  amount numeric(22,4) not null,
-  primary key (receipt_key),
-  foreign key (recovery_id) references claim_recoveries (recovery_id) on delete restrict,
-  check (btrim(receipt_key) <> ''),
-  check (amount <> 'NaN'::numeric),
-  check (amount > 0)
+ receipt_key text not null,
+ recovery_id uuid not null,
+ received_on date not null,
+ amount numeric(22,4) not null,
+ primary key (receipt_key),
+ foreign key (recovery_id) references claim_recoveries (recovery_id) on delete restrict,
+ check (btrim(receipt_key) <> ''),
+ check (amount <> 'NaN'::numeric),
+ check (amount > 0)
 );
 
--- 27 追收與抵銷 · recovery_applications　回收款分攤
 create table recovery.recovery_applications (
-  receipt_key text not null,
-  payment_ref text not null,
-  allocation_id uuid not null,
-  amount numeric(22,4) not null check (amount>0 and amount<'NaN'::numeric),
-  primary key (receipt_key,payment_ref,allocation_id),
-  foreign key (receipt_key) references recovery_receipts (receipt_key) on delete restrict,
-  foreign key (payment_ref,allocation_id) references payout_lines (payment_ref,allocation_id) on delete restrict
+ receipt_key text not null,
+ payment_ref text not null,
+ allocation_id uuid not null,
+ amount numeric(22,4) not null check (amount>0 and amount<'NaN'::numeric),
+ primary key (receipt_key,payment_ref,allocation_id),
+ foreign key (receipt_key) references recovery_receipts (receipt_key) on delete restrict,
+ foreign key (payment_ref,allocation_id) references payout_lines (payment_ref,allocation_id) on delete restrict
 );
 
--- 27a 未付權利移轉 · entitlement_transfers　未付權利移轉明細
 create table entitlement.entitlement_transfers (
-  allocation_id uuid not null,
-  adjustment_ref text not null check (btrim(adjustment_ref)<>''),
-  destination_id uuid not null,
-  amount numeric(22,4) not null check (amount<>'NaN'::numeric),
-  primary key (allocation_id,adjustment_ref,destination_id),
-  foreign key (destination_id) references benefit_allocations (allocation_id),
-  foreign key (allocation_id,adjustment_ref) references decision_offsets (allocation_id,adjustment_ref), check (amount>0 and allocation_id<>destination_id)
+ allocation_id uuid not null,
+ adjustment_ref text not null check (btrim(adjustment_ref)<>''),
+ destination_id uuid not null,
+ amount numeric(22,4) not null check (amount<>'NaN'::numeric),
+ primary key (allocation_id,adjustment_ref,destination_id),
+ foreign key (destination_id) references benefit_allocations (allocation_id),
+ foreign key (allocation_id,adjustment_ref) references decision_offsets (allocation_id,adjustment_ref), check (amount>0 and allocation_id<>destination_id)
 );
 
--- 28 會計與結案後複查 · journal_entries　會計分錄
 create table accounting.journal_entries (
-  journal_id uuid not null,
-  source_ref text not null,
-  posted_on date not null,
-  primary key (journal_id),
-  unique (source_ref),
-  check (btrim(source_ref) <> '')
+ journal_id uuid not null,
+ source_ref text not null,
+ posted_on date not null,
+ primary key (journal_id),
+ unique (source_ref),
+ check (btrim(source_ref) <> '')
 );
 
--- 28 會計與結案後複查 · journal_lines　分錄明細
 create table accounting.journal_lines (
-  journal_id uuid not null,
-  line_no integer not null,
-  account_code text not null,
-  currency_code text not null,
-  signed_amount numeric(22,4) not null,
-  primary key (journal_id, line_no),
-  foreign key (journal_id) references journal_entries (journal_id) on delete restrict,
-  check (btrim(account_code) <> ''),
-  check (btrim(currency_code) <> ''),
-  check (signed_amount <> 'NaN'::numeric),
-  check (line_no > 0 and signed_amount <> 0)
+ journal_id uuid not null,
+ line_no integer not null,
+ account_code text not null,
+ currency_code text not null,
+ signed_amount numeric(22,4) not null,
+ primary key (journal_id, line_no),
+ foreign key (journal_id) references journal_entries (journal_id) on delete restrict,
+ check (btrim(account_code) <> ''),
+ check (btrim(currency_code) <> ''),
+ check (signed_amount <> 'NaN'::numeric),
+ check (line_no > 0 and signed_amount <> 0)
 );
 
--- 28 會計與結案後複查 · review_cases　審查事項
 create table claim.review_cases (
-  review_id uuid not null,
-  review_unit_id uuid not null,
-  review_kind text not null,
-  opened_at timestamptz not null,
-  primary key (review_id),
-  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-  check (btrim(review_kind) <> '')
+ review_id uuid not null,
+ review_unit_id uuid not null,
+ review_kind text not null,
+ opened_at timestamptz not null,
+ primary key (review_id),
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+ check (btrim(review_kind) <> '')
 );
 
--- 28 會計與結案後複查 · review_evidence　審查憑據
 create table claim.review_evidence (
-  review_id uuid not null,
-  evidence_id uuid not null,
-  primary key (review_id, evidence_id),
-  foreign key (review_id) references review_cases (review_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+ review_id uuid not null,
+ evidence_id uuid not null,
+ primary key (review_id, evidence_id),
+ foreign key (review_id) references review_cases (review_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 28 會計與結案後複查 · review_decisions　審查所涉原決定
 create table claim.review_decisions (
-  review_id uuid not null,
-  decision_id uuid not null,
-  primary key (review_id),
-  foreign key (review_id) references review_cases (review_id) on delete restrict,
-  foreign key (decision_id) references claim_decisions (decision_id) on delete restrict
+ review_id uuid not null,
+ decision_id uuid not null,
+ primary key (review_id),
+ foreign key (review_id) references review_cases (review_id) on delete restrict,
+ foreign key (decision_id) references claim_decisions (decision_id) on delete restrict
 );
 
--- 28 會計與結案後複查 · review_outcomes　審查結論
 create table claim.review_outcomes (
-  review_id uuid not null,
-  closed_at timestamptz not null,
-  result_code text not null,
-  replacement_id uuid,
-  primary key (review_id),
-  foreign key (review_id) references review_cases (review_id) on delete restrict,
-  foreign key (replacement_id) references claim_decisions (decision_id) on delete restrict,
-  check (btrim(result_code) <> '')
+ review_id uuid not null,
+ closed_at timestamptz not null,
+ result_code text not null,
+ replacement_id uuid,
+ primary key (review_id),
+ foreign key (review_id) references review_cases (review_id) on delete restrict,
+ foreign key (replacement_id) references claim_decisions (decision_id) on delete restrict,
+ check (btrim(result_code) <> '')
 );
 
--- 6d 自負額約定與共用範圍 · deductible_accounts　自負額帳戶
 create table adjudication.deductible_accounts (
-  deductible_id uuid not null,
-  policy_id uuid not null,
-  scope_key text not null check (btrim(scope_key)<>''),
-  basis_code text not null check (btrim(basis_code)<>''),
-  valid_from date not null,
-  valid_until date not null,
-  currency_code text not null check (btrim(currency_code)<>''),
-  ceiling numeric(22,4) not null,
-  primary key (deductible_id),
-  unique (policy_id, scope_key),
-  foreign key (policy_id) references policies (policy_id) on delete restrict,
-  check (valid_from<valid_until),
-  check (ceiling>0 and ceiling<'NaN'::numeric)
+ deductible_id uuid not null,
+ policy_id uuid not null,
+ scope_key text not null check (btrim(scope_key)<>''),
+ basis_code text not null check (btrim(basis_code)<>''),
+ valid_from date not null,
+ valid_until date not null,
+ currency_code text not null check (btrim(currency_code)<>''),
+ ceiling numeric(22,4) not null,
+ primary key (deductible_id),
+ unique (policy_id, scope_key),
+ foreign key (policy_id) references policies (policy_id) on delete restrict,
+ check (valid_from<valid_until),
+ check (ceiling>0 and ceiling<'NaN'::numeric)
 );
 
--- 6d 自負額約定與共用範圍 · deductible_terms　共用自負額適用約定
 create table adjudication.deductible_terms (
-  deductible_id uuid not null,
-  coverage_term_id uuid not null,
-  primary key (deductible_id, coverage_term_id),
-  foreign key (deductible_id) references deductible_accounts (deductible_id) on delete restrict,
-  foreign key (coverage_term_id) references coverage_terms (coverage_term_id) on delete restrict
+ deductible_id uuid not null,
+ coverage_term_id uuid not null,
+ primary key (deductible_id, coverage_term_id),
+ foreign key (deductible_id) references deductible_accounts (deductible_id) on delete restrict,
+ foreign key (coverage_term_id) references coverage_terms (coverage_term_id) on delete restrict
 );
 
--- 8n 公司案號與子案 · claim_numbers　公司案號
 create table claim.claim_numbers (
-  claim_id uuid not null,
-  issuer_scope text not null check (btrim(issuer_scope)<>''),
-  claim_no text not null check (btrim(claim_no)<>''),
-  primary key (claim_id, issuer_scope),
-  unique (issuer_scope, claim_no),
-  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-  check (claim_no=btrim(claim_no) and issuer_scope=btrim(issuer_scope))
+ claim_id uuid not null,
+ issuer_scope text not null check (btrim(issuer_scope)<>''),
+ claim_no text not null check (btrim(claim_no)<>''),
+ primary key (claim_id, issuer_scope),
+ unique (issuer_scope, claim_no),
+ foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+ check (claim_no=btrim(claim_no) and issuer_scope=btrim(issuer_scope))
 );
 
--- 8n 公司案號與子案 · claim_children　案件父子關係
 create table claim.claim_children (
-  child_id uuid not null,
-  parent_id uuid not null,
-  subclaim_no text not null check (btrim(subclaim_no)<>''),
-  primary key (child_id),
-  unique (parent_id, subclaim_no),
-  foreign key (child_id) references policy_claims (claim_id) on delete restrict,
-  foreign key (parent_id) references policy_claims (claim_id) on delete restrict,
-  check (child_id<>parent_id),
-  check (subclaim_no=btrim(subclaim_no))
+ child_id uuid not null,
+ parent_id uuid not null,
+ subclaim_no text not null check (btrim(subclaim_no)<>''),
+ primary key (child_id),
+ unique (parent_id, subclaim_no),
+ foreign key (child_id) references policy_claims (claim_id) on delete restrict,
+ foreign key (parent_id) references policy_claims (claim_id) on delete restrict,
+ check (child_id<>parent_id),
+ check (subclaim_no=btrim(subclaim_no))
 );
 
--- 6p 必要產險事實 · pc_rule_requirements　產險事實要求
 -- @module loss
 create table product.pc_rule_requirements (
-  rule_version_id uuid not null,
-  fact_kind text not null check (btrim(fact_kind)<>''),
-  primary key (rule_version_id, fact_kind),
-  foreign key (rule_version_id) references benefit_rules (rule_version_id) on delete restrict,
-  check (fact_kind in ('NONE','DEMAND','NOTICE','RECEIPT','POSITION','COMPONENT','CATASTROPHE'))
+ rule_version_id uuid not null,
+ fact_kind text not null check (btrim(fact_kind)<>''),
+ primary key (rule_version_id, fact_kind),
+ foreign key (rule_version_id) references benefit_rules (rule_version_id) on delete restrict,
+ check (fact_kind in ('NONE','DEMAND','NOTICE','RECEIPT','POSITION','COMPONENT','CATASTROPHE'))
 );
 
--- 9p 產險事實、標的與巨災 · pc_facts　產險事實紀錄
 -- @module loss
 create table evidence.pc_facts (
-  fact_id uuid not null,
-  recorded_at timestamptz not null,
-  primary key (fact_id)
+ fact_id uuid not null,
+ recorded_at timestamptz not null,
+ primary key (fact_id)
 );
 
--- 9p 產險事實、標的與巨災 · pc_fact_evidence　產險事實憑據
 -- @module loss
 create table evidence.pc_fact_evidence (
-  fact_id uuid not null,
-  evidence_id uuid not null,
-  primary key (fact_id, evidence_id),
-  foreign key (fact_id) references pc_facts (fact_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+ fact_id uuid not null,
+ evidence_id uuid not null,
+ primary key (fact_id, evidence_id),
+ foreign key (fact_id) references pc_facts (fact_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 9p 產險事實、標的與巨災 · object_positions　標的所在位置沿革
 -- @module loss
 create table property.object_positions (
-  fact_id uuid not null,
-  object_id uuid not null,
-  effective_at timestamptz not null,
-  location_ref text check (btrim(location_ref)<>''),
-  primary key (fact_id),
-  foreign key (fact_id) references pc_facts (fact_id) on delete restrict,
-  foreign key (object_id) references risk_objects (object_id) on delete restrict
+ fact_id uuid not null,
+ object_id uuid not null,
+ effective_at timestamptz not null,
+ location_ref text check (btrim(location_ref)<>''),
+ primary key (fact_id),
+ foreign key (fact_id) references pc_facts (fact_id) on delete restrict,
+ foreign key (object_id) references risk_objects (object_id) on delete restrict
 );
 
--- 9p 產險事實、標的與巨災 · object_components　標的組成沿革
 -- @module loss
 create table property.object_components (
-  fact_id uuid not null,
-  object_id uuid not null,
-  effective_at timestamptz not null,
-  parent_id uuid,
-  primary key (fact_id),
-  foreign key (fact_id) references pc_facts (fact_id) on delete restrict,
-  foreign key (object_id) references risk_objects (object_id) on delete restrict,
-  foreign key (parent_id) references risk_objects (object_id) on delete restrict,
-  check (parent_id<>object_id)
+ fact_id uuid not null,
+ object_id uuid not null,
+ effective_at timestamptz not null,
+ parent_id uuid,
+ primary key (fact_id),
+ foreign key (fact_id) references pc_facts (fact_id) on delete restrict,
+ foreign key (object_id) references risk_objects (object_id) on delete restrict,
+ foreign key (parent_id) references risk_objects (object_id) on delete restrict,
+ check (parent_id<>object_id)
 );
 
--- 9p 產險事實、標的與巨災 · catastrophes　巨災
 -- @module loss
 create table property.catastrophes (
-  catastrophe_id uuid not null,
-  primary key (catastrophe_id)
+ catastrophe_id uuid not null,
+ primary key (catastrophe_id)
 );
 
--- 9p 產險事實、標的與巨災 · catastrophe_codes　巨災外部識別
 -- @module loss
 create table property.catastrophe_codes (
-  scheme_code text not null check (btrim(scheme_code)<>''),
-  disaster_ref text not null check (btrim(disaster_ref)<>''),
-  catastrophe_id uuid not null,
-  primary key (scheme_code, disaster_ref),
-  foreign key (catastrophe_id) references catastrophes (catastrophe_id) on delete restrict
+ scheme_code text not null check (btrim(scheme_code)<>''),
+ disaster_ref text not null check (btrim(disaster_ref)<>''),
+ catastrophe_id uuid not null,
+ primary key (scheme_code, disaster_ref),
+ foreign key (catastrophe_id) references catastrophes (catastrophe_id) on delete restrict
 );
 
--- 9p 產險事實、標的與巨災 · catastrophe_links　巨災事故歸屬
 -- @module loss
 create table property.catastrophe_links (
-  fact_id uuid not null,
-  catastrophe_id uuid not null,
-  incident_id uuid not null,
-  included boolean not null,
-  primary key (fact_id),
-  foreign key (fact_id) references pc_facts (fact_id) on delete restrict,
-  foreign key (catastrophe_id) references catastrophes (catastrophe_id) on delete restrict,
-  foreign key (incident_id) references incidents (incident_id) on delete restrict
+ fact_id uuid not null,
+ catastrophe_id uuid not null,
+ incident_id uuid not null,
+ included boolean not null,
+ primary key (fact_id),
+ foreign key (fact_id) references pc_facts (fact_id) on delete restrict,
+ foreign key (catastrophe_id) references catastrophes (catastrophe_id) on delete restrict,
+ foreign key (incident_id) references incidents (incident_id) on delete restrict
 );
 
--- 10p 索賠提出與法律程序 · claims_made_terms　索賠提出制條件
 -- @module loss
 create table liability.claims_made_terms (
-  coverage_term_id uuid not null,
-  boundary_code text not null check (btrim(boundary_code)<>''),
-  boundary_at timestamptz not null,
-  primary key (coverage_term_id, boundary_code),
-  foreign key (coverage_term_id) references coverage_terms (coverage_term_id) on delete restrict,
-  check (boundary_code in ('ENTRY','RETROACTIVE','EXTENDED_FROM','EXTENDED_UNTIL'))
+ coverage_term_id uuid not null,
+ boundary_code text not null check (btrim(boundary_code)<>''),
+ boundary_at timestamptz not null,
+ primary key (coverage_term_id, boundary_code),
+ foreign key (coverage_term_id) references coverage_terms (coverage_term_id) on delete restrict,
+ check (boundary_code in ('ENTRY','RETROACTIVE','EXTENDED_FROM','EXTENDED_UNTIL'))
 );
 
--- 10p 索賠提出與法律程序 · legal_matters　求償與法律程序
 -- @module loss
 create table liability.legal_matters (
-  matter_id uuid not null,
-  matter_kind text not null check (btrim(matter_kind)<>''),
-  matter_ref text not null check (btrim(matter_ref)<>''),
-  primary key (matter_id),
-  unique (matter_kind, matter_ref),
-  check (matter_kind in ('DEMAND','NEGOTIATION','ARBITRATION','LITIGATION'))
+ matter_id uuid not null,
+ matter_kind text not null check (btrim(matter_kind)<>''),
+ matter_ref text not null check (btrim(matter_ref)<>''),
+ primary key (matter_id),
+ unique (matter_kind, matter_ref),
+ check (matter_kind in ('DEMAND','NEGOTIATION','ARBITRATION','LITIGATION'))
 );
 
--- 10p 索賠提出與法律程序 · matter_claims　程序關聯理賠案件
 -- @module loss
 create table liability.matter_claims (
-  matter_id uuid not null,
-  claim_id uuid not null,
-  primary key (matter_id, claim_id),
-  foreign key (matter_id) references legal_matters (matter_id) on delete restrict,
-  foreign key (claim_id) references policy_claims (claim_id) on delete restrict
+ matter_id uuid not null,
+ claim_id uuid not null,
+ primary key (matter_id, claim_id),
+ foreign key (matter_id) references legal_matters (matter_id) on delete restrict,
+ foreign key (claim_id) references policy_claims (claim_id) on delete restrict
 );
 
--- 10p 索賠提出與法律程序 · liability_demands　個別求償
 -- @module loss
 create table liability.liability_demands (
-  demand_id uuid not null,
-  claim_id uuid not null,
-  claimant_id uuid not null,
-  demand_ref text not null check (btrim(demand_ref)<>''),
-  primary key (demand_id),
-  unique (claim_id, demand_ref),
-  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-  foreign key (claimant_id) references parties (party_id) on delete restrict
+ demand_id uuid not null,
+ claim_id uuid not null,
+ claimant_id uuid not null,
+ demand_ref text not null check (btrim(demand_ref)<>''),
+ primary key (demand_id),
+ unique (claim_id, demand_ref),
+ foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+ foreign key (claimant_id) references parties (party_id) on delete restrict
 );
 
--- 10p 索賠提出與法律程序 · unit_demands　審理單元採審求償
 -- @module loss
 create table liability.unit_demands (
-  review_unit_id uuid not null,
-  demand_id uuid not null,
-  primary key (review_unit_id, demand_id),
-  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
-  foreign key (demand_id) references liability_demands (demand_id) on delete restrict
+ review_unit_id uuid not null,
+ demand_id uuid not null,
+ primary key (review_unit_id, demand_id),
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+ foreign key (demand_id) references liability_demands (demand_id) on delete restrict
 );
 
--- 10p 索賠提出與法律程序 · matter_roles　程序當事人任期
 -- @module loss
 create table liability.matter_roles (
-  role_id uuid not null,
-  matter_id uuid not null,
-  claim_id uuid not null,
-  party_id uuid not null,
-  role_code text not null check (btrim(role_code)<>''),
-  starts_at timestamptz not null,
-  ends_at timestamptz,
-  primary key (role_id),
-  unique (matter_id, claim_id, party_id, role_code, starts_at),
-  foreign key (party_id) references parties (party_id) on delete restrict,
-  foreign key (matter_id, claim_id) references matter_claims (matter_id, claim_id) on delete restrict,
-  check (starts_at<ends_at)
+ role_id uuid not null,
+ matter_id uuid not null,
+ claim_id uuid not null,
+ party_id uuid not null,
+ role_code text not null check (btrim(role_code)<>''),
+ starts_at timestamptz not null,
+ ends_at timestamptz,
+ primary key (role_id),
+ unique (matter_id, claim_id, party_id, role_code, starts_at),
+ foreign key (party_id) references parties (party_id) on delete restrict,
+ foreign key (matter_id, claim_id) references matter_claims (matter_id, claim_id) on delete restrict,
+ check (starts_at<ends_at)
 );
 
--- 10p 索賠提出與法律程序 · legal_mandates　法律代理權
 -- @module loss
 create table liability.legal_mandates (
-  mandate_id uuid not null,
-  role_id uuid not null,
-  agent_id uuid not null,
-  act_code text not null check (btrim(act_code)<>''),
-  starts_at timestamptz not null,
-  ends_at timestamptz,
-  evidence_id uuid not null,
-  primary key (mandate_id),
-  unique (role_id, agent_id, act_code, starts_at),
-  foreign key (role_id) references matter_roles (role_id) on delete restrict,
-  foreign key (agent_id) references parties (party_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-  check (starts_at<ends_at)
+ mandate_id uuid not null,
+ role_id uuid not null,
+ agent_id uuid not null,
+ act_code text not null check (btrim(act_code)<>''),
+ starts_at timestamptz not null,
+ ends_at timestamptz,
+ evidence_id uuid not null,
+ primary key (mandate_id),
+ unique (role_id, agent_id, act_code, starts_at),
+ foreign key (role_id) references matter_roles (role_id) on delete restrict,
+ foreign key (agent_id) references parties (party_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+ check (starts_at<ends_at)
 );
 
--- 10p 索賠提出與法律程序 · mandate_revocations　代理權撤回
 -- @module loss
 create table liability.mandate_revocations (
-  mandate_id uuid not null,
-  revoked_at timestamptz not null,
-  recorded_at timestamptz not null,
-  evidence_id uuid not null,
-  primary key (mandate_id),
-  foreign key (mandate_id) references legal_mandates (mandate_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+ mandate_id uuid not null,
+ revoked_at timestamptz not null,
+ recorded_at timestamptz not null,
+ evidence_id uuid not null,
+ primary key (mandate_id),
+ foreign key (mandate_id) references legal_mandates (mandate_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
--- 10p 索賠提出與法律程序 · legal_acts　求償與法律行為
 -- @module loss
 create table liability.legal_acts (
-  fact_id uuid not null,
-  demand_id uuid not null,
-  matter_id uuid not null,
-  act_code text not null check (btrim(act_code)<>''),
-  occurred_at timestamptz not null,
-  actor_id uuid not null,
-  recipient_id uuid,
-  responds_to uuid,
-  provision text check (btrim(provision)<>''),
-  amount numeric(22,4),
-  currency_code text check (btrim(currency_code)<>''),
-  primary key (fact_id),
-  foreign key (fact_id) references pc_facts (fact_id) on delete restrict,
-  foreign key (demand_id) references liability_demands (demand_id) on delete restrict,
-  foreign key (matter_id) references legal_matters (matter_id) on delete restrict,
-  foreign key (actor_id) references parties (party_id) on delete restrict,
-  foreign key (recipient_id) references parties (party_id) on delete restrict,
-  foreign key (responds_to) references legal_acts (fact_id) on delete restrict,
-  check (act_code in ('DEMAND','NOTICE','RECEIPT','OFFER','COUNTER','ACCEPT','REJECT','SETTLEMENT','AWARD','JUDGMENT','WITHDRAW')),
-  check ((amount is null)=(currency_code is null)),
-  check (amount>=0 and amount<'NaN'::numeric),
-  check (act_code not in ('COUNTER','ACCEPT','REJECT','WITHDRAW') or responds_to is not null),
-  check (act_code not in ('OFFER','COUNTER') or ((amount is not null or provision is not null) and recipient_id is not null and recipient_id<>actor_id)),
-  check (responds_to<>fact_id),
-  check (responds_to is null or act_code in ('COUNTER','ACCEPT','REJECT','WITHDRAW'))
+ fact_id uuid not null,
+ demand_id uuid not null,
+ matter_id uuid not null,
+ act_code text not null check (btrim(act_code)<>''),
+ occurred_at timestamptz not null,
+ actor_id uuid not null,
+ recipient_id uuid,
+ responds_to uuid,
+ provision text check (btrim(provision)<>''),
+ amount numeric(22,4),
+ currency_code text check (btrim(currency_code)<>''),
+ primary key (fact_id),
+ foreign key (fact_id) references pc_facts (fact_id) on delete restrict,
+ foreign key (demand_id) references liability_demands (demand_id) on delete restrict,
+ foreign key (matter_id) references legal_matters (matter_id) on delete restrict,
+ foreign key (actor_id) references parties (party_id) on delete restrict,
+ foreign key (recipient_id) references parties (party_id) on delete restrict,
+ foreign key (responds_to) references legal_acts (fact_id) on delete restrict,
+ check (act_code in ('DEMAND','NOTICE','RECEIPT','OFFER','COUNTER','ACCEPT','REJECT','SETTLEMENT','AWARD','JUDGMENT','WITHDRAW')),
+ check ((amount is null)=(currency_code is null)),
+ check (amount>=0 and amount<'NaN'::numeric),
+ check (act_code not in ('COUNTER','ACCEPT','REJECT','WITHDRAW') or responds_to is not null),
+ check (act_code not in ('OFFER','COUNTER') or ((amount is not null or provision is not null) and recipient_id is not null and recipient_id<>actor_id)),
+ check (responds_to<>fact_id),
+ check (responds_to is null or act_code in ('COUNTER','ACCEPT','REJECT','WITHDRAW'))
 );
 
--- 10p 索賠提出與法律程序 · act_mandates　行為採用代理權
 -- @module loss
 create table liability.act_mandates (
-  fact_id uuid not null,
-  mandate_id uuid not null,
-  primary key (fact_id),
-  foreign key (fact_id) references legal_acts (fact_id) on delete restrict,
-  foreign key (mandate_id) references legal_mandates (mandate_id) on delete restrict
+ fact_id uuid not null,
+ mandate_id uuid not null,
+ primary key (fact_id),
+ foreign key (fact_id) references legal_acts (fact_id) on delete restrict,
+ foreign key (mandate_id) references legal_mandates (mandate_id) on delete restrict
 );
 
--- 19p 理算採用產險事實 · run_pc_facts　理算採用產險事實
 -- @module loss
 create table adjudication.run_pc_facts (
-  run_id uuid not null,
-  fact_id uuid not null,
-  primary key (run_id, fact_id),
-  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
-  foreign key (fact_id) references pc_facts (fact_id) on delete restrict
+ run_id uuid not null,
+ fact_id uuid not null,
+ primary key (run_id, fact_id),
+ foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+ foreign key (fact_id) references pc_facts (fact_id) on delete restrict
 );
 
--- 19p 理算採用產險事實 · run_act_exclusions　理算排除法律行為
 -- @module loss
 create table adjudication.run_act_exclusions (
-  run_id uuid not null,
-  fact_id uuid not null,
-  reason text not null check (btrim(reason)<>''),
-  evidence_id uuid not null,
-  primary key (run_id, fact_id),
-  foreign key (fact_id) references legal_acts (fact_id) on delete restrict,
-  foreign key (run_id, evidence_id) references run_evidence (run_id, evidence_id) on delete restrict
+ run_id uuid not null,
+ fact_id uuid not null,
+ reason text not null check (btrim(reason)<>''),
+ evidence_id uuid not null,
+ primary key (run_id, fact_id),
+ foreign key (fact_id) references legal_acts (fact_id) on delete restrict,
+ foreign key (run_id, evidence_id) references run_evidence (run_id, evidence_id) on delete restrict
 );
 
--- 19p 理算採用產險事實 · run_object_dates　標的採用事故時點
 -- @module loss
 create table adjudication.run_object_dates (
-  run_id uuid not null,
-  fact_id uuid not null,
-  revision_id uuid not null,
-  primary key (run_id, fact_id, revision_id),
-  foreign key (run_id, fact_id) references run_pc_facts (run_id, fact_id) on delete restrict,
-  foreign key (run_id, revision_id) references run_incidents (run_id, revision_id) on delete restrict
+ run_id uuid not null,
+ fact_id uuid not null,
+ revision_id uuid not null,
+ primary key (run_id, fact_id, revision_id),
+ foreign key (run_id, fact_id) references run_pc_facts (run_id, fact_id) on delete restrict,
+ foreign key (run_id, revision_id) references run_incidents (run_id, revision_id) on delete restrict
 );
 
--- 13b 準備金送核與換算 · reserve_denominations　準備金計價
 -- @module reserves
 create table claim.reserve_denominations (
-  reserve_line_id uuid not null,
-  currency_code text not null check (btrim(currency_code)<>''),
-  primary key (reserve_line_id),
-  foreign key (reserve_line_id) references claim_reserve_lines (reserve_line_id) on delete restrict
+ reserve_line_id uuid not null,
+ currency_code text not null check (btrim(currency_code)<>''),
+ primary key (reserve_line_id),
+ foreign key (reserve_line_id) references claim_reserve_lines (reserve_line_id) on delete restrict
 );
 
--- 13b 準備金送核與換算 · reserve_batches　準備金送核批次
 -- @module reserves
 create table claim.reserve_batches (
-  batch_id uuid not null,
-  claim_id uuid not null,
-  submitted_at timestamptz not null,
-  submitted_by uuid not null,
-  line_count integer not null,
-  primary key (batch_id),
-  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-  foreign key (submitted_by) references parties (party_id) on delete restrict,
-  check (line_count>0)
+ batch_id uuid not null,
+ claim_id uuid not null,
+ submitted_at timestamptz not null,
+ submitted_by uuid not null,
+ line_count integer not null,
+ primary key (batch_id),
+ foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+ foreign key (submitted_by) references parties (party_id) on delete restrict,
+ check (line_count>0)
 );
 
--- 13b 準備金送核與換算 · reserve_proposals　準備金提案行
 -- @module reserves
 create table claim.reserve_proposals (
-  posting_ref text not null check (btrim(posting_ref)<>''),
-  batch_id uuid not null,
-  reserve_line_id uuid not null,
-  tx_currency text not null check (btrim(tx_currency)<>''),
-  tx_amount numeric(22,4) not null,
-  primary key (posting_ref),
-  foreign key (batch_id) references reserve_batches (batch_id) on delete restrict,
-  foreign key (reserve_line_id) references reserve_denominations (reserve_line_id) on delete restrict,
-  check (tx_amount<>0 and tx_amount<'NaN'::numeric),
-  check (posting_ref=btrim(posting_ref))
+ posting_ref text not null check (btrim(posting_ref)<>''),
+ batch_id uuid not null,
+ reserve_line_id uuid not null,
+ tx_currency text not null check (btrim(tx_currency)<>''),
+ tx_amount numeric(22,4) not null,
+ primary key (posting_ref),
+ foreign key (batch_id) references reserve_batches (batch_id) on delete restrict,
+ foreign key (reserve_line_id) references reserve_denominations (reserve_line_id) on delete restrict,
+ check (tx_amount<>0 and tx_amount<'NaN'::numeric),
+ check (posting_ref=btrim(posting_ref))
 );
 
--- 13b 準備金送核與換算 · reserve_conversions　準備金換算步驟
 -- @module reserves
 create table claim.reserve_conversions (
-  posting_ref text not null check (btrim(posting_ref)<>''),
-  leg integer not null,
-  rate numeric(28,14) not null,
-  rounding_scale integer not null,
-  quoted_at timestamptz not null,
-  evidence_id uuid not null,
-  primary key (posting_ref, leg),
-  foreign key (posting_ref) references reserve_proposals (posting_ref) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-  check (leg in (1,2)),
-  check (rate>0 and rate<'NaN'::numeric),
-  check (rounding_scale between 0 and 4)
+ posting_ref text not null check (btrim(posting_ref)<>''),
+ leg integer not null,
+ rate numeric(28,14) not null,
+ rounding_scale integer not null,
+ quoted_at timestamptz not null,
+ evidence_id uuid not null,
+ primary key (posting_ref, leg),
+ foreign key (posting_ref) references reserve_proposals (posting_ref) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+ check (leg in (1,2)),
+ check (rate>0 and rate<'NaN'::numeric),
+ check (rounding_scale between 0 and 4)
 );
 
--- 13b 準備金送核與換算 · reserve_authorities　準備金審批授權
 -- @module reserves
 create table claim.reserve_authorities (
-  authority_id uuid not null,
-  claim_id uuid not null,
-  approver_id uuid not null,
-  valid_from timestamptz not null,
-  valid_until timestamptz not null,
-  ceiling numeric(22,4) not null,
-  evidence_id uuid not null,
-  primary key (authority_id),
-  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
-  foreign key (approver_id) references parties (party_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
-  check (valid_from<valid_until),
-  check (ceiling>0 and ceiling<'NaN'::numeric)
+ authority_id uuid not null,
+ claim_id uuid not null,
+ approver_id uuid not null,
+ valid_from timestamptz not null,
+ valid_until timestamptz not null,
+ ceiling numeric(22,4) not null,
+ evidence_id uuid not null,
+ primary key (authority_id),
+ foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
+ foreign key (approver_id) references parties (party_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
+ check (valid_from<valid_until),
+ check (ceiling>0 and ceiling<'NaN'::numeric)
 );
 
--- 13b 準備金送核與換算 · reserve_rulings　準備金批次決議
 -- @module reserves
 create table claim.reserve_rulings (
-  batch_id uuid not null,
-  authority_id uuid not null,
-  decided_at timestamptz not null,
-  approved boolean not null,
-  primary key (batch_id),
-  foreign key (batch_id) references reserve_batches (batch_id) on delete restrict,
-  foreign key (authority_id) references reserve_authorities (authority_id) on delete restrict
+ batch_id uuid not null,
+ authority_id uuid not null,
+ decided_at timestamptz not null,
+ approved boolean not null,
+ primary key (batch_id),
+ foreign key (batch_id) references reserve_batches (batch_id) on delete restrict,
+ foreign key (authority_id) references reserve_authorities (authority_id) on delete restrict
 );
 
--- 13b 準備金送核與換算 · reserve_receipts　準備金批次回執
 -- @module reserves
 create table claim.reserve_receipts (
-  batch_id uuid not null,
-  receipt_ref text not null check (btrim(receipt_ref)<>''),
-  received_at timestamptz not null,
-  primary key (batch_id),
-  unique (receipt_ref),
-  foreign key (batch_id) references reserve_rulings (batch_id) on delete restrict
+ batch_id uuid not null,
+ receipt_ref text not null check (btrim(receipt_ref)<>''),
+ received_at timestamptz not null,
+ primary key (batch_id),
+ unique (receipt_ref),
+ foreign key (batch_id) references reserve_rulings (batch_id) on delete restrict
 );
 
--- 20d 自負額扣抵 · run_deductibles　自負額理算行
 create table adjudication.run_deductibles (
-  run_id uuid not null,
-  line_no integer not null,
-  deductible_id uuid not null,
-  primary key (run_id, line_no),
-  foreign key (deductible_id) references deductible_accounts (deductible_id) on delete restrict,
-  foreign key (run_id, line_no) references calculation_items (run_id, line_no) on delete restrict
+ run_id uuid not null,
+ line_no integer not null,
+ deductible_id uuid not null,
+ primary key (run_id, line_no),
+ foreign key (deductible_id) references deductible_accounts (deductible_id) on delete restrict,
+ foreign key (run_id, line_no) references calculation_items (run_id, line_no) on delete restrict
 );
 
--- 26b 聯名支付工具 · joint_instruments　聯名支付工具
 create table payment.joint_instruments (
-  instruction_id uuid not null,
-  primary_role text not null check (btrim(primary_role)<>''),
-  instrument_ref text not null check (btrim(instrument_ref)<>''),
-  primary key (instruction_id),
-  unique (instrument_ref),
-  foreign key (instruction_id) references payment_instructions (instruction_id) on delete restrict
+ instruction_id uuid not null,
+ primary_role text not null check (btrim(primary_role)<>''),
+ instrument_ref text not null check (btrim(instrument_ref)<>''),
+ primary key (instruction_id),
+ unique (instrument_ref),
+ foreign key (instruction_id) references payment_instructions (instruction_id) on delete restrict
 );
 
--- 26b 聯名支付工具 · instrument_copayees　共同收款人
 create table payment.instrument_copayees (
-  instruction_id uuid not null,
-  party_id uuid not null,
-  role_code text not null check (btrim(role_code)<>''),
-  evidence_id uuid not null,
-  primary key (instruction_id, party_id),
-  foreign key (instruction_id) references joint_instruments (instruction_id) on delete restrict,
-  foreign key (party_id) references parties (party_id) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+ instruction_id uuid not null,
+ party_id uuid not null,
+ role_code text not null check (btrim(role_code)<>''),
+ evidence_id uuid not null,
+ primary key (instruction_id, party_id),
+ foreign key (instruction_id) references joint_instruments (instruction_id) on delete restrict,
+ foreign key (party_id) references parties (party_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
 create index ix_identity_reviews_party_id on identity_reviews (party_id);
@@ -14708,10 +15657,10 @@ left join v_allocation_versions p on p.allocation_decision_id=d.prior_allocation
 create function check_subject_subtype() returns trigger
 language plpgsql set search_path from current as $$
 declare
-  k uuid;
-  kind text;
-  actual text;
-  n integer;
+ k uuid;
+ kind text;
+ actual text;
+ n integer;
 begin
   if tg_op = 'UPDATE' then
     if new.subject_id <> old.subject_id then
@@ -15129,10 +16078,10 @@ where prior_decision_id is not null;
 
 create function guard_run() returns trigger language plpgsql set search_path from current as $$
 declare
-  target uuid;
-  prior uuid;
-  prior_time timestamptz;
-  scope_code text;
+ target uuid;
+ prior uuid;
+ prior_time timestamptz;
+ scope_code text;
 begin
   if tg_table_name = 'claim_review_units' then
     if exists (select 1 from claim_calculations where review_unit_id = old.review_unit_id)
@@ -15210,10 +16159,10 @@ select decision_id,account_ref,sum(qty) as required_delta from (
 
 create function check_limits() returns trigger language plpgsql set search_path from current as $$
 declare
-  target uuid;
-  selected_run uuid;
-  curr text;
-  award numeric;
+ target uuid;
+ selected_run uuid;
+ curr text;
+ award numeric;
 begin
   if tg_table_name='decision_recoveries' then
     if not exists(select 1 from claim_recoveries x join v_allocation_versions d on d.allocation_decision_id=new.allocation_decision_id
@@ -15284,7 +16233,7 @@ for each row execute function validate_period();
 
 create function check_due_period() returns trigger language plpgsql set search_path from current as $$
 declare
-  rid uuid;
+ rid uuid;
 begin
   select d.run_id into strict rid from awarded_benefits b join v_allocation_versions d using(allocation_decision_id)
   where b.benefit_id = new.benefit_id;
@@ -15307,12 +16256,12 @@ left join claim_decisions p on p.decision_id=d.prior_decision_id;
 
 create function reconcile_decision() returns trigger language plpgsql set search_path from current as $$
 declare
-  did uuid;
-  target uuid;
-  delta numeric;
-  raised numeric;
-  cut numeric;
-  debt numeric;
+ did uuid;
+ target uuid;
+ delta numeric;
+ raised numeric;
+ cut numeric;
+ debt numeric;
 begin
   if tg_table_name = 'benefit_installments' then
     select allocation_decision_id into strict did from awarded_benefits where benefit_id=new.benefit_id;
@@ -15359,8 +16308,8 @@ from v_allocation_posted a left join held h using(allocation_id);
 
 create function payment_guard() returns trigger language plpgsql set search_path from current as $$
 declare
-  inst uuid;
-  aid uuid;
+ inst uuid;
+ aid uuid;
 begin
   if tg_table_name='settlement_adjustments' then
     aid := new.allocation_id;
@@ -15595,7 +16544,7 @@ for each row execute function check_encounter();
 
 create function verify_contract_link() returns trigger language plpgsql set search_path from current as $$
 declare
-  other_id uuid;
+ other_id uuid;
 begin
   if tg_table_name='coverage_relations' then
     other_id := new.related_coverage_id;
@@ -15672,8 +16621,8 @@ declare
   r claim_calculations%rowtype;
   e claim_review_units%rowtype;
   last_step run_reviews%rowtype;
-  code text;
-  calculated numeric;
+ code text;
+ calculated numeric;
 begin
   select * into strict r from claim_calculations where run_id=new.run_id;
   select * into strict e from claim_review_units where review_unit_id=r.review_unit_id;
@@ -16054,7 +17003,7 @@ group by allocation_decision_id,beneficiary_id;
 
 create function check_money_source() returns trigger language plpgsql set search_path from current as $$
 declare
-  rid uuid;
+ rid uuid;
 begin
   if tg_table_name='payout_reversals' then
     if exists(select 1 from recovery_sources where payment_ref=new.payment_ref) then
@@ -16138,7 +17087,7 @@ $$;
 create function inspect_seal() returns trigger language plpgsql set search_path from current as $$
 declare
   d claim_decisions%rowtype;
-  target uuid;
+ target uuid;
 begin
   select * into strict d from claim_decisions where decision_id=new.decision_id;
   select review_unit_id into strict target from claim_calculations where run_id=d.run_id;
@@ -16173,7 +17122,7 @@ $$;
 
 create function freeze_decision_set() returns trigger language plpgsql set search_path from current as $$
 declare
-  did uuid;
+ did uuid;
 begin
   if tg_table_name in ('benefit_installments','premium_waivers') then
     select allocation_decision_id into strict did from awarded_benefits where benefit_id=new.benefit_id;
@@ -16194,10 +17143,10 @@ $$;
 
 create function check_claim_gate() returns trigger language plpgsql set search_path from current as $$
 declare
-  cid uuid;
-  previous_state text;
-  seq integer;
-  latest_time timestamptz;
+ cid uuid;
+ previous_state text;
+ seq integer;
+ latest_time timestamptz;
 begin
   if tg_table_name in ('review_unit_events','review_cases','claim_calculations') then
     select claim_id into strict cid from claim_review_units where review_unit_id=new.review_unit_id;
@@ -16248,8 +17197,8 @@ $$;
 
 create function check_completion() returns trigger language plpgsql set search_path from current as $$
 declare
-  cid uuid;
-  eid uuid;
+ cid uuid;
+ eid uuid;
 begin
   if tg_table_name='claim_events' then
     if new.state_code<>'CLOSED' then return null; end if;
@@ -16336,7 +17285,7 @@ $$;
 
 create function gate_followup() returns trigger language plpgsql set search_path from current as $$
 declare
-  eid uuid;
+ eid uuid;
 begin
   if tg_table_name='coverage_effectivity' then
     if new.recorded_at>clock_timestamp() then raise exception 'Future recording'; end if;
@@ -16621,7 +17570,7 @@ create function check_run_context() returns trigger language plpgsql set search_
 declare
   r claim_calculations%rowtype;
   e claim_review_units%rowtype;
-  person_key uuid;
+ person_key uuid;
 begin
   select * into strict r from claim_calculations where run_id=new.run_id;
   select * into strict e from claim_review_units where review_unit_id=r.review_unit_id;
@@ -16764,7 +17713,7 @@ $$;
 
 create function check_direction() returns trigger language plpgsql set search_path from current as $$
 declare
-  target uuid;
+ target uuid;
 begin
   select review_unit_id into strict target from v_allocation_delta where allocation_decision_id=new.allocation_decision_id;
   if exists(select 1 from benefit_allocations a join v_allocation_balance x using(allocation_id)
@@ -16805,7 +17754,7 @@ where not exists(select 1 from claim_item_assignments a where a.item_id=i.item_i
 
 create function verify_dispatch() returns trigger language plpgsql set search_path from current as $$
 declare
-  cid uuid;
+ cid uuid;
 begin
   if tg_table_name='item_review_units' then
     select claim_id into strict cid from claim_review_units where review_unit_id=new.review_unit_id;
@@ -18182,6 +19131,684 @@ create constraint trigger pc18 after insert on object_positions deferrable initi
 create constraint trigger pc18 after insert on catastrophe_links deferrable initially deferred for each row execute function check_pc18();
 -- END LOSS18
 
+create table claim.fact_changes (
+ change_id uuid not null,
+ entity_name text not null check (btrim(entity_name)<>''),
+ prior_id uuid,
+ operation text not null check (btrim(operation)<>''),
+ effective_on date not null,
+ recorded_at timestamptz not null,
+ actor_ref text not null check (btrim(actor_ref)<>''),
+ reason text not null check (btrim(reason)<>''),
+ primary key (change_id),
+ foreign key (prior_id) references fact_changes (change_id) on delete restrict,
+ check (operation in ('ASSERT','CORRECT','REVOKE','RESTORE','REISSUE')),
+ check ((operation='ASSERT')=(prior_id is null)),
+ check (change_id<>prior_id),
+ check (isfinite(effective_on)),
+ check (entity_name in ('parties','persons','party_identifiers','claim_submissions','submission_items','item_parties','incidents','incident_parties','incident_roles','incident_categories','item_incidents','incident_links','medical_encounters','ward_segments','item_stays','procedures','assessments','assessment_results','medical_receipts','receipt_lines','receipt_line_encounters','item_receipt_lines','risk_objects','claim_review_units','item_review_units','benefit_due_events','member_eligibility','review_unit_claimants','review_unit_incidents','losses','item_losses','item_evidence','review_unit_losses'))
+);
+
+create table claim.change_sources (
+ change_id uuid not null,
+ evidence_id uuid not null,
+ primary key (change_id, evidence_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+);
+
+create table claim.change_scopes (
+ change_id uuid not null,
+ review_unit_id uuid not null,
+ primary key (change_id, review_unit_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
+);
+
+create table adjudication.run_fact_changes (
+ run_id uuid not null,
+ change_id uuid not null,
+ used_on date not null,
+ primary key (run_id, change_id, used_on),
+ foreign key (run_id) references claim_calculations (run_id) on delete restrict,
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ check (isfinite(used_on))
+);
+
+create table claim.change_reviews (
+ review_id uuid not null,
+ change_id uuid not null,
+ primary key (review_id, change_id),
+ foreign key (review_id) references review_decisions (review_id) on delete restrict,
+ foreign key (change_id) references fact_changes (change_id) on delete restrict
+);
+
+create table claim.h_parties (
+ change_id uuid not null,
+ party_id uuid not null,
+ party_kind text not null check (btrim(party_kind)<>''),
+ display_name text not null check (btrim(display_name)<>''),
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict
+);
+
+create table claim.h_persons (
+ change_id uuid not null,
+ party_id uuid not null,
+ birth_date date,
+ gender_code text check (btrim(gender_code)<>''),
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (party_id) references parties (party_id) on delete restrict
+);
+
+create table claim.h_party_identifiers (
+ change_id uuid not null,
+ party_id uuid not null,
+ identifier_scheme text not null check (btrim(identifier_scheme)<>''),
+ identifier_value text not null check (btrim(identifier_value)<>''),
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (party_id) references parties (party_id) on delete restrict
+);
+
+create table claim.h_claim_submissions (
+ change_id uuid not null,
+ submission_id uuid not null,
+ received_at timestamptz not null,
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict
+);
+
+create table claim.h_submission_items (
+ change_id uuid not null,
+ item_id uuid not null,
+ submission_id uuid not null,
+ request_code text check (btrim(request_code)<>''),
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (submission_id) references claim_submissions (submission_id) on delete restrict
+);
+
+create table claim.h_item_parties (
+ change_id uuid not null,
+ item_id uuid not null,
+ party_id uuid not null,
+ role_code text not null check (btrim(role_code)<>''),
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (item_id) references submission_items (item_id) on delete restrict,
+ foreign key (party_id) references parties (party_id) on delete restrict
+);
+
+create table claim.h_incidents (
+ change_id uuid not null,
+ incident_id uuid not null,
+ reported_on_date date not null,
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict
+);
+
+create table claim.h_incident_parties (
+ change_id uuid not null,
+ incident_party_id uuid not null,
+ incident_id uuid not null,
+ party_id uuid not null,
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (incident_id) references incidents (incident_id) on delete restrict,
+ foreign key (party_id) references parties (party_id) on delete restrict
+);
+
+create table claim.h_incident_roles (
+ change_id uuid not null,
+ incident_party_id uuid not null,
+ role_code text not null check (btrim(role_code)<>''),
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict
+);
+
+create table claim.h_incident_categories (
+ change_id uuid not null,
+ incident_id uuid not null,
+ category_code text not null check (btrim(category_code)<>''),
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (incident_id) references incidents (incident_id) on delete restrict
+);
+
+create table claim.h_item_incidents (
+ change_id uuid not null,
+ item_id uuid not null,
+ incident_id uuid not null,
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (item_id) references submission_items (item_id) on delete restrict,
+ foreign key (incident_id) references incidents (incident_id) on delete restrict
+);
+
+create table claim.h_incident_links (
+ change_id uuid not null,
+ prior_id uuid not null,
+ subsequent_id uuid not null,
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (prior_id) references incidents (incident_id) on delete restrict,
+ foreign key (subsequent_id) references incidents (incident_id) on delete restrict
+);
+
+create table claim.h_claim_review_units (
+ change_id uuid not null,
+ review_unit_id uuid not null,
+ claim_id uuid not null,
+ coverage_id uuid not null,
+ subject_id uuid not null,
+ benefit_ref text not null check (btrim(benefit_ref)<>''),
+ occurrence_ref text not null check (btrim(occurrence_ref)<>''),
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref) references benefit_occurrences (claim_id, coverage_id, benefit_ref, subject_id, occurrence_ref) on delete restrict
+);
+
+create table claim.h_item_review_units (
+ change_id uuid not null,
+ item_id uuid not null,
+ review_unit_id uuid not null,
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (item_id) references submission_items (item_id) on delete restrict,
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict
+);
+
+create table claim.h_benefit_due_events (
+ change_id uuid not null,
+ review_unit_id uuid not null,
+ due_on date not null,
+ party_id uuid not null,
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+ foreign key (party_id) references parties (party_id) on delete restrict
+);
+
+-- @module extensions
+create table claim.h_member_eligibility (
+ change_id uuid not null,
+ review_unit_id uuid not null,
+ party_id uuid not null,
+ covered_from date,
+ covered_until date,
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+ foreign key (party_id) references parties (party_id) on delete restrict
+);
+
+create table claim.h_review_unit_claimants (
+ change_id uuid not null,
+ review_unit_id uuid not null,
+ party_id uuid not null,
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+ foreign key (party_id) references parties (party_id) on delete restrict
+);
+
+create table claim.h_review_unit_incidents (
+ change_id uuid not null,
+ review_unit_id uuid not null,
+ incident_id uuid not null,
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+ foreign key (incident_id) references incidents (incident_id) on delete restrict
+);
+
+-- @module loss
+create table claim.h_losses (
+ change_id uuid not null,
+ loss_id uuid not null,
+ incident_party_id uuid not null,
+ object_id uuid,
+ loss_kind text not null check (btrim(loss_kind)<>''),
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
+ foreign key (object_id) references risk_objects (object_id) on delete restrict
+);
+
+-- @module loss
+create table claim.h_item_losses (
+ change_id uuid not null,
+ item_id uuid not null,
+ loss_id uuid not null,
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (item_id) references submission_items (item_id) on delete restrict,
+ foreign key (loss_id) references losses (loss_id) on delete restrict
+);
+
+create table claim.h_item_evidence (
+ change_id uuid not null,
+ item_id uuid not null,
+ evidence_id uuid not null,
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (item_id) references submission_items (item_id) on delete restrict,
+ foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+);
+
+-- @module loss
+create table claim.h_review_unit_losses (
+ change_id uuid not null,
+ review_unit_id uuid not null,
+ loss_id uuid not null,
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
+ foreign key (loss_id) references losses (loss_id) on delete restrict
+);
+
+-- @module medical
+create table claim.h_medical_encounters (
+ change_id uuid not null,
+ encounter_id uuid not null,
+ incident_party_id uuid not null,
+ encounter_type text not null check (btrim(encounter_type)<>''),
+ facility_ref text check (btrim(facility_ref)<>''),
+ started_on date not null,
+ ended_on date,
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict
+);
+
+-- @module medical
+create table claim.h_ward_segments (
+ change_id uuid not null,
+ encounter_id uuid not null,
+ started_at timestamptz not null,
+ ended_at timestamptz,
+ ward_code text not null check (btrim(ward_code)<>''),
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (encounter_id) references medical_encounters (encounter_id) on delete restrict
+);
+
+-- @module medical
+create table claim.h_item_stays (
+ change_id uuid not null,
+ item_id uuid not null,
+ encounter_id uuid not null,
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (item_id) references submission_items (item_id) on delete restrict,
+ foreign key (encounter_id) references medical_encounters (encounter_id) on delete restrict
+);
+
+-- @module medical
+create table claim.h_procedures (
+ change_id uuid not null,
+ procedure_id uuid not null,
+ incident_party_id uuid not null,
+ procedure_code text not null check (btrim(procedure_code)<>''),
+ performed_on date not null,
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict
+);
+
+-- @module medical
+create table claim.h_assessments (
+ change_id uuid not null,
+ assessment_id uuid not null,
+ incident_party_id uuid not null,
+ assessed_on date not null,
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict
+);
+
+-- @module medical
+create table claim.h_assessment_results (
+ change_id uuid not null,
+ assessment_id uuid not null,
+ instrument_code text not null check (btrim(instrument_code)<>''),
+ version_code text not null check (btrim(version_code)<>''),
+ metric_code text not null check (btrim(metric_code)<>''),
+ measured_value numeric(16,6) not null,
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (assessment_id) references assessments (assessment_id) on delete restrict,
+ foreign key (instrument_code, version_code, metric_code) references assessment_metrics (instrument_code, version_code, metric_code) on delete restrict
+);
+
+-- @module medical
+create table claim.h_medical_receipts (
+ change_id uuid not null,
+ receipt_ref text not null check (btrim(receipt_ref)<>''),
+ incident_party_id uuid not null,
+ currency_code text not null check (btrim(currency_code)<>''),
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict
+);
+
+-- @module medical
+create table claim.h_receipt_lines (
+ change_id uuid not null,
+ receipt_ref text not null check (btrim(receipt_ref)<>''),
+ line_no integer not null,
+ reported_care_code text check (btrim(reported_care_code)<>''),
+ expense_code text not null check (btrim(expense_code)<>''),
+ self_paid numeric(22,4) not null,
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (receipt_ref) references medical_receipts (receipt_ref) on delete restrict
+);
+
+-- @module medical
+create table claim.h_receipt_line_encounters (
+ change_id uuid not null,
+ receipt_ref text not null check (btrim(receipt_ref)<>''),
+ line_no integer not null,
+ encounter_id uuid not null,
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (encounter_id) references medical_encounters (encounter_id) on delete restrict,
+ foreign key (receipt_ref, line_no) references receipt_lines (receipt_ref, line_no) on delete restrict
+);
+
+-- @module medical
+create table claim.h_item_receipt_lines (
+ change_id uuid not null,
+ item_id uuid not null,
+ receipt_ref text not null check (btrim(receipt_ref)<>''),
+ line_no integer not null,
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict,
+ foreign key (item_id) references submission_items (item_id) on delete restrict,
+ foreign key (receipt_ref, line_no) references receipt_lines (receipt_ref, line_no) on delete restrict
+);
+
+create table claim.h_risk_objects (
+ change_id uuid not null,
+ object_id uuid not null,
+ object_kind text not null check (btrim(object_kind)<>''),
+ object_ref text not null check (btrim(object_ref)<>''),
+ primary key (change_id),
+ foreign key (change_id) references fact_changes (change_id) on delete restrict
+);
+
+create unique index single_child22 on fact_changes(prior_id) where prior_id is not null;
+create index backtrace22 on run_fact_changes(change_id,run_id);
+
+create function has_payload22(k uuid) returns boolean language plpgsql set search_path from current as $$
+declare t text; ok boolean;
+begin
+ select entity_name into strict t from fact_changes where change_id=k;
+ execute format('select exists(select 1 from claim.%I where change_id=$1)','h_'||t) into ok using k;
+ return ok;
+end;
+$$;
+create function header22() returns trigger language plpgsql set search_path from current as $$
+begin
+ if tg_when='AFTER' then
+  if not has_payload22(new.change_id) then raise exception 'No typed payload'; end if;
+ elsif tg_table_name='change_sources' then
+  if has_payload22(new.change_id) or not exists(select 1 from fact_changes f join evidence_records e
+    on e.evidence_id=new.evidence_id where f.change_id=new.change_id and e.received_at<=f.recorded_at)
+  then raise exception 'Late evidence'; end if;
+ else
+  new.recorded_at:=clock_timestamp();
+  if new.prior_id is not null and not exists(select 1 from fact_changes f where f.change_id=new.prior_id
+    and f.entity_name=new.entity_name and f.recorded_at<new.recorded_at
+    and (f.operation='REVOKE')=(new.operation='RESTORE'))
+  then raise exception 'Invalid predecessor'; end if;
+ end if;
+ return new;
+end;
+$$;
+create trigger stamp22 before insert on fact_changes for each row execute function header22();
+create constraint trigger complete22 after insert on fact_changes deferrable initially deferred for each row execute function header22();
+create trigger source22 before insert on change_sources for each row execute function header22();
+
+create function projection_guard22() returns trigger language plpgsql set search_path from current as $$
+begin
+ if pg_trigger_depth()<2 then
+  if tg_op='UPDATE' then
+   if (to_jsonb(new)-'lock_version')=(to_jsonb(old)-'lock_version') then return new; end if;
+  end if;
+  raise exception 'Write typed history first';
+ end if;
+ if tg_op='DELETE' then return old; end if;
+ return new;
+end;
+$$;
+create function project22() returns trigger language plpgsql set search_path from current as $$
+declare f record; prev uuid; target text; pred text; names text; vals text; sets text; qty bigint;
+begin
+ select * into strict f from fact_changes where change_id=new.change_id;
+ if f.entity_name<>tg_argv[1] or (tg_argv[2]='LINK' and f.operation in ('CORRECT','REISSUE'))
+  or (tg_argv[2]<>'LINK' and f.operation in ('REVOKE','RESTORE'))
+  or (f.prior_id is not null and not exists(select 1 from change_sources where change_id=f.change_id))
+ then raise exception 'Wrong payload, operation or missing evidence'; end if;
+ target:=format('%I.%I',tg_argv[0],tg_argv[1]);
+ select string_agg(format('v.%I=($1).%I',k,k),' and ') into pred from unnest(string_to_array(tg_argv[3],',')) k;
+ execute format('select v.change_id from claim.%I v join fact_changes c using(change_id)
+   where %s and v.change_id<>($1).change_id order by c.recorded_at desc limit 1',tg_table_name,pred) into prev using new;
+ if f.operation='REISSUE' then
+  if prev is not null or not has_payload22(f.prior_id) then raise exception 'Reissue requires a fresh key'; end if;
+ elsif prev is distinct from f.prior_id then raise exception 'Stale or unrelated history'; end if;
+ select string_agg(format('%I',attname),',' order by attnum),
+        string_agg(format('($1).%I',attname),',' order by attnum),
+        string_agg(format('%I=($1).%I',attname,attname),',' order by attnum)
+ into names,vals,sets from pg_catalog.pg_attribute where attrelid=tg_relid and attnum>0 and not attisdropped and attname<>'change_id';
+ if f.operation='REVOKE' then
+  execute format('delete from %s v where %s',target,pred) using new;
+ elsif f.operation='CORRECT' then
+  execute format('update %s v set %s,lock_version=v.lock_version+1 where %s',target,sets,pred) using new;
+ else
+  execute format('insert into %s (%s) select %s',target,names,vals) using new;
+ end if;
+ get diagnostics qty=row_count;
+ if qty<>1 then raise exception 'Projection conflict'; end if;
+ return new;
+end;
+$$;
+
+create view claim.v_change_paths22 with (security_invoker=true) as
+ with recursive path(ancestor,descendant) as (
+  select prior_id,change_id from fact_changes where prior_id is not null
+  union all select p.ancestor,c.change_id from path p join fact_changes c on c.prior_id=p.descendant)
+ select * from path;
+create function claim.as_of22(day_on date,known_at timestamptz) returns setof claim.fact_changes
+ language sql stable set search_path from current as $$
+ select f.* from fact_changes f where f.effective_on<=day_on and f.recorded_at<=known_at
+ and not exists(select 1 from v_change_paths22 p join fact_changes n on n.change_id=p.descendant
+ where p.ancestor=f.change_id and n.effective_on<=day_on and n.recorded_at<=known_at)
+$$;
+create function bind22() returns trigger language plpgsql set search_path from current as $$
+declare r record;
+begin
+ select * into strict r from claim_calculations where run_id=new.run_id;
+ if exists(select 1 from run_reviews where run_id=r.run_id)
+  or exists(select 1 from claim_decisions where run_id=r.run_id)
+  or not has_payload22(new.change_id)
+  or not exists(select 1 from as_of22(new.used_on,r.knowledge_at) f where f.change_id=new.change_id and operation<>'REVOKE')
+  or exists(select 1 from change_sources c where c.change_id=new.change_id
+   and not exists(select 1 from run_evidence e where e.run_id=new.run_id and e.evidence_id=c.evidence_id))
+ then raise exception 'Unusable or frozen version'; end if;
+ return new;
+end;
+$$;
+create trigger bind22 before insert on run_fact_changes for each row execute function bind22();
+
+create function verify22() returns trigger language plpgsql set search_path from current as $$
+declare r record;
+begin
+ if tg_table_name='run_reviews' then
+  if new.result_code<>'AUTHORIZED' then return new; end if;
+ end if;
+ select * into strict r from claim_calculations where run_id=new.run_id;
+ if not exists(select 1 from run_fact_changes x join h_claim_review_units h using(change_id)
+   where x.run_id=r.run_id and x.used_on=r.basis_on and h.review_unit_id=r.review_unit_id)
+  or exists(select 1 from as_of22(r.basis_on,r.knowledge_at) f join (
+    select change_id,review_unit_id from h_review_unit_incidents
+    union all select change_id,review_unit_id from h_review_unit_claimants
+    union all select change_id,review_unit_id from h_benefit_due_events
+    union all select change_id,review_unit_id from h_item_review_units
+   ) h using(change_id) where h.review_unit_id=r.review_unit_id and f.operation<>'REVOKE'
+   and not exists(select 1 from run_fact_changes b where b.run_id=r.run_id and b.used_on=r.basis_on and b.change_id=f.change_id))
+  or exists(select 1 from run_fact_changes x join h_claim_review_units u using(change_id)
+    where x.run_id=r.run_id and u.review_unit_id<>r.review_unit_id)
+  or exists(select 1 from run_fact_changes x where x.run_id=r.run_id and
+   (not exists(select 1 from as_of22(x.used_on,r.knowledge_at) f where f.change_id=x.change_id and operation<>'REVOKE')
+    or exists(select 1 from change_sources c where c.change_id=x.change_id and not exists(
+     select 1 from run_evidence e where e.run_id=x.run_id and e.evidence_id=c.evidence_id))))
+ then raise exception 'Missing unit basis or invalid version'; end if;
+ return new;
+end;
+$$;
+create trigger verify22 before insert on run_reviews for each row execute function verify22();
+create trigger verify22 before insert on claim_decisions for each row execute function verify22();
+-- BEGIN MED22
+create function medical_basis22() returns trigger language plpgsql set search_path from current as $$
+declare k uuid;
+begin
+ if tg_table_name='run_reviews' then
+  if new.result_code<>'AUTHORIZED' then return new; end if;
+ end if;
+ k:=new.run_id;
+ if exists(select 1 from run_expenses e where e.run_id=k and not exists(
+  select 1 from run_fact_changes a join h_receipt_line_encounters l using(change_id)
+   join (run_fact_changes b join h_receipt_lines x using(change_id)) on b.run_id=a.run_id and x.receipt_ref=l.receipt_ref and x.line_no=l.line_no
+   join (run_fact_changes c join h_medical_encounters y using(change_id)) on c.run_id=a.run_id and y.encounter_id=l.encounter_id
+   join (run_fact_changes d join h_medical_receipts z using(change_id)) on d.run_id=a.run_id and z.receipt_ref=l.receipt_ref
+   where a.run_id=k and l.receipt_ref=e.receipt_ref and l.line_no=e.line_no and l.encounter_id=e.encounter_id
+   and a.used_on=b.used_on and b.used_on=c.used_on and c.used_on=d.used_on))
+ or exists(select 1 from run_assessments a join assessment_observations o using(determination_id)
+  where a.run_id=k and not exists(select 1 from run_fact_changes b join h_assessment_results v using(change_id)
+   join (run_fact_changes c join h_assessments t using(change_id)) on c.run_id=b.run_id and c.used_on=b.used_on and t.assessment_id=v.assessment_id
+   where b.run_id=k and v.assessment_id=o.assessment_id and v.instrument_code=o.instrument_code
+   and v.version_code=o.version_code and v.metric_code=o.metric_code))
+ or exists(select 1 from run_assessments a join assessment_procedures o using(determination_id)
+  where a.run_id=k and not exists(select 1 from run_fact_changes x join h_procedures p using(change_id)
+   where x.run_id=k and p.procedure_id=o.procedure_id))
+ then raise exception 'Missing medical version'; end if;
+ return new;
+end;
+$$;
+create trigger medical22 before insert on run_reviews for each row execute function medical_basis22();
+create trigger medical22 before insert on claim_decisions for each row execute function medical_basis22();
+-- END MED22
+
+create view claim.v_impacted_decisions22 with (security_invoker=true) as
+ with recursive direct(kind,event_id,run_id) as (
+  select 'CHANGE'::text,p.descendant,r.run_id from run_fact_changes r join v_change_paths22 p on p.ancestor=r.change_id
+  join fact_changes f on f.change_id=p.descendant where f.effective_on<=r.used_on
+  union select 'CHANGE',f.change_id,r.run_id from change_scopes c join fact_changes f using(change_id)
+   join claim_calculations r using(review_unit_id) where r.knowledge_at<f.recorded_at
+ union select 'DIAGNOSIS',n.fact_version_id,a.run_id from run_assessments a
+   join opt_api.assessment_diagnoses d using(determination_id) join opt_api.diagnosis_versions o using(fact_version_id)
+   join opt_api.diagnosis_versions n on n.fact_ref=o.fact_ref and n.recorded_at>o.recorded_at
+  union select 'INCIDENT',n.revision_id,a.run_id from run_incidents a join incident_revisions o using(revision_id)
+   join incident_revisions n on n.incident_id=o.incident_id and n.recorded_at>o.recorded_at
+ ), impacted(kind,event_id,decision_id) as (
+  select x.kind,x.event_id,d.decision_id from direct x join claim_decisions d using(run_id)
+  union select i.kind,i.event_id,d.decision_id from impacted i
+   join calculation_prior_awards a on a.source_decision_id=i.decision_id join claim_decisions d using(run_id))
+ select i.*,d.run_id,r.review_unit_id,u.claim_id,u.coverage_id,u.benefit_ref,d.cash_entitlement,s.sealed_at,
+ exists(select 1 from allocation_decisions l join awarded_benefits b using(allocation_decision_id)
+  join benefit_installments t using(benefit_id) join benefit_allocations a using(installment_id)
+  join payout_lines p using(allocation_id) where l.claim_decision_id=i.decision_id) as ever_paid
+ from impacted i join claim_decisions d using(decision_id) join claim_calculations r using(run_id)
+ join claim_review_units u using(review_unit_id) left join decision_seals s using(decision_id);
+create function check_impact22() returns trigger language plpgsql set search_path from current as $$
+begin
+ if not exists(select 1 from review_decisions d join review_cases c using(review_id)
+  join v_impacted_decisions22 i on i.decision_id=d.decision_id and i.review_unit_id=c.review_unit_id
+  join fact_changes f on f.change_id=i.event_id
+  where d.review_id=new.review_id and i.kind='CHANGE' and f.change_id=new.change_id
+   and f.recorded_at<=c.opened_at and not exists(select 1 from review_outcomes o where o.review_id=d.review_id))
+ then raise exception 'Unrelated or closed review'; end if;
+ return new;
+end;
+$$;
+create trigger related22 before insert on change_reviews for each row execute function check_impact22();
+create view claim.v_review_deltas22 with (security_invoker=true) as
+ select r.review_id,d.decision_id,o.result_code,o.replacement_id,
+ n.cash_entitlement-d.cash_entitlement as entitlement_change
+ from review_decisions r join claim_decisions d using(decision_id)
+ left join review_outcomes o using(review_id) left join claim_decisions n on n.decision_id=o.replacement_id
+ where exists(select 1 from change_reviews x where x.review_id=r.review_id);
+create trigger apply22 after insert on h_parties for each row execute function project22('party','parties','VERSIONED','party_id');
+create trigger guard22 before insert or update or delete on parties for each row execute function projection_guard22();
+create trigger apply22 after insert on h_persons for each row execute function project22('party','persons','VERSIONED','party_id');
+create trigger guard22 before insert or update or delete on persons for each row execute function projection_guard22();
+create trigger apply22 after insert on h_party_identifiers for each row execute function project22('party','party_identifiers','LINK','party_id,identifier_scheme,identifier_value');
+create trigger guard22 before insert or update or delete on party_identifiers for each row execute function projection_guard22();
+create trigger apply22 after insert on h_claim_submissions for each row execute function project22('claim','claim_submissions','VERSIONED','submission_id');
+create trigger guard22 before insert or update or delete on claim_submissions for each row execute function projection_guard22();
+create trigger apply22 after insert on h_submission_items for each row execute function project22('claim','submission_items','VERSIONED','item_id');
+create trigger guard22 before insert or update or delete on submission_items for each row execute function projection_guard22();
+create trigger apply22 after insert on h_item_parties for each row execute function project22('claim','item_parties','LINK','item_id,party_id,role_code');
+create trigger guard22 before insert or update or delete on item_parties for each row execute function projection_guard22();
+create trigger apply22 after insert on h_incidents for each row execute function project22('claim','incidents','VERSIONED','incident_id');
+create trigger guard22 before insert or update or delete on incidents for each row execute function projection_guard22();
+create trigger apply22 after insert on h_incident_parties for each row execute function project22('claim','incident_parties','VERSIONED','incident_party_id');
+create trigger guard22 before insert or update or delete on incident_parties for each row execute function projection_guard22();
+create trigger apply22 after insert on h_incident_roles for each row execute function project22('claim','incident_roles','LINK','incident_party_id,role_code');
+create trigger guard22 before insert or update or delete on incident_roles for each row execute function projection_guard22();
+create trigger apply22 after insert on h_incident_categories for each row execute function project22('claim','incident_categories','LINK','incident_id,category_code');
+create trigger guard22 before insert or update or delete on incident_categories for each row execute function projection_guard22();
+create trigger apply22 after insert on h_item_incidents for each row execute function project22('claim','item_incidents','LINK','item_id,incident_id');
+create trigger guard22 before insert or update or delete on item_incidents for each row execute function projection_guard22();
+create trigger apply22 after insert on h_incident_links for each row execute function project22('claim','incident_links','LINK','prior_id,subsequent_id');
+create trigger guard22 before insert or update or delete on incident_links for each row execute function projection_guard22();
+create trigger apply22 after insert on h_claim_review_units for each row execute function project22('claim','claim_review_units','VERSIONED','review_unit_id');
+create trigger guard22 before insert or update or delete on claim_review_units for each row execute function projection_guard22();
+create trigger apply22 after insert on h_item_review_units for each row execute function project22('claim','item_review_units','LINK','item_id,review_unit_id');
+create trigger guard22 before insert or update or delete on item_review_units for each row execute function projection_guard22();
+create trigger apply22 after insert on h_benefit_due_events for each row execute function project22('claim','benefit_due_events','VERSIONED','review_unit_id');
+create trigger guard22 before insert or update or delete on benefit_due_events for each row execute function projection_guard22();
+create trigger apply22 after insert on h_member_eligibility for each row execute function project22('claim','member_eligibility','VERSIONED','review_unit_id');
+create trigger guard22 before insert or update or delete on member_eligibility for each row execute function projection_guard22();
+create trigger apply22 after insert on h_review_unit_claimants for each row execute function project22('claim','review_unit_claimants','LINK','review_unit_id,party_id');
+create trigger guard22 before insert or update or delete on review_unit_claimants for each row execute function projection_guard22();
+create trigger apply22 after insert on h_review_unit_incidents for each row execute function project22('claim','review_unit_incidents','LINK','review_unit_id,incident_id');
+create trigger guard22 before insert or update or delete on review_unit_incidents for each row execute function projection_guard22();
+create trigger apply22 after insert on h_losses for each row execute function project22('property','losses','VERSIONED','loss_id');
+create trigger guard22 before insert or update or delete on losses for each row execute function projection_guard22();
+create trigger apply22 after insert on h_item_losses for each row execute function project22('property','item_losses','LINK','item_id,loss_id');
+create trigger guard22 before insert or update or delete on item_losses for each row execute function projection_guard22();
+create trigger apply22 after insert on h_item_evidence for each row execute function project22('claim','item_evidence','LINK','item_id,evidence_id');
+create trigger guard22 before insert or update or delete on item_evidence for each row execute function projection_guard22();
+create trigger apply22 after insert on h_review_unit_losses for each row execute function project22('property','review_unit_losses','LINK','review_unit_id,loss_id');
+create trigger guard22 before insert or update or delete on review_unit_losses for each row execute function projection_guard22();
+create trigger apply22 after insert on h_medical_encounters for each row execute function project22('medical','medical_encounters','VERSIONED','encounter_id');
+create trigger guard22 before insert or update or delete on medical_encounters for each row execute function projection_guard22();
+create trigger apply22 after insert on h_ward_segments for each row execute function project22('medical','ward_segments','VERSIONED','encounter_id,started_at');
+create trigger guard22 before insert or update or delete on ward_segments for each row execute function projection_guard22();
+create trigger apply22 after insert on h_item_stays for each row execute function project22('medical','item_stays','LINK','item_id,encounter_id');
+create trigger guard22 before insert or update or delete on item_stays for each row execute function projection_guard22();
+create trigger apply22 after insert on h_procedures for each row execute function project22('medical','procedures','VERSIONED','procedure_id');
+create trigger guard22 before insert or update or delete on procedures for each row execute function projection_guard22();
+create trigger apply22 after insert on h_assessments for each row execute function project22('medical','assessments','VERSIONED','assessment_id');
+create trigger guard22 before insert or update or delete on assessments for each row execute function projection_guard22();
+create trigger apply22 after insert on h_assessment_results for each row execute function project22('medical','assessment_results','VERSIONED','assessment_id,instrument_code,version_code,metric_code');
+create trigger guard22 before insert or update or delete on assessment_results for each row execute function projection_guard22();
+create trigger apply22 after insert on h_medical_receipts for each row execute function project22('medical','medical_receipts','VERSIONED','receipt_ref');
+create trigger guard22 before insert or update or delete on medical_receipts for each row execute function projection_guard22();
+create trigger apply22 after insert on h_receipt_lines for each row execute function project22('medical','receipt_lines','VERSIONED','receipt_ref,line_no');
+create trigger guard22 before insert or update or delete on receipt_lines for each row execute function projection_guard22();
+create trigger apply22 after insert on h_receipt_line_encounters for each row execute function project22('medical','receipt_line_encounters','LINK','receipt_ref,line_no,encounter_id');
+create trigger guard22 before insert or update or delete on receipt_line_encounters for each row execute function projection_guard22();
+create trigger apply22 after insert on h_item_receipt_lines for each row execute function project22('medical','item_receipt_lines','LINK','item_id,receipt_ref,line_no');
+create trigger guard22 before insert or update or delete on item_receipt_lines for each row execute function projection_guard22();
+create trigger apply22 after insert on h_risk_objects for each row execute function project22('policy','risk_objects','VERSIONED','object_id');
+create trigger guard22 before insert or update or delete on risk_objects for each row execute function projection_guard22();
 do $guards$
 declare g record;
 begin
@@ -18479,6 +20106,44 @@ begin
  ('run_deductibles','K','APPEND','write18','iso18'),
  ('joint_instruments','K','APPEND','write18','iso18'),
  ('instrument_copayees','K','APPEND','write18','iso18'),
+ ('fact_changes','K','APPEND','write18','iso18'),
+ ('change_sources','K','APPEND','write18','iso18'),
+ ('change_scopes','K','APPEND','write18','iso18'),
+ ('run_fact_changes','K','APPEND','write18','iso18'),
+ ('change_reviews','K','APPEND','write18','iso18'),
+ ('h_parties','K','APPEND','write18','iso18'),
+ ('h_persons','K','APPEND','write18','iso18'),
+ ('h_party_identifiers','K','APPEND','write18','iso18'),
+ ('h_claim_submissions','K','APPEND','write18','iso18'),
+ ('h_submission_items','K','APPEND','write18','iso18'),
+ ('h_item_parties','K','APPEND','write18','iso18'),
+ ('h_incidents','K','APPEND','write18','iso18'),
+ ('h_incident_parties','K','APPEND','write18','iso18'),
+ ('h_incident_roles','K','APPEND','write18','iso18'),
+ ('h_incident_categories','K','APPEND','write18','iso18'),
+ ('h_item_incidents','K','APPEND','write18','iso18'),
+ ('h_incident_links','K','APPEND','write18','iso18'),
+ ('h_claim_review_units','K','APPEND','write18','iso18'),
+ ('h_item_review_units','K','APPEND','write18','iso18'),
+ ('h_benefit_due_events','K','APPEND','write18','iso18'),
+ ('h_member_eligibility','O','APPEND','write18','iso18'),
+ ('h_review_unit_claimants','K','APPEND','write18','iso18'),
+ ('h_review_unit_incidents','K','APPEND','write18','iso18'),
+ ('h_losses','O','APPEND','write18','iso18'),
+ ('h_item_losses','O','APPEND','write18','iso18'),
+ ('h_item_evidence','K','APPEND','write18','iso18'),
+ ('h_review_unit_losses','O','APPEND','write18','iso18'),
+ ('h_medical_encounters','O','APPEND','write18','iso18'),
+ ('h_ward_segments','O','APPEND','write18','iso18'),
+ ('h_item_stays','O','APPEND','write18','iso18'),
+ ('h_procedures','O','APPEND','write18','iso18'),
+ ('h_assessments','O','APPEND','write18','iso18'),
+ ('h_assessment_results','O','APPEND','write18','iso18'),
+ ('h_medical_receipts','O','APPEND','write18','iso18'),
+ ('h_receipt_lines','O','APPEND','write18','iso18'),
+ ('h_receipt_line_encounters','O','APPEND','write18','iso18'),
+ ('h_item_receipt_lines','O','APPEND','write18','iso18'),
+ ('h_risk_objects','K','APPEND','write18','iso18'),
  ('entitlement_transfers','K','APPEND','append14','iso14')
  ) as manifest(tbl,boundary,mode_code,write_name,iso_name)
  loop
