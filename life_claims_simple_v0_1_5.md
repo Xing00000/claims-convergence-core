@@ -1,6 +1,6 @@
 # 壽險理賠資料模型精簡版 v0.1.5
 
-PostgreSQL 16 · 285 張表 · 1190 個實體欄位 · 132 個明建索引 · 86 個檢視表
+PostgreSQL 16 · 289 張表 · 1209 個實體欄位 · 135 個明建索引 · 88 個檢視表
 
 [本版修正與反證](#pc18) · [領域與選配](#domains17) · [最小化推導](#minimal16) · [收斂與反證](#audit15) · [理算、分配與付款](#money14) · [實際條款反推](#corpus13) · [保單、條款與保額](#contract12) · [多次認定與差額給付](#history11) · [保險專業詞彙](#terms) · [給付流程](#flow) · [組織與團險](#org) · [中英表名對照](#table-index) · [關係圖](#erd) · [逐欄字典](#dictionary) · [正規化](#normal) · [驗收案例](#cases) · [完整建置 DDL](#ddl)
 
@@ -118,7 +118,7 @@ PostgreSQL 16 · 285 張表 · 1190 個實體欄位 · 132 個明建索引 · 86
 
 每個審理單元 用 obligation_ref 識別可獨立改判的本金義務，首次建立 obligation_id 後跨版沿用。受益人及本金屬於本次決定的 period_rights。benefit_installments 表示本次應新增的履行期款，日期可變，同日可有不同義務。分配明細保留原 allocation_id。利息以該分配為計息單位，藉獨立核定版本、餘額與付款部分履行，避免另外複製保障、受益人和幣別。
 
-- 指令行 reserved_amount 包含 interest_amount。純本金填零，純利息填全額。v_payment_parts 依原指令還原實付本金及利息，退匯按 reversed_on 恢復原組成。不同義務可合併匯款。v_allocation_balance 分開保留 principal_available 及 interest_available，禁止任何一方超付。既有稅費及抵銷按本金側淨額處理，涉及利息扣繳的商品須另行配置分攤。
+- 指令行 reserved_amount 包含 interest_amount。純本金填零，純利息填全額。v_payment_parts 依原指令還原實付本金及利息，退匯按每筆 reversed_on 分別恢復本金與利息。不同義務可合併匯款。v_allocation_balance 分開保留 principal_available 及 interest_available，禁止任何一方超付。既有稅費及抵銷按本金側淨額處理，涉及利息扣繳的商品須另行配置分攤。
 - 本金期款停止或取消時，只允許已授權、可用餘額足夠的純利息行繼續付款。原本金不因補息恢復。負利息改判造成實付超額時，interest_receivable 單獨列示，收回用 interest_returns。未收清不得結案。已結案先 ADMIN 重開。
 - 多期本金合併追收時，每筆 recovery_receipts 與全部 recovery_applications 同交易提交。每個來源的原追收額扣除實收分攤與歷次沖銷才是 v_recovery_open.uncollected。無原付款的其他追償沿用既有流程。
 
@@ -155,6 +155,64 @@ B2 申訴改判時，新增 B2 認定與理算，沿用 B1，透過 prior_decisi
 
 本版以可回查的資料與規格檢查為驗收範圍。0.0.24 測試同筆數換錯版本，0.0.25 檢查契約與送達關係，0.0.26 補測沖正、改判及跨案追查。所有 DDL 用於空庫。舊資料沒有當時清單、授權或規則原件時須保留缺口，不能以今日資料回填當時判斷。
 
+### 同版勘誤　條款反證的修正與回歸
+
+**僅用於空庫建置。** 本檔仍為 v0.1.5。舊檔同名，請以檔案雜湊辨識。已有資料先核實每筆手術的原場次與部位、銀行退匯單、他保分攤及採用關係。無法證實的舊版應列為缺件，不能把今天的部位或歸屬套回舊決定。
+
+|反證|更新後的寫入順序與查核|
+|---|---|
+|D1　首次他保給付|先登外部給付與憑證，按收據行登 other_payment_expenses。以 OTHER 和 payment_id 查 v_impacted_units23，涵蓋曾引用該費用的理算、申請行及其下游，未命中則查 v_unrouted23。部分命中仍須核對未配對行。由 [other_payment_reviews](#tbl-other_payment_reviews) 連回原決定。與 CHANGE 同時存在時 v_review_deltas22 仍每次複查一列。|
+|D2　同一手術更正|同一交易先寫 fact_changes、change_sources，再按 change_id 寫 procedure_encounters 及 procedure_sites，最後寫 h_procedures。延後外鍵檢查到提交，版本完成後禁止補行。每版寫完整部位集合。原 procedure_id 不變，從 run_fact_changes 回查當次版本。修正場次或撤除側別都須另建版本。|
+|D3　部分退匯|原付款保留。部分退匯只重開涉及的審理單元，未退回的其他分配不重開。整筆退匯可沿用 payout_reversals。逐次則同交易寫 [payment_returns](#tbl-payment_returns) 與 payment_return_lines，每次使用不同銀行憑證。兩途徑互斥。v_payment_parts 的一筆付款分配現在可能有多行，歷史查詢按實付日與各次退回日切分，當前淨額只加總 reversed_on 為空者。RETURN 以 return_id 追查受影響項目及利息。|
+|D4　同費用扣抵|先登 run_expenses 與 run_other_payments，再寫 [run_payment_expenses](#tbl-run_payment_expenses)。兩端以同一收據行連接，按就醫段保存收據原幣、他保原幣及案件幣。封存核對各幣上限及合計。同幣必須相等，異幣匯率、精度與換算仍須核實採用的匯兌證據。非費用型給付且沒有費用列時不要求虛構收據。|
+
+#### 條款情境與預期
+
+[條款快照](https://github.com/Xing00000/Arcpoise/tree/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources)。編號 R01 至 R12 是此次反證順序。下列 Python 可獨立核對預期值，資料庫條件另以表鍵、觸發器與檢視表靜態檢查。未實際執行資料庫。
+
+```python
+def regression15():
+    # R01 全鑫第十一條與綜合住院同次事故，各自分群
+    def group(days,same): return days<=14 and same,days<=14
+    assert [group(14,False),group(14,True),group(15,True)]==[(False,True),(True,True),(False,False)]
+    # R02 同一處置兩版，分兩次手術與雙側補登不同
+    versions={'v1':('S1',{'L'}),'v2':('S2',{'R'}),'v3':('S2',{'L','R'})}
+    def surgery(v): return 5000*(82 if versions[v][0]=='S1' else 58+82)//100
+    assert [surgery(k) for k in ('v1','v2')]==[4100,7000]
+    assert versions['v2'][1]!=versions['v3'][1] and versions['v1'][1]=={'L'}
+    # R03 綜合住院第十二條，原給付及從屬療養金同步改算
+    assert [(a,a*30//100) for a in (4100,2900)]==[(4100,1230),(2900,870)]
+    # R04 全鑫計畫一、同日同費用，第二行不抵第一行
+    def ward(other): return max(0,min(2000,2800-max(1000,other.get(('R',1),0))))
+    assert [ward(x) for x in ({},{('R',1):1600},{('R',2):1600},{('R',1):1100})]==[1800,1200,1800,1700]
+    # R05 憶心相守第十四、十五條，假設已達其他要件
+    assert [1000000*5//100]+[1050000 if d>=90 else 0 for d in (89,90)]==[50000,0,1050000]
+    # R06 付款後終止，核定未付不能代替實付
+    assert [bool(paid and not reversed_) for paid,reversed_ in [(0,0),(1,0),(1,1)]]==[False,True,False]
+    # R11 原付款不拆單。各分配的本金、利息各自不得超退
+    def net(p,i,refunds):
+        a,b=p-sum(x for x,y in refunds),i-sum(y for x,y in refunds)
+        return (a,b) if min(a,b)>=0 else None
+    assert net(60,0,[(15,0),(5,0)])==(40,0)
+    assert net(60,4,[(15,2),(5,1)])==(40,1)
+    assert net(60,4,[(61,0)]) is None and net(60,4,[(5,5)]) is None
+    assert (42-40,28-40)==(2,-12)
+    paid={'A':(60,0),'B':(40,0)}
+    returned={'A':[(15,0),(5,0)]}
+    assert {k:net(*v,returned.get(k,[])) for k,v in paid.items()}=={'A':(40,0),'B':(40,0)}
+    # R12 首報及再更正，A 到 B 有實際引用，C 獨立
+    def affected(lines,prior):
+        found={u for u,line in [('A',1),('C',2)] if line in lines}|prior
+        if 'A' in found: found.add('B')
+        return found
+    assert affected({1},set())==affected(set(),{'A'})=={'A','B'}
+    assert not affected({3},set())
+
+regression15()
+```
+
+R06 仍須依契約核對應終止保障清冊，部分退匯不當然恢復契約效力。
+
 ### 0.1.1　逐表必要性與正規化
 
 [中英索引](#table-index) 依流程列出責任、反證、移除風險、可推導性及直接外鍵引用數。引用數按相異子表計算，排除自參照。零引用仍可能是封存、查核或對外付款的終點。點選表名查必要欄位，再按章號對照[候選鍵與非主屬性](#normal)。
@@ -184,7 +242,7 @@ B2 申訴改判時，新增 B2 認定與理算，沿用 B1，透過 prior_decisi
 
 `v_review_deltas22` 只計同一複查的現金權利變動。所有 `REVISED` 結果均須有直接接續原決定的取代決定，於開案後或同時決定、結案前或同時封存。非申覆案件也不得掛入別案決定。拒賠改核給 100 為 +100，反向為 −100。沒有取代決定或缺乏可比金額時留空。
 
-同幣別、無抵銷及利息的範例中，核給 100 分為甲 60、乙 40。甲收到 60 後退匯 20，乙收到 40。改判為 70，重分甲 42、乙 28。甲尚欠 2，乙溢付 12。合計溢付淨額 10 不能取代兩筆處置。追收須另立依據。延滯利息依項目與期間另算，不能併入本金差額。
+同幣別、無抵銷及利息的範例中，核給 100 分為甲 60、乙 40。甲單筆收到 60 後分次退回 15、5，乙收到 40。改判為 70，重分甲 42、乙 28。甲尚欠 2，乙溢付 12。合計溢付淨額 10 不能取代兩筆處置。追收須另立依據。延滯利息依項目與期間另算，不能併入本金差額。
 
 事故更正命中 A，A 與 B 共用限額，B 與 C 共用自負額，D 採用 C 的既往給付。應列 A、B、C、D，排除無關 E。僅更正 D 時不得沿既往給付反向波及 C。候選清單供複查，原決定與已付紀錄均不改寫。
 
@@ -197,7 +255,7 @@ B2 申訴改判時，新增 B2 認定與理算，沿用 B1，透過 prior_decisi
 
 ### 0.1.5　定版驗收
 
-本版固定實體、欄位、鍵、歷史採用關係與財務分層。前四節為同一版的審查歷程。既有資料移轉前先找出倒序事件、同時點重審與決定、未封存或跨案取代的複查，保留原件並交人工釐清。變更直接讀取 `v_unit_edges23` 的用戶端，使其按可達集合查詢。
+本次同版勘誤更新實體、欄位、鍵、歷史採用關係與財務分層。前四節為同一版的審查歷程。既有資料移轉前先找出倒序事件、同時點重審與決定、未封存或跨案取代的複查，保留原件並交人工釐清。變更直接讀取 `v_unit_edges23` 的用戶端，使其按可達集合查詢。
 
 下列 Python 規格可獨立執行。以五個單元枚舉兩種群組的全部成員組合及每個起點，對照完整配對與簡化後的可達集合。另以四版事實逐一枚舉查詢時點可見的版本組合，檢查回溯更正。這些規格驗證邏輯，資料庫的交易隔離、實際權限、執行計畫及外部原件完整性仍須另驗。
 
@@ -263,7 +321,7 @@ verify_release15()
 
 **BR-63　原始集合核對。** 每類由獨立來源輸出清單並簽署，依 UUID 與業務日升序，每組以小寫標準 UUID、@、業務日距 2000-01-01 的有號整數日差串接，組間用半形逗號。UTF-8 取 SHA-256 小寫十六進位。USED 必有非空集合，其他狀態的 expected_hash 留空。不得從待驗資料反向製造預期值。重算報告不得早於核賠封存，原件收件時間不得早於重算時刻。報告輸出一致仍須查實原決定與例外核准。
 
-**BR-64　跨案及付款異動。** REVERSAL 用原付款指示鍵追查一筆退匯的全部分配，REVISION 用新核賠決定鍵，OTHER 用他保付款更正版本鍵，HOLD 用限額保留鍵。逐事件查 v_impacted_units23、v_interest_review23 及 v_candidates23。退匯後曾付款仍為真，先重算未付本金及利息，禁止按歷史付款總額再次撥款。保留異動須按同一鍵重查，不能依首次處理紀錄跳過後續異動。循環關係按事件與單元去重。沒有候選須覆查來源是否漏列。外部資料缺失及部分命中仍需人工核對。
+**BR-64　跨案及付款異動。** REVERSAL 用原付款指示鍵追查一筆退匯的全部分配，REVISION 用新核賠決定鍵，OTHER 用他保首報或更正版本鍵，RETURN 用逐次退匯鍵，HOLD 用限額保留鍵。逐事件查 v_impacted_units23、v_interest_review23 及 v_candidates23。退匯後曾付款仍為真，先重算未付本金及利息，禁止按歷史付款總額再次撥款。保留異動須按同一鍵重查，不能依首次處理紀錄跳過後續異動。循環關係按事件與單元去重。沒有候選須覆查來源是否漏列。外部資料缺失及部分命中仍需人工核對。
 
 ### 原理算重現與跨項複查
 
@@ -598,6 +656,9 @@ def build_profile(ddl, disabled=(), approved_rules=()):
     if 'coordination' in off and 'other_payment_expenses' not in gone:
         extra=next(m for m in blocks.finditer(ddl) if m[3]=='other_payment_expenses')
         gone[extra[3]]=extra[4]
+    for block in blocks.finditer(ddl):
+        if (block[3]=='run_payment_expenses' and 'coordination' in off) or (block[3]=='encounter_objects' and 'loss' in off):
+            gone[block[3]]=block[4]
     sql=blocks.sub(lambda m:'' if m[3] in gone else m[0],ddl)
     if 'reserves' in off:
         sql=re.sub(r'(?ms)^-- BEGIN RES21.*?^-- END RES21\n','',sql)
@@ -657,8 +718,8 @@ for bad in [('Q','C1','B',['M1'],'A'), ('P','C2','B',['M1'],'A'),
 |---|---|---|
 |起點|主體、保單、承保、給付項次、事故、申請、審理、認定、理算、核賠、分配、結算行與實付行|13|
 |前置|從起點反覆沿所有欄位皆必填的外鍵反查父表，直到沒有新表。以下只計新增部分|19|
-|關聯|保留其餘有子表或在函式、檢視表出現的實體|176|
-|端點|其餘沒有外部子表且未被上述 SQL 內文直接點名的表，優先盤點實際讀取端|24|
+|關聯|保留其餘有子表或在函式、檢視表出現的實體|226|
+|端點|其餘沒有外部子表且未被上述 SQL 內文直接點名的表，優先盤點實際讀取端|31|
 
 起點為 `parties`、`policies`、`policy_coverages`、`coverage_benefits`、`claim_submissions`、`incidents`、`claim_review_units`、`benefit_eligibility_assessments`、`claim_calculations`、`claim_decisions`、`allocation_decisions`、`settlement_items`、`payout_lines`。
 
@@ -726,7 +787,7 @@ assert earlier(2,1) and not earlier(2,2) and not earlier(2,3)
 |結算|先配置批次 UUID，在同一交易寫入所有明細，明細對主檔的外鍵延至提交檢查。再用獨立的 INSERT 寫入核准主檔，此時逐行重讀餘額，確認無在途款、分配最新且已封存。空批次、缺主檔或核准後補行均拒絕。之後另發指令，付款再驗最新批次與餘額。|
 |外鍵|移除 8 條已由非空複合鍵保障的直接引用，涉及審理單元、量表觀察、候選手術結果、逐期權利、付款指令行及追收釋放。候選手術一旦指派，須當下符合相同案件與給付項次。|
 
-**部署責任**　DDL 末尾的 manifest 逐表列出 K 核心 161、S 共用憑證 3、E 外部權威的本地投影 49、O 依商品啟用 72。保單、主體、規則的歷史鍵留在本地，團險保留組織與單位。預設建置完整模型，精簡部署依 BR-36 產出新建腳本。寫入鎖與單純新增時的隔離檢查共用清單產生，特殊事件另列。新建請在空白資料庫 依序完整執行，既有資料庫另需遷移。
+**部署責任**　DDL 末尾的 manifest 逐表列出 K 核心 163、S 共用憑證 3、E 外部權威的本地投影 49、O 依商品啟用 74。保單、主體、規則的歷史鍵留在本地，團險保留組織與單位。預設建置完整模型，精簡部署依 BR-36 產出新建腳本。寫入鎖與單純新增時的隔離檢查共用清單產生，特殊事件另列。新建請在空白資料庫 依序完整執行，既有資料庫另需遷移。
 
 **反證範圍**　下方 Python 3 範例對應[原條款案例](#accept13)，共 11 組及四個移轉、抵銷與更正情境。固定樣例核對公式與邊界，詳見各案例的原文、假設及人工判斷。條款服務仍須驗證適用對象、等待期、憑據、除外與時序。靜態驗算未連線資料庫，不能證明併發、觸發器執行或服務整合通過。
 
@@ -1241,7 +1302,7 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 |---|---|
 |v_incident_history|revision_id 定位版本，incident_id 定位事件，effective_on 保存當時認定日期，recorded_at 與 known_until 界定認知區間|
 |v_calculation_totals|run_id 定位試算，line_total 為步驟合計，manual_total 為人工調整，suggested_amount 為合併結果。步驟與調整全空時建議額為空|
-|v_allocation_balance|allocation_id 定位分配，payable 為含加減款應付，paid 為排除全額沖正後的已付，outstanding 為本金及利息未付合計，溢息另記 interest_receivable，in_transit 為在途預占，available 為可再支付。只顯示各筆分配，重審時不得將不同版次直接加總|
+|v_allocation_balance|allocation_id 定位分配，payable 為含加減款應付，paid 為扣除整筆沖正及逐次退回後的已付，outstanding 為本金及利息未付合計，溢息另記 interest_receivable，in_transit 為在途預占，available 為可再支付。只顯示各筆分配，重審時不得將不同版次直接加總|
 
 ### 歷史資料整理
 
@@ -1348,12 +1409,14 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 |[22a　額度保留、履行與承保異動](#fig-22a)|[逐欄說明](#dict-22a)|[候選鍵](#nf-22a)|
 |[22b　受益權分配決定與封存](#fig-22b)|[逐欄說明](#dict-22b)|[候選鍵](#nf-22b)|
 |[23　給付權利與義務](#fig-23)|[逐欄說明](#dict-23)|[候選鍵](#nf-23)|
+|[20r　他保費用採用與複查](#fig-20r)|[逐欄說明](#dict-20r)|[候選鍵](#nf-20r)|
 |[24　分期與分配](#fig-24)|[逐欄說明](#dict-24)|[候選鍵](#nf-24)|
 |[25　遲延利息](#fig-25)|[逐欄說明](#dict-25)|[候選鍵](#nf-25)|
 |[25a　債權抵銷與付款前結算](#fig-25a)|[逐欄說明](#dict-25a)|[候選鍵](#nf-25a)|
 |[26　付款與退匯](#fig-26)|[逐欄說明](#dict-26)|[候選鍵](#nf-26)|
 |[26a　實付與承保效力](#fig-26a)|[逐欄說明](#dict-26a)|[候選鍵](#nf-26a)|
 |[26b　聯名支付工具](#fig-26b)|[逐欄說明](#dict-26b)|[候選鍵](#nf-26b)|
+|[26r　銀行逐次退匯](#fig-26r)|[逐欄說明](#dict-26r)|[候選鍵](#nf-26r)|
 |[27　追收與抵銷](#fig-27)|[逐欄說明](#dict-27)|[候選鍵](#nf-27)|
 |[27a　未付權利移轉](#fig-27a)|[逐欄說明](#dict-27a)|[候選鍵](#nf-27a)|
 |[27h　異動影響複查](#fig-27h)|[逐欄說明](#dict-27h)|[候選鍵](#nf-27h)|
@@ -3137,20 +3200,21 @@ erDiagram
     uuid encounter_id FK, UK "對應實際就醫"
     integer session_no UK "同次就醫內的場次序號"
   }
+  h_procedures["h_procedures　處置版本"]
   procedure_encounters["procedure_encounters　處置場次歸屬"] {
-    uuid procedure_id PK, FK "處置鍵，定位每次實際處置"
+    uuid change_id PK, FK "處置版本鍵，固定當次場次"
     uuid session_id FK "由場次回查就醫"
   }
   procedure_sites["procedure_sites　處置部位"] {
-    uuid procedure_id PK, FK "處置鍵"
+    uuid change_id PK, FK "處置版本鍵"
     text site_code PK "解剖部位代碼"
     text side_code PK "側別代碼，未知與不適用分列"
   }
   incident_revisions ||--o| incident_windows : "事故修訂鍵"
   medical_encounters ||..o{ procedure_sessions : "對應實際就醫"
-  procedures ||--o| procedure_encounters : "處置鍵，定位每次實際處置"
+  h_procedures ||--o| procedure_encounters : "處置版本鍵"
   procedure_sessions ||..o{ procedure_encounters : "由場次回查就醫"
-  procedures ||--o{ procedure_sites : "處置鍵"
+  h_procedures ||--o{ procedure_sites : "處置版本鍵"
 ```
 
 |中文名稱|資料表|完整欄位圖|
@@ -4540,6 +4604,41 @@ erDiagram
 |來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
 |主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
 
+<a id="fig-20r"></a>
+
+### 20r　他保費用採用與複查
+
+給付版本、收據行、就醫與本次採用金額必須可核對。 [欄位](#dict-20r) · [相依](#nf-20r)
+
+```mermaid
+erDiagram
+  direction TB
+  other_insurance_payments["other_insurance_payments　其他保險給付紀錄"]
+  other_payment_expenses["other_payment_expenses　他保給付費用分攤"]
+  review_decisions["review_decisions　審查所涉原決定"]
+  run_expenses["run_expenses　理算認列費用"]
+  run_other_payments["run_other_payments　理算採用他保給付"]
+  run_payment_expenses["run_payment_expenses　他保費用採用明細"] {
+    uuid run_id PK,FK "採用此明細的理算"
+    uuid payment_id PK,FK "原他保給付版本"
+    text receipt_ref PK,FK "原始醫療憑證"
+    integer line_no PK,FK "原費用行"
+    uuid encounter_id PK,FK "本案實際採用的就醫段"
+    numeric receipt_amount  "收據幣別扣抵額核對就醫段"
+    numeric original_amount  "他保幣別扣抵額"
+    numeric recognized  "理算幣別扣抵額"
+  }
+  other_payment_reviews["other_payment_reviews　他保給付複查來源"] {
+    uuid review_id PK,FK "被複查的原決定所屬事項"
+    uuid payment_id PK,FK "觸發複查的首報或更正版本"
+  }
+  run_other_payments ||--o{ run_payment_expenses : "採用此明細的理算"
+  other_payment_expenses ||--o{ run_payment_expenses : "原他保給付版本"
+  run_expenses ||--o{ run_payment_expenses : "採用此明細的理算"
+  review_decisions ||--o{ other_payment_reviews : "被複查的原決定所屬事項"
+  other_insurance_payments ||--o{ other_payment_reviews : "觸發複查的首報或更正版本"
+```
+
 <a id="fig-24"></a>
 
 ### 24　分期與分配
@@ -4899,6 +4998,35 @@ erDiagram
   joint_instruments ||--o{ instrument_copayees : "指定同一工具"
   parties ||--o{ instrument_copayees : "個人或機構"
   evidence_records ||..o{ instrument_copayees : "聯名指定依據"
+```
+
+<a id="fig-26r"></a>
+
+### 26r　銀行逐次退匯
+
+按銀行憑證保存實退日與逐分配本金、利息。整筆沖正與逐次退匯互斥。 [欄位](#dict-26r) · [相依](#nf-26r)
+
+```mermaid
+erDiagram
+  direction TB
+  benefit_allocations["benefit_allocations　給付權利人分配明細"]
+  payouts["payouts　實際付款"]
+  payment_returns["payment_returns　銀行退匯憑證"] {
+    uuid return_id PK "退匯事件鍵供逐筆追查"
+    text payment_ref FK "原實付交易鍵"
+    text return_ref UK "銀行退匯憑證唯一號避免重送"
+    date returned_on  "退回生效日供重算利息"
+    numeric returned_amount  "銀行憑證折算至分配幣別的退回總額供逐行核對"
+  }
+  payment_return_lines["payment_return_lines　退匯分配明細"] {
+    uuid return_id PK,FK "本次銀行退匯"
+    uuid allocation_id PK,FK "原受款分配"
+    numeric principal  "退回本金不含利息"
+    numeric interest  "退回利息不含本金"
+  }
+  payouts ||..o{ payment_returns : "原實付交易鍵"
+  payment_returns ||--o{ payment_return_lines : "本次銀行退匯"
+  benefit_allocations ||--o{ payment_return_lines : "原受款分配"
 ```
 
 <a id="fig-27"></a>
@@ -5273,7 +5401,7 @@ erDiagram
 |[`diagnosis_evidence`](#tbl-diagnosis_evidence)|診斷憑據|[圖 15](#fig-15)|[3NF](#nf-15)|O|10|確認有無尚未歸版的原件|medical / medical|保留配對，兩端不能推得|複合鍵／核對配對|0|
 |[`diagnosis_versions`](#tbl-diagnosis_versions)|診斷版本|[圖 15](#fig-15)|[3NF](#nf-15)|O|10|診斷更正、撤回及證據版本|medical / medical|啟用時保留|多候選鍵／核對粒度|2|
 |[`diagnosis_sources`](#tbl-diagnosis_sources)|診斷版本來源|[圖 15](#fig-15)|[3NF](#nf-15)|O|10|診斷更正、撤回及證據版本|medical / medical|保留配對，兩端不能推得|複合鍵／核對配對|0|
-|[`procedures`](#tbl-procedures)|手術及處置|[圖 15](#fig-15)|[3NF](#nf-15)|O|07|同場次同部位互斥與漏審|medical / medical|可由 `h_procedures` 與異動序列重建業務值|單欄鍵／核對粒度|5|
+|[`procedures`](#tbl-procedures)|手術及處置|[圖 15](#fig-15)|[3NF](#nf-15)|O|07|同場次同部位互斥與漏審|medical / medical|可由 `h_procedures` 與異動序列重建業務值|單欄鍵／核對粒度|3|
 |[`assessments`](#tbl-assessments)|臨床評估|[圖 15](#fig-15)|[3NF](#nf-15)|O|10|量表版本、單項值與採信分開|medical / medical|可由 `h_assessments` 與異動序列重建業務值|單欄鍵／核對粒度|2|
 |[`assessment_metrics`](#tbl-assessment_metrics)|量表指標|[圖 15](#fig-15)|[3NF](#nf-15)|O|10|量表版本、單項值與採信分開|medical / medical|啟用時保留|複合鍵／核對粒度|2|
 |[`assessment_results`](#tbl-assessment_results)|量測結果|[圖 15](#fig-15)|[3NF](#nf-15)|O|10|量表版本、單項值與採信分開|medical / medical|可由 `h_assessment_results` 與異動序列重建業務值|複合鍵／核對配對|1|
@@ -5289,7 +5417,7 @@ erDiagram
 |[`h_medical_encounters`](#tbl-h_medical_encounters)|就醫紀錄歷程|[圖 16h1](#fig-16h1)|[3NF](#nf-16h1)|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
 |[`h_ward_segments`](#tbl-h_ward_segments)|病房區段歷程|[圖 16h1](#fig-16h1)|[3NF](#nf-16h1)|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
 |[`h_item_stays`](#tbl-h_item_stays)|請求項目與住院歷程|[圖 16h1](#fig-16h1)|[3NF](#nf-16h1)|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
-|[`h_procedures`](#tbl-h_procedures)|手術及處置歷程|[圖 16h1](#fig-16h1)|[3NF](#nf-16h1)|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_procedures`](#tbl-h_procedures)|手術及處置歷程|[圖 16h1](#fig-16h1)|[3NF](#nf-16h1)|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|2|
 |[`h_assessments`](#tbl-h_assessments)|臨床評估歷程|[圖 16h1](#fig-16h1)|[3NF](#nf-16h1)|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
 |[`h_assessment_results`](#tbl-h_assessment_results)|量測結果歷程|[圖 16h2](#fig-16h2)|[3NF](#nf-16h2)|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
 |[`h_medical_receipts`](#tbl-h_medical_receipts)|醫療收據歷程|[圖 16h2](#fig-16h2)|[3NF](#nf-16h2)|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
@@ -5312,9 +5440,9 @@ erDiagram
 |[`benefit_election_items`](#tbl-benefit_election_items)|給付選項明細|[圖 18b](#fig-18b)|[3NF](#nf-18b)|O|06|撤回選擇後仍可重播前判|adjudication / coordination|啟用時保留|複合鍵／核對配對|0|
 |[`benefit_elections`](#tbl-benefit_elections)|給付選擇歷程|[圖 18b](#fig-18b)|[3NF](#nf-18b)|O|06|撤回選擇後仍可重播前判|adjudication / coordination|啟用時保留|多候選鍵／核對配對|1|
 |[`other_insurance_coverages`](#tbl-other_insurance_coverages)|其他保險承保資料|[圖 18c](#fig-18c)|[3NF](#nf-18c)|O|11|要保先後與同順位比例|adjudication / coordination|啟用時保留|單欄鍵／核對配對|2|
-|[`other_insurance_payments`](#tbl-other_insurance_payments)|其他保險給付紀錄|[圖 18c](#fig-18c)|[3NF](#nf-18c)|O|08|通報撤銷後重算他保扣抵|adjudication / coordination|啟用時保留|多候選鍵／核對配對|3|
+|[`other_insurance_payments`](#tbl-other_insurance_payments)|其他保險給付紀錄|[圖 18c](#fig-18c)|[3NF](#nf-18c)|O|08|通報撤銷後重算他保扣抵|adjudication / coordination|啟用時保留|多候選鍵／核對配對|4|
 |[`other_payment_evidence`](#tbl-other_payment_evidence)|其他給付憑據|[圖 18c](#fig-18c)|[3NF](#nf-18c)|O|08|通報撤銷後重算他保扣抵|adjudication / coordination|保留配對，兩端不能推得|複合鍵／核對配對|0|
-|[`other_payment_expenses`](#tbl-other_payment_expenses)|他保給付費用分攤|[圖 18c](#fig-18c)|[3NF](#nf-18c)|O|08|通報撤銷後重算他保扣抵|adjudication / medical|啟用時保留|複合鍵／核對配對|0|
+|[`other_payment_expenses`](#tbl-other_payment_expenses)|他保給付費用分攤|[圖 18c](#fig-18c)|[3NF](#nf-18c)|O|08|通報撤銷後重算他保扣抵|adjudication / medical|啟用時保留|複合鍵／核對配對|1|
 |[`external_payment_events`](#tbl-external_payment_events)|他保付款事件|[圖 18d](#fig-18d)|[3NF](#nf-18d)|O|08|通報撤銷後重算他保扣抵|adjudication / coordination|保留事件順序與當時內容|多候選鍵／核對粒度|1|
 |[`claim_calculations`](#tbl-claim_calculations)|理賠理算|[圖 19](#fig-19)|[3NF](#nf-19)|K|重算|保留原輸入、知識截點及調整|adjudication|保留業務紀錄|單欄鍵／核對配對|32|
 |[`run_basis_dates`](#tbl-run_basis_dates)|理算基準日|[圖 19](#fig-19)|[3NF](#nf-19)|K|重算|保留原輸入、知識截點及調整|adjudication|保留業務紀錄|複合鍵／核對配對|0|
@@ -5340,11 +5468,11 @@ erDiagram
 |[`calculation_items`](#tbl-calculation_items)|理算明細|[圖 20](#fig-20)|[3NF](#nf-20)|K|重算|保留原輸入、知識截點及調整|adjudication|保留業務紀錄|複合鍵／核對粒度|3|
 |[`calculation_prior_awards`](#tbl-calculation_prior_awards)|理算引用的其他項目核定|[圖 20](#fig-20)|[3NF](#nf-20)|K|改判|輕重度差額與獨立給付分流|adjudication|保留配對，兩端不能推得|複合鍵，另查條件唯一性／核對配對|0|
 |[`calculation_adjustments`](#tbl-calculation_adjustments)|理算調整|[圖 20](#fig-20)|[3NF](#nf-20)|K|重算|保留原輸入、知識截點及調整|adjudication|保留業務紀錄|複合鍵／核對粒度|0|
-|[`run_expenses`](#tbl-run_expenses)|理算認列費用|[圖 20](#fig-20)|[3NF](#nf-20)|O|08|原收據跨段就醫及逐行認列|adjudication / medical|啟用時保留|複合鍵／核對配對|0|
+|[`run_expenses`](#tbl-run_expenses)|理算認列費用|[圖 20](#fig-20)|[3NF](#nf-20)|O|08|原收據跨段就醫及逐行認列|adjudication / medical|啟用時保留|複合鍵／核對配對|1|
 |[`benefit_eligibility_periods`](#tbl-benefit_eligibility_periods)|持續給付資格期間|[圖 20](#fig-20)|[3NF](#nf-20)|K|10|資格中斷重算與屆滿生存|adjudication|保留業務紀錄|複合鍵／核對粒度|0|
 |[`run_limits`](#tbl-run_limits)|理算限額用量|[圖 20](#fig-20)|[3NF](#nf-20)|K|09|保留轉正式時不得重扣|adjudication|保留業務紀錄|複合鍵／核對配對|0|
 |[`limit_bases`](#tbl-limit_bases)|限額分攤依據|[圖 20](#fig-20)|[3NF](#nf-20)|K|09|保留轉正式時不得重扣|adjudication|保留業務紀錄|複合鍵／核對配對|0|
-|[`run_other_payments`](#tbl-run_other_payments)|理算採用他保給付|[圖 20a](#fig-20a)|[3NF](#nf-20a)|O|08|通報撤銷後重算他保扣抵|adjudication / coordination|啟用時保留|複合鍵／核對配對|0|
+|[`run_other_payments`](#tbl-run_other_payments)|理算採用他保給付|[圖 20a](#fig-20a)|[3NF](#nf-20a)|O|08|通報撤銷後重算他保扣抵|adjudication / coordination|啟用時保留|複合鍵／核對配對|1|
 |[`coordination_shares`](#tbl-coordination_shares)|跨契約責任分攤|[圖 20a](#fig-20a)|[3NF](#nf-20a)|O|11|要保先後與同順位比例|adjudication / coordination|啟用時保留|複合鍵／核對配對|0|
 |[`calculation_steps`](#tbl-calculation_steps)|理算運算步驟|[圖 20a](#fig-20a)|[3NF](#nf-20a)|K|08|先後次序會改變給付金額|adjudication|保留業務紀錄|複合鍵／核對配對|2|
 |[`step_operands`](#tbl-step_operands)|理算運算元|[圖 20a](#fig-20a)|[3NF](#nf-20a)|K|08|同一位置可能需原值或前步結果|adjudication|保留業務紀錄|複合鍵／核對配對|0|
@@ -5379,10 +5507,12 @@ erDiagram
 |[`premium_waivers`](#tbl-premium_waivers)|保費豁免|[圖 23](#fig-23)|[3NF](#nf-23)|O|豁免|應豁免與實際執行分開|entitlement / finance|啟用時保留|複合鍵／核對粒度|1|
 |[`waiver_events`](#tbl-waiver_events)|豁免狀態異動|[圖 23](#fig-23)|[3NF](#nf-23)|O|豁免|應豁免與實際執行分開|entitlement / finance|保留事件順序與當時內容|複合鍵／核對配對|0|
 |[`fund_redemptions`](#tbl-fund_redemptions)|基金贖回|[圖 23](#fig-23)|[3NF](#nf-23)|O|贖回|未見贖回條款，確認交易系統是否已完整留存|entitlement / finance|啟用時保留|單欄鍵／核對粒度|0|
+|[`run_payment_expenses`](#tbl-run_payment_expenses)|他保費用採用明細|[圖 20r](#fig-20r)|[3NF](#nf-20r)|O|[反證](#pc18)|同一收據行分配到多段就醫時，保留他保與本案各自幣別的採用額。|adjudication / medical|保留逐筆依據|依候選鍵核對粒度|0|
+|[`other_payment_reviews`](#tbl-other_payment_reviews)|他保給付複查來源|[圖 20r](#fig-20r)|[3NF](#nf-20r)|O|[反證](#pc18)|一件複查可由多個他保版本觸發，差額按複查只列一次。|adjudication / coordination|保留逐筆依據|依候選鍵核對粒度|0|
 |[`benefit_installments`](#tbl-benefit_installments)|保險給付期次|[圖 24](#fig-24)|[3NF](#nf-24)|K|移轉|分清原權利、期別與未付差額|entitlement|保留業務紀錄|多候選鍵／核對配對|3|
 |[`installment_checks`](#tbl-installment_checks)|期次專項查證|[圖 24](#fig-24)|[3NF](#nf-24)|K|查核|記錄核賠及各期採用的查核|entitlement|保留配對，兩端不能推得|複合鍵／核對配對|0|
 |[`installment_events`](#tbl-installment_events)|期次付款管制|[圖 24](#fig-24)|[3NF](#nf-24)|K|移轉|分清原權利、期別與未付差額|entitlement|保留事件順序與當時內容|複合鍵／核對配對|0|
-|[`benefit_allocations`](#tbl-benefit_allocations)|給付權利人分配明細|[圖 24](#fig-24)|[3NF](#nf-24)|K|移轉|分清原權利、期別與未付差額|entitlement|保留業務紀錄|多候選鍵／核對配對|8|
+|[`benefit_allocations`](#tbl-benefit_allocations)|給付權利人分配明細|[圖 24](#fig-24)|[3NF](#nf-24)|K|移轉|分清原權利、期別與未付差額|entitlement|保留業務紀錄|多候選鍵／核對配對|9|
 |[`settlement_adjustments`](#tbl-settlement_adjustments)|給付結算調整|[圖 24](#fig-24)|[3NF](#nf-24)|K|結算|核准餘額與後續付款分開|settlement|保留業務紀錄|複合鍵／核對粒度|2|
 |[`late_interest_calculations`](#tbl-late_interest_calculations)|遲延利息理算|[圖 25](#fig-25)|[3NF](#nf-25)|K|利息|停計、部分付款與溢息返還|settlement|保留業務紀錄|多候選鍵／核對配對|3|
 |[`interest_suspensions`](#tbl-interest_suspensions)|停計期間|[圖 25](#fig-25)|[3NF](#nf-25)|K|利息|停計、部分付款與溢息返還|settlement|保留業務紀錄|複合鍵／核對配對|0|
@@ -5397,13 +5527,15 @@ erDiagram
 |[`payment_instructions`](#tbl-payment_instructions)|付款指示|[圖 26](#fig-26)|[3NF](#nf-26)|K|匯款|合併、拆付、失敗與退匯|payment|保留業務紀錄|多候選鍵／核對粒度|5|
 |[`instruction_lines`](#tbl-instruction_lines)|付款指示明細|[圖 26](#fig-26)|[3NF](#nf-26)|K|匯款|合併、拆付、失敗與退匯|payment|保留指示分項，總額無法拆回|複合鍵／核對配對|1|
 |[`payment_events`](#tbl-payment_events)|付款狀態異動|[圖 26](#fig-26)|[3NF](#nf-26)|K|匯款|合併、拆付、失敗與退匯|payment|保留事件順序與當時內容|複合鍵／核對粒度|0|
-|[`payouts`](#tbl-payouts)|實際付款|[圖 26](#fig-26)|[3NF](#nf-26)|K|匯款|合併、拆付、失敗與退匯|payment|保留業務紀錄|多候選鍵／核對配對|2|
+|[`payouts`](#tbl-payouts)|實際付款|[圖 26](#fig-26)|[3NF](#nf-26)|K|匯款|合併、拆付、失敗與退匯|payment|保留業務紀錄|多候選鍵／核對配對|3|
 |[`payout_lines`](#tbl-payout_lines)|實付明細|[圖 26](#fig-26)|[3NF](#nf-26)|K|匯款|合併、拆付、失敗與退匯|payment|保留實付歸屬，總額無法拆回|複合鍵／核對配對|3|
 |[`payout_reversals`](#tbl-payout_reversals)|付款沖正|[圖 26](#fig-26)|[3NF](#nf-26)|K|匯款|合併、拆付、失敗與退匯|payment|保留業務紀錄|多候選鍵／核對粒度|0|
 |[`interest_returns`](#tbl-interest_returns)|溢付利息收回|[圖 26](#fig-26)|[3NF](#nf-26)|K|利息|停計、部分付款與溢息返還|settlement|保留業務紀錄|單欄鍵／核對粒度|0|
 |[`payout_effects`](#tbl-payout_effects)|實付引致承保效力異動|[圖 26a](#fig-26a)|[3NF](#nf-26a)|O|10|區分核定生效與實付生效|payment / extensions|保留配對，兩端不能推得|複合鍵／核對配對|0|
 |[`joint_instruments`](#tbl-joint_instruments)|聯名支付工具|[圖 26b](#fig-26b)|[3NF](#nf-26b)|K|[反證](#pc18)|每一聯名指示登錄一次，首位收款人沿用付款指示。|payment|保留業務紀錄|多候選鍵／核對粒度|1|
 |[`instrument_copayees`](#tbl-instrument_copayees)|共同收款人|[圖 26b](#fig-26b)|[3NF](#nf-26b)|K|[反證](#pc18)|每位額外具名人一列，不配置付款金額。|payment|保留業務紀錄|複合鍵／核對配對|0|
+|[`payment_returns`](#tbl-payment_returns)|銀行退匯憑證|[圖 26r](#fig-26r)|[3NF](#nf-26r)|K|[反證](#pc18)|同一實付可多次退回，銀行交易不拆單。|payment|保留逐筆依據|依候選鍵核對粒度|1|
+|[`payment_return_lines`](#tbl-payment_return_lines)|退匯分配明細|[圖 26r](#fig-26r)|[3NF](#nf-26r)|K|[反證](#pc18)|每筆退匯按原始分配還原本金和利息。|payment|保留逐筆依據|依候選鍵核對粒度|0|
 |[`claim_recoveries`](#tbl-claim_recoveries)|理賠回收|[圖 27](#fig-27)|[3NF](#nf-27)|K|追收|追收來源、回款及解除逐筆核對|recovery|保留業務紀錄|單欄鍵／核對配對|3|
 |[`decision_recoveries`](#tbl-decision_recoveries)|改判追收|[圖 27](#fig-27)|[3NF](#nf-27)|K|追收|追收來源、回款及解除逐筆核對|recovery|保留配對，兩端不能推得|單欄鍵／核對配對|0|
 |[`recovery_sources`](#tbl-recovery_sources)|追收來源|[圖 27](#fig-27)|[3NF](#nf-27)|K|追收|追收來源、回款及解除逐筆核對|recovery|保留業務紀錄|複合鍵／核對配對|1|
@@ -5417,7 +5549,7 @@ erDiagram
 |[`replay_attempts`](#tbl-replay_attempts)|核賠重算驗證|[圖 27r](#fig-27r)|[3NF](#nf-27r)|K|[反證](#pc18)|保留成功、原件缺失與重算不符的每次紀錄。|claim|保留業務紀錄|單欄鍵／核對配對|0|
 |[`review_cases`](#tbl-review_cases)|審查事項|[圖 28](#fig-28)|[3NF](#nf-28)|K|申覆|原判、維持與取代皆留痕|claim|保留業務紀錄|單欄鍵／核對粒度|3|
 |[`review_evidence`](#tbl-review_evidence)|審查憑據|[圖 28](#fig-28)|[3NF](#nf-28)|K|申覆|原判、維持與取代皆留痕|claim|保留配對，兩端不能推得|複合鍵／核對配對|0|
-|[`review_decisions`](#tbl-review_decisions)|審查所涉原決定|[圖 28](#fig-28)|[3NF](#nf-28)|K|申覆|原判、維持與取代皆留痕|claim|保留配對，兩端不能推得|單欄鍵／核對配對|1|
+|[`review_decisions`](#tbl-review_decisions)|審查所涉原決定|[圖 28](#fig-28)|[3NF](#nf-28)|K|申覆|原判、維持與取代皆留痕|claim|保留配對，兩端不能推得|單欄鍵／核對配對|2|
 |[`review_outcomes`](#tbl-review_outcomes)|審查結論|[圖 28](#fig-28)|[3NF](#nf-28)|K|申覆|原判、維持與取代皆留痕|claim|保留業務紀錄|單欄鍵／核對配對|0|
 
 
@@ -7920,14 +8052,14 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 保留事故原始時間精度，同次治療可有多個處置及多個部位。
 
-僅新增。PK `(procedure_id)`
+僅新增。PK `(change_id)`
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `procedure_id` | `uuid` | 是 | 處置鍵，定位每次實際處置 |
+| `change_id` | `uuid` | 是 | 處置版本鍵，固定當次場次 |
 | `session_id` | `uuid` | 是 | 由場次回查就醫 |
 
-- `(procedure_id)` → [`procedures` 手術及處置](#tbl-procedures)
+- `(change_id)` → [`h_procedures` 手術及處置歷程](#tbl-h_procedures)
 - `(session_id)` → [`procedure_sessions` 診療場次](#tbl-procedure_sessions)
 
 <a id="tbl-procedure_sites"></a>
@@ -7936,15 +8068,15 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 保留事故原始時間精度，同次治療可有多個處置及多個部位。
 
-僅新增。PK `(procedure_id, site_code, side_code)`
+僅新增。PK `(change_id, site_code, side_code)`
 
 |欄位|型別|必填|用途與必要性|
 |---|---|---|---|
-| `procedure_id` | `uuid` | 是 | 處置鍵 |
+| `change_id` | `uuid` | 是 | 處置版本鍵 |
 | `site_code` | `text` | 是 | 解剖部位代碼 |
 | `side_code` | `text` | 是 | 側別代碼，未知與不適用分列 |
 
-- `(procedure_id)` → [`procedures` 手術及處置](#tbl-procedures)
+- `(change_id)` → [`h_procedures` 手術及處置歷程](#tbl-h_procedures)
 
 <a id="dict-16"></a>
 
@@ -9682,6 +9814,40 @@ BR-60　逐次記錄通道及實際發送時刻。
 
 - `(decision_id)` → `claim_decisions(decision_id)`
 
+<a id="dict-20r"></a>
+
+### 20r　他保費用採用與複查
+
+給付版本、收據行、就醫與本次採用金額必須可核對。
+
+<a id="tbl-run_payment_expenses"></a>
+
+#### `run_payment_expenses`　他保費用採用明細
+
+同一收據行分配到多段就醫時，保留他保與本案各自幣別的採用額。 僅新增。候選鍵 (run_id, payment_id, receipt_ref, line_no, encounter_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`run_id`|`uuid`|是|採用此明細的理算|run_other_payments.run_id, run_expenses.run_id|
+|`payment_id`|`uuid`|是|原他保給付版本|run_other_payments.payment_id, other_payment_expenses.payment_id|
+|`receipt_ref`|`text`|是|原始醫療憑證|other_payment_expenses.receipt_ref, run_expenses.receipt_ref|
+|`line_no`|`integer`|是|原費用行|other_payment_expenses.line_no, run_expenses.line_no|
+|`encounter_id`|`uuid`|是|本案實際採用的就醫段|run_expenses.encounter_id|
+|`receipt_amount`|`numeric(22,4)`|是|收據幣別扣抵額核對就醫段|—|
+|`original_amount`|`numeric(22,4)`|是|他保幣別扣抵額|—|
+|`recognized`|`numeric(22,4)`|是|理算幣別扣抵額|—|
+
+<a id="tbl-other_payment_reviews"></a>
+
+#### `other_payment_reviews`　他保給付複查來源
+
+一件複查可由多個他保版本觸發，差額按複查只列一次。 僅新增。候選鍵 (review_id, payment_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`review_id`|`uuid`|是|被複查的原決定所屬事項|review_decisions.review_id|
+|`payment_id`|`uuid`|是|觸發複查的首報或更正版本|other_insurance_payments.payment_id|
+
 <a id="dict-24"></a>
 
 ### 24　分期與分配
@@ -10136,6 +10302,39 @@ BR-52　單一付款指示的全體具名收款人共用同一實付。
 |`party_id`|`uuid`|是|個人或機構|parties.party_id|
 |`role_code`|`text`|是|收款身分|—|
 |`evidence_id`|`uuid`|是|聯名指定依據|evidence_records.evidence_id|
+
+<a id="dict-26r"></a>
+
+### 26r　銀行逐次退匯
+
+按銀行憑證保存實退日與逐分配本金、利息。整筆沖正與逐次退匯互斥。
+
+<a id="tbl-payment_returns"></a>
+
+#### `payment_returns`　銀行退匯憑證
+
+同一實付可多次退回，銀行交易不拆單。 僅新增。候選鍵 (return_id)、(return_ref)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`return_id`|`uuid`|是|退匯事件鍵供逐筆追查|—|
+|`payment_ref`|`text`|是|原實付交易鍵|payouts.payment_ref|
+|`return_ref`|`text`|是|銀行退匯憑證唯一號避免重送|—|
+|`returned_on`|`date`|是|退回生效日供重算利息|—|
+|`returned_amount`|`numeric(22,4)`|是|銀行憑證折算至分配幣別的退回總額供逐行核對|—|
+
+<a id="tbl-payment_return_lines"></a>
+
+#### `payment_return_lines`　退匯分配明細
+
+每筆退匯按原始分配還原本金和利息。 僅新增。候選鍵 (return_id, allocation_id)。
+
+|欄位|型別|必填|用途與必要性|參照|
+|---|---|---|---|---|
+|`return_id`|`uuid`|是|本次銀行退匯|payment_returns.return_id|
+|`allocation_id`|`uuid`|是|原受款分配|benefit_allocations.allocation_id|
+|`principal`|`numeric(22,4)`|是|退回本金不含利息|—|
+|`interest`|`numeric(22,4)`|是|退回利息不含本金|—|
 
 <a id="dict-27"></a>
 
@@ -10815,8 +11014,8 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |---|---|---|---|
 | `incident_windows`　事故時間區間 | (revision_id) | started_at, ended_at, zone_name | BR-32 依約通過 |
 | `procedure_sessions`　診療場次 | (session_id) 或 (encounter_id, session_no) | 全為主屬性 | BR-32 依約通過 |
-| `procedure_encounters`　處置場次歸屬 | (procedure_id) | session_id | BR-32 依約通過 |
-| `procedure_sites`　處置部位 | (procedure_id, site_code, side_code) | 全為主屬性 | BR-32 依約通過 |
+| `procedure_encounters`　處置場次歸屬 | (change_id) | session_id | BR-32 依約通過 |
+| `procedure_sites`　處置部位 | (change_id, site_code, side_code) | 全為主屬性 | BR-32 依約通過 |
 
 <a id="nf-16"></a>
 
@@ -11082,6 +11281,17 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 | `waiver_events`　豁免狀態異動 | (benefit_id, premium_ref, starts_on, effective_on) | state_code, evidence_id | BR-21 依約通過 |
 | `fund_redemptions`　基金贖回 | (trade_ref) | decision_id, fund_ref, valuation_on, units, proceeds | BR-06 依約通過 |
 
+<a id="nf-20r"></a>
+
+### 20r　他保費用採用與複查
+
+依照本節粒度，候選鍵各自決定所有非鍵欄，未假設其他非平凡決定項。只有鍵欄時無非主屬性。
+
+|表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
+|---|---|---|---|
+|[`run_payment_expenses`](#tbl-run_payment_expenses)　他保費用採用明細|(run_id, payment_id, receipt_ref, line_no, encounter_id)|receipt_amount, original_amount, recognized|上述相依下符合 3NF|
+|[`other_payment_reviews`](#tbl-other_payment_reviews)　他保給付複查來源|(review_id, payment_id)|無|上述相依下符合 3NF|
+
 <a id="nf-24"></a>
 
 ### 24　分期與分配
@@ -11150,6 +11360,17 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |---|---|---|---|
 |`joint_instruments`　聯名支付工具|(instruction_id)、(instrument_ref)|primary_role|符合 3NF|
 |`instrument_copayees`　共同收款人|(instruction_id, party_id)|role_code, evidence_id|符合 3NF|
+
+<a id="nf-26r"></a>
+
+### 26r　銀行逐次退匯
+
+依照本節粒度，候選鍵各自決定所有非鍵欄，未假設其他非平凡決定項。只有鍵欄時無非主屬性。
+
+|表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
+|---|---|---|---|
+|[`payment_returns`](#tbl-payment_returns)　銀行退匯憑證|(return_id)、(return_ref)|payment_ref, returned_on, returned_amount|上述相依下符合 3NF|
+|[`payment_return_lines`](#tbl-payment_return_lines)　退匯分配明細|(return_id, allocation_id)|principal, interest|上述相依下符合 3NF|
 
 <a id="nf-27"></a>
 
@@ -12626,23 +12847,7 @@ create table medical.procedure_sessions (
  unique (encounter_id,session_no), check (session_no>0)
 );
 
--- @module medical
-create table medical.procedure_encounters (
- procedure_id uuid not null,
- session_id uuid not null,
- primary key (procedure_id),
- foreign key (procedure_id) references procedures (procedure_id),
- foreign key (session_id) references procedure_sessions (session_id)
-);
 
--- @module medical
-create table medical.procedure_sites (
- procedure_id uuid not null,
- site_code text not null check (btrim(site_code)<>''),
- side_code text not null check (btrim(side_code)<>''),
- primary key (procedure_id,site_code,side_code),
- foreign key (procedure_id) references procedures (procedure_id)
-);
 
 -- @module medical
 create table medical.medical_receipts (
@@ -14684,12 +14889,49 @@ select revision_id, incident_id, effective_on, recorded_at,
        lead(recorded_at) over (partition by incident_id order by recorded_at) as known_until
 from incident_revisions;
 
+-- 26r 銀行逐次退匯 · payment_returns　銀行退匯憑證
+create table payment.payment_returns (
+  return_id uuid not null,
+  payment_ref text not null check (btrim(payment_ref)<>''),
+  return_ref text not null check (btrim(return_ref)<>''),
+  returned_on date not null,
+  returned_amount numeric(22,4) not null,
+  primary key (return_id),
+  unique (return_ref),
+  foreign key (payment_ref) references payouts (payment_ref) on delete restrict,
+  check (isfinite(returned_on) and returned_amount>0 and returned_amount<'NaN'::numeric)
+);
+
+-- 26r 銀行逐次退匯 · payment_return_lines　退匯分配明細
+create table payment.payment_return_lines (
+  return_id uuid not null,
+  allocation_id uuid not null,
+  principal numeric(22,4) not null,
+  interest numeric(22,4) not null,
+  primary key (return_id, allocation_id),
+  foreign key (return_id) references payment_returns (return_id) on delete restrict,
+  foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
+  check (principal>=0 and interest>=0 and principal+interest>0 and principal+interest<'NaN'::numeric)
+);
+
+
+create index ix_returns_payment15 on payment_returns (payment_ref);
 create view v_payment_parts as
-select l.payment_ref,l.allocation_id,p.paid_on,l.settled_amount-i.interest_amount as principal_paid,
-       i.interest_amount as interest_paid,r.reversed_on
-from payout_lines l join payouts p using(payment_ref)
-join instruction_lines i on i.instruction_id=p.instruction_id and i.allocation_id=l.allocation_id
-left join payout_reversals r using(payment_ref);
+with base as (
+ select l.payment_ref,l.allocation_id,p.paid_on,l.settled_amount-i.interest_amount principal_paid,
+ i.interest_amount interest_paid,r.reversed_on
+ from payout_lines l join payouts p using(payment_ref)
+ join instruction_lines i on i.instruction_id=p.instruction_id and i.allocation_id=l.allocation_id
+ left join payout_reversals r using(payment_ref)
+), slices as (
+ select h.payment_ref,t.allocation_id,h.returned_on,t.principal,t.interest
+ from payment_returns h join payment_return_lines t using(return_id))
+select b.payment_ref,b.allocation_id,b.paid_on,b.principal_paid-coalesce(s.principal,0) principal_paid,
+ b.interest_paid-coalesce(s.interest,0) interest_paid,b.reversed_on
+from base b left join (select payment_ref,allocation_id,sum(principal) principal,sum(interest) interest
+ from slices group by payment_ref,allocation_id) s using(payment_ref,allocation_id)
+union all select b.payment_ref,b.allocation_id,b.paid_on,s.principal,s.interest,s.returned_on
+ from base b join slices s using(payment_ref,allocation_id);
 
 create view v_allocation_posted as
 with parts as (
@@ -14964,7 +15206,7 @@ begin
            where x.allocation_id=aid and x.adjustment_ref=new.adjustment_ref) then
            raise exception 'Unlinked revision';
         end if;
-    elsif tg_table_name in ('payout_lines','payout_reversals') then
+    elsif tg_table_name in ('payout_lines','payout_reversals','payment_returns') then
         select instruction_id into strict inst from payouts where payment_ref=new.payment_ref;
     else
         inst := new.instruction_id;
@@ -15685,7 +15927,7 @@ begin
             join benefit_installments i using(installment_id) join awarded_benefits b using(benefit_id)
             join v_allocation_versions original on original.allocation_decision_id=b.allocation_decision_id
             join claim_calculations old_run on old_run.run_id=original.run_id
-            join v_payment_parts p on p.allocation_id=s.allocation_id and p.payment_ref=s.payment_ref
+            join v_payment_parts p on p.reversed_on is null and p.allocation_id=s.allocation_id and p.payment_ref=s.payment_ref
             where s.recovery_id=rid and (old_run.review_unit_id<>r.review_unit_id or original.decided_at>=d.decided_at
              or exists(select 1 from payout_reversals z where z.payment_ref=s.payment_ref)
              or (select sum(y.amount) from recovery_sources y where y.payment_ref=s.payment_ref
@@ -17097,7 +17339,7 @@ begin
   join benefit_allocations a using(allocation_id) join benefit_installments i using(installment_id)
   join awarded_benefits b using(benefit_id)
   where l.payment_ref=new.payment_ref and l.allocation_id=new.allocation_id
-  and p.paid_on<=new.effective_on and not exists(select 1 from payout_reversals z where z.payment_ref=l.payment_ref);
+  and p.paid_on<=new.effective_on and exists(select 1 from v_payment_parts v where v.payment_ref=l.payment_ref and v.allocation_id=l.allocation_id and v.reversed_on is null and v.principal_paid>0);
  else k:=new.decision_id;
  end if;
  if not exists(select 1 from claim_decisions d join claim_calculations r using(run_id)
@@ -18194,6 +18436,54 @@ create view claim.v_related_policies25 with (security_invoker=true) as
  select policy_id,policy_id from policies
  union select r.a,e.b from reached r join edge e on e.a=r.b)
  select a as origin_id,b as related_id from reached;
+-- @module medical
+create table medical.procedure_encounters (
+ change_id uuid not null,
+ session_id uuid not null,
+ primary key (change_id),
+ foreign key (change_id) references h_procedures (change_id) deferrable initially deferred,
+ foreign key (session_id) references procedure_sessions (session_id)
+);
+-- @module medical
+create table medical.procedure_sites (
+ change_id uuid not null,
+ site_code text not null check (btrim(site_code)<>''),
+ side_code text not null check (btrim(side_code)<>''),
+ primary key (change_id,site_code,side_code),
+ foreign key (change_id) references h_procedures (change_id) deferrable initially deferred
+);
+-- 20r 他保費用採用與複查 · run_payment_expenses　他保費用採用明細
+-- @module medical
+create table adjudication.run_payment_expenses (
+  run_id uuid not null,
+  payment_id uuid not null,
+  receipt_ref text not null check (btrim(receipt_ref)<>''),
+  line_no integer not null,
+  encounter_id uuid not null,
+  receipt_amount numeric(22,4) not null,
+  original_amount numeric(22,4) not null,
+  recognized numeric(22,4) not null,
+  primary key (run_id, payment_id, receipt_ref, line_no, encounter_id),
+  foreign key (run_id, payment_id) references run_other_payments (run_id, payment_id) on delete restrict,
+  foreign key (payment_id, receipt_ref, line_no) references other_payment_expenses (payment_id, receipt_ref, line_no) on delete restrict,
+  foreign key (run_id, receipt_ref, line_no, encounter_id) references run_expenses (run_id, receipt_ref, line_no, encounter_id) on delete restrict,
+  check (receipt_amount>0 and receipt_amount<'NaN'::numeric and original_amount>0 and original_amount<'NaN'::numeric and recognized>0 and recognized<'NaN'::numeric)
+);
+
+-- 20r 他保費用採用與複查 · other_payment_reviews　他保給付複查來源
+-- @module coordination
+create table adjudication.other_payment_reviews (
+  review_id uuid not null,
+  payment_id uuid not null,
+  primary key (review_id, payment_id),
+  foreign key (review_id) references review_decisions (review_id) on delete restrict,
+  foreign key (payment_id) references other_insurance_payments (payment_id) on delete restrict
+);
+
+create view opt_api.other_payment_reviews with (security_invoker=true) as select * from adjudication.other_payment_reviews offset 0;
+create view opt_api.run_payment_expenses with (security_invoker=true) as select * from adjudication.run_payment_expenses offset 0;
+create index ix_external_expense15 on other_payment_expenses (receipt_ref,line_no,payment_id);
+create index ix_item_receipt15 on h_item_receipt_lines (receipt_ref,line_no,item_id);
 create view claim.v_unit_edges23 with (security_invoker=true) as
  with pools as (
  select r.review_unit_id,'L' k,l.account_ref ref from claim_calculations r join run_limits l using(run_id)
@@ -18284,6 +18574,10 @@ create view claim.v_impacted_units23 with (security_invoker=true) as
  union select 'CHANGE',w.change_id,r.review_unit_id from h_ward_segments w join benefit_event_encounters g using(encounter_id)
  join run_event_groups a using(event_group_id) join claim_calculations r using(run_id)
 -- END MED22
+ union select 'RETURN',x.return_id,r.review_unit_id from payment_return_lines x
+ join benefit_allocations b using(allocation_id) join benefit_installments i using(installment_id)
+ join awarded_benefits w using(benefit_id) join allocation_decisions a using(allocation_decision_id)
+ join claim_decisions d on d.decision_id=a.claim_decision_id join claim_calculations r on r.run_id=d.run_id
  union select 'REVERSAL',p.instruction_id,r.review_unit_id from payout_reversals x join payouts p using(payment_ref)
  join payout_lines l using(payment_ref) join benefit_allocations b using(allocation_id)
  join benefit_installments i using(installment_id) join awarded_benefits w using(benefit_id)
@@ -18291,6 +18585,17 @@ create view claim.v_impacted_units23 with (security_invoker=true) as
  join claim_calculations r on r.run_id=d.run_id
  union select 'REVISION',d.decision_id,r.review_unit_id from claim_decisions d join claim_calculations r using(run_id)
  where d.prior_decision_id is not null
+ union select 'OTHER',n.payment_id,r.review_unit_id from opt_api.other_insurance_payments n
+ join opt_api.other_insurance_payments p on p.external_event_id=n.external_event_id and p.recorded_at<=n.recorded_at
+ join opt_api.other_payment_expenses m on m.payment_id=p.payment_id
+ join opt_api.run_expenses x on x.receipt_ref=m.receipt_ref and x.line_no=m.line_no
+ join claim_calculations r on r.run_id=x.run_id
+-- BEGIN MED22
+ union select 'OTHER',n.payment_id,u.review_unit_id from opt_api.other_insurance_payments n
+ join opt_api.other_payment_expenses m on m.payment_id=n.payment_id
+ join h_item_receipt_lines l on l.receipt_ref=m.receipt_ref and l.line_no=m.line_no
+ join h_item_review_units u using(item_id)
+-- END MED22
  union select 'OTHER',n.payment_id,r.review_unit_id from opt_api.other_insurance_payments n
  join opt_api.other_insurance_payments p on p.external_event_id=n.external_event_id and p.recorded_at<n.recorded_at
  join opt_api.run_other_payments x on x.payment_id=p.payment_id join claim_calculations r on r.run_id=x.run_id
@@ -18335,10 +18640,10 @@ create view claim.v_unrouted23 with (security_invoker=true) as
  union all select 'ENROLLMENT',enrollment_id from group_enrollments
  union all select 'COMPLETENESS',completeness_id from completeness_assessments
  union all select 'DEADLINE',deadline_id from claim_deadlines
+ union all select 'RETURN',return_id from payment_returns
  union all select 'REVERSAL',p.instruction_id from payout_reversals x join payouts p using(payment_ref)
  union all select 'REVISION',decision_id from claim_decisions where prior_decision_id is not null
- union all select 'OTHER',n.payment_id from opt_api.other_insurance_payments n where exists(
- select 1 from opt_api.other_insurance_payments p where p.external_event_id=n.external_event_id and p.recorded_at<n.recorded_at)
+ union all select 'OTHER',payment_id from opt_api.other_insurance_payments
  union all select 'HOLD',hold_id from opt_api.limit_holds)
  select e.* from events e where not exists(select 1 from v_candidates23 c where c.kind=e.kind and c.event_id=e.event_id);
 
@@ -18372,7 +18677,8 @@ create view claim.v_review_deltas22 with (security_invoker=true) as
  end as entitlement_change
  from review_decisions r join claim_decisions d using(decision_id)
  left join review_outcomes o using(review_id) left join claim_decisions n on n.decision_id=o.replacement_id
- where exists(select 1 from change_reviews x where x.review_id=r.review_id);
+ where exists(select 1 from change_reviews x where x.review_id=r.review_id)
+ or exists(select 1 from opt_api.other_payment_reviews x where x.review_id=r.review_id);
 create trigger apply22 after insert on h_parties for each row execute function project22('party','parties','VERSIONED','party_id');
 create trigger guard22 before insert or update or delete on parties for each row execute function projection_guard22();
 create trigger apply22 after insert on h_persons for each row execute function project22('party','persons','VERSIONED','party_id');
@@ -18428,6 +18734,119 @@ create trigger apply22 after insert on h_receipt_line_encounters for each row ex
 create trigger guard22 before insert or update or delete on receipt_line_encounters for each row execute function projection_guard22();
 create trigger apply22 after insert on h_item_receipt_lines for each row execute function project22('medical','item_receipt_lines','LINK','item_id,receipt_ref,line_no');
 create trigger guard22 before insert or update or delete on item_receipt_lines for each row execute function projection_guard22();
+
+
+
+create function guard_returns15() returns trigger language plpgsql set search_path from current as $$
+declare h record;
+begin
+ if tg_table_name='payout_reversals' then
+  if exists(select 1 from payment_returns where payment_ref=new.payment_ref or return_ref=new.reversal_ref)
+  then raise exception 'Already returned in parts'; end if;
+  return new;
+ end if;
+ select * into strict h from payment_returns where return_id=new.return_id;
+ if not exists(select 1 from payouts p where p.payment_ref=h.payment_ref and p.paid_on<=h.returned_on)
+ or exists(select 1 from payout_reversals where payment_ref=h.payment_ref or reversal_ref=h.return_ref)
+ or h.returned_amount is distinct from (select sum(principal+interest) from payment_return_lines where return_id=h.return_id)
+ or exists(select 1 from payment_return_lines x where x.return_id=h.return_id and
+  not exists(select 1 from v_payment_parts b where b.payment_ref=h.payment_ref and b.allocation_id=x.allocation_id
+   and b.reversed_on is null and b.interest_paid>=0 and b.principal_paid>=0
+   and b.principal_paid>=(select coalesce(sum(amount),0) from recovery_sources where payment_ref=b.payment_ref and allocation_id=b.allocation_id)
+      -(select coalesce(sum(amount),0) from recovery_releases where payment_ref=b.payment_ref and allocation_id=b.allocation_id)))
+ then raise exception 'Unmatched return or amount exceeds available payment'; end if;
+ return new;
+end;
+$$;
+create constraint trigger return_check after insert on payment_returns deferrable initially deferred for each row execute function guard_returns15();
+create constraint trigger return_line_check after insert on payment_return_lines deferrable initially deferred for each row execute function guard_returns15();
+create constraint trigger full_check after insert on payout_reversals deferrable initially deferred for each row execute function guard_returns15();
+create function return_gate15() returns trigger language plpgsql set search_path from current as $$
+begin
+ if exists(select 1 from benefit_allocations a join benefit_installments i using(installment_id)
+  join awarded_benefits b using(benefit_id) join v_allocation_versions d using(allocation_decision_id)
+  join claim_calculations r using(run_id) where a.allocation_id=new.allocation_id
+  and (select state_code from review_unit_events where review_unit_id=r.review_unit_id
+       order by event_no desc limit 1) in ('CLOSED','NOT_APPLICABLE'))
+ then raise exception 'Reopen the returned allocation before recording a return'; end if;
+ return new;
+end;
+$$;
+create trigger return_gate before insert on payment_return_lines for each row execute function return_gate15();
+create constraint trigger return_balance after insert on payment_returns deferrable initially deferred for each row execute function payment_guard();
+
+create function other_review_lock15() returns trigger language plpgsql set search_path from current as $$
+begin
+ if exists(select 1 from opt_api.other_payment_reviews where payment_id=new.payment_id)
+ then raise exception 'Submit a new payment version after review'; end if;
+ return new;
+end;
+$$;
+create trigger review_lock15 before insert on other_payment_expenses for each row execute function other_review_lock15();
+create trigger review_lock15 before insert on other_payment_evidence for each row execute function other_review_lock15();
+create function other_review15() returns trigger language plpgsql set search_path from current as $$
+begin
+ if not exists(select 1 from review_decisions d join review_cases c using(review_id)
+ join v_impacted_decisions22 i on i.decision_id=d.decision_id and i.review_unit_id=c.review_unit_id
+ join opt_api.other_insurance_payments p on p.payment_id=i.event_id
+ where d.review_id=new.review_id and i.kind='OTHER' and p.payment_id=new.payment_id
+ and p.recorded_at<=c.opened_at and not exists(select 1 from review_outcomes o where o.review_id=d.review_id))
+ then raise exception 'Unrelated external payment or closed review'; end if;
+ return new;
+end;
+$$;
+create trigger related15 before insert on other_payment_reviews for each row execute function other_review15();
+create function check_expenses15() returns trigger language plpgsql set search_path from current as $$
+begin
+ if exists(select 1 from opt_api.run_other_payments x where x.run_id=new.run_id
+  and (exists(select 1 from opt_api.run_expenses e where e.run_id=x.run_id)
+       or exists(select 1 from opt_api.other_payment_expenses m where m.payment_id=x.payment_id))
+  and x.recognized<>(select coalesce(sum(s.recognized),0) from opt_api.run_payment_expenses s
+   where s.run_id=x.run_id and s.payment_id=x.payment_id))
+ or exists(select 1 from opt_api.run_payment_expenses s join opt_api.other_payment_expenses m using(payment_id,receipt_ref,line_no)
+  where s.run_id=new.run_id group by s.payment_id,s.receipt_ref,s.line_no,m.amount having sum(s.original_amount)>m.amount)
+ or exists(select 1 from opt_api.run_payment_expenses s join opt_api.run_expenses e using(run_id,receipt_ref,line_no,encounter_id)
+  where s.run_id=new.run_id group by s.receipt_ref,s.line_no,s.encounter_id,e.recognized having sum(s.receipt_amount)>e.recognized)
+ or exists(select 1 from opt_api.run_payment_expenses s join opt_api.other_insurance_payments p using(payment_id)
+  join opt_api.other_insurance_coverages o using(other_id) join claim_calculations r using(run_id)
+  join claim_review_units u using(review_unit_id) join policy_claims c using(claim_id)
+  join opt_api.medical_receipts z on z.receipt_ref=s.receipt_ref
+  where s.run_id=new.run_id and ((c.currency_code=o.currency_code and s.original_amount<>s.recognized)
+  or (z.currency_code=c.currency_code and s.receipt_amount<>s.recognized)
+  or (z.currency_code=o.currency_code and s.receipt_amount<>s.original_amount)))
+ then raise exception 'Inconsistent itemized external payment'; end if;
+ return new;
+end;
+$$;
+create trigger expense15 before insert on run_archives for each row execute function check_expenses15();
+
+-- BEGIN MED22
+create function version_details15() returns trigger language plpgsql set search_path from current as $$
+begin
+ if has_payload22(new.change_id) or not exists(select 1 from change_sources where change_id=new.change_id)
+ then raise exception 'Attach evidence and details before typed version'; end if;
+ return new;
+end;
+$$;
+create trigger detail15 before insert on procedure_sites for each row execute function version_details15();
+create trigger detail15 before insert on procedure_encounters for each row execute function version_details15();
+create function session_check15() returns trigger language plpgsql set search_path from current as $$
+begin
+ if exists(select 1 from run_fact_changes f join h_procedures p using(change_id)
+  join procedure_encounters x using(change_id) join procedure_sessions s using(session_id)
+  where f.run_id=new.run_id and not exists(select 1 from run_fact_changes a join h_medical_encounters e using(change_id)
+   where a.run_id=f.run_id and e.encounter_id=s.encounter_id and e.incident_party_id=p.incident_party_id
+    and p.performed_on>=e.started_on and (e.ended_on is null or p.performed_on<=e.ended_on)))
+ or exists(select 1 from run_event_groups g join benefit_event_procedures t using(event_group_id)
+  where g.run_id=new.run_id and not exists(select 1 from run_fact_changes f join h_procedures p using(change_id)
+    where f.run_id=g.run_id and p.procedure_id=t.procedure_id))
+ then raise exception 'Missing or inconsistent procedure context'; end if;
+ return new;
+end;
+$$;
+create trigger session15 before insert on run_archives for each row execute function session_check15();
+-- END MED22
+
 do $guards$
 declare g record;
 begin
@@ -18716,6 +19135,10 @@ begin
  ('party_preferences','K','APPEND','write18','iso18'),
  ('policy_relationships','K','APPEND','write18','iso18'),
  ('notice_routes','K','APPEND','write18','iso18'),
+ ('payment_returns','K','APPEND','write18','iso18'),
+ ('payment_return_lines','K','APPEND','write18','iso18'),
+ ('run_payment_expenses','O','APPEND','write18','iso18'),
+ ('other_payment_reviews','O','APPEND','write18','iso18'),
  ('entitlement_transfers','K','APPEND','append14','iso14')
  ) as manifest(tbl,boundary,mode_code,write_name,iso_name)
  loop
