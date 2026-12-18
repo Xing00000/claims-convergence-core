@@ -1,6 +1,6 @@
-# 理賠規則引擎 ERD 與資料字典｜v0.1.6 條款反驗修正版
+# 理賠規則引擎 ERD 與資料字典｜v0.1.7 條款反驗修正版
 
-**適用範圍**　這是兩版核心共用的規則來源與重播擴充設計。搭配 v0.1.6 的 [通用版](./insurance_claims_v0_1_6.md)及[壽險精簡版](./life_claims_simple_v0_1_6.md)。規則內容由[規則定義](./claims_rule_definitions.md)管理。文中固定行號連結指向 PR #28 的歷史基線。以下含本次擴充的完整 DDL，須搭配一份基線。本文未部署資料庫或發布規則。
+**適用範圍**　這是兩版核心共用的規則來源與重播擴充設計。搭配 v0.1.7 的 [通用版](./insurance_claims_v0_1_7.md)及[壽險精簡版](./life_claims_simple_v0_1_7.md)。規則內容由[規則定義](./claims_rule_definitions.md)管理。文中固定行號連結指向 PR #28 的歷史基線。以下含本次擴充的完整 DDL，須搭配一份基線。本文未部署資料庫或發布規則。
 
 [設計範圍](#design) · [條款反驗](#cases) · [關聯圖](#diagrams) · [逐欄字典](#dictionary) · [正規化](#normal) · [封存與追查](#review) · [擴充 DDL](#ddl) · [驗證](#checks)
 
@@ -867,7 +867,7 @@ erDiagram
 |退匯與利息重現|決定是否起息、歸責、利率、天數|銀行退回日、系統登錄時刻分開，利息計算須固定採用的退匯行|[payment_returns](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L17149-L17172) 與 [late_interest_calculations](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L15785-L15796) 採本稿計息來源表，舊檢核待整合。|
 |未申請額度占用|判斷哪項權利、何時占用多少|保留轉入過帳的分攤數量、同帳戶及上限，防重複釋放|[check_holds13](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L19426-L19452) 要核對逐筆沖抵。不可僅檢查存在正額過帳。|
 
-### v0.1.6 切換清單
+### v0.1.7 切換清單
 
 |物件|目前行為與改造方向|
 |---|---|
