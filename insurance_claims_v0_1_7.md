@@ -1,8 +1,105 @@
 # 通用人身保險、財產保險與責任保險理賠模型 v0.1.7
 
-PostgreSQL 16 · 353 張表 · 1433 個實體欄位 · 159 個明建索引 · 100 個檢視表
+PostgreSQL 16 · 360 張表 · 1463 個實體欄位 · 163 個明建索引 · 105 個檢視表
 
-[本版修正與反證](#pc18) · [領域與選配](#domains17) · [最小化推導](#minimal16) · [收斂與反證](#audit15) · [理算、分配與付款](#money14) · [實際條款反推](#corpus13) · [保單、條款與保額](#contract12) · [多次認定與差額給付](#history11) · [保險專業詞彙](#terms) · [通用更新鎖](#locking) · [憑據串接](#evidence) · [保險標的](#subjects) · [給付範圍](#rules) · [組織與團險](#org) · [中英表名對照](#table-index) · [關係圖](#erd) · [逐欄字典](#fields) · [正規化](#fd) · [驗收案例](#checks) · [完整 DDL](#ddl)
+以上統計限理賠庫。獨立財務參考庫另有 5 張表。
+
+[受益比例與請款](#rights-requests) · [本版修正與反證](#pc18) · [領域與選配](#domains17) · [最小化推導](#minimal16) · [收斂與反證](#audit15) · [理算、分配與付款](#money14) · [實際條款反推](#corpus13) · [保單、條款與保額](#contract12) · [多次認定與差額給付](#history11) · [保險專業詞彙](#terms) · [通用更新鎖](#locking) · [憑據串接](#evidence) · [保險標的](#subjects) · [給付範圍](#rules) · [組織與團險](#org) · [中英表名對照](#table-index) · [關係圖](#erd) · [逐欄字典](#fields) · [正規化](#fd) · [驗收案例](#checks) · [完整 DDL](#ddl)
+
+<a id="rights-requests"></a>
+
+## 契約指定、分配、請款與財務回報
+
+同版修訂，適用新建庫。以下規則補充原有分配、付款及退匯章節。**有破壞性的寫入契約變更**。既有系統應先取得指定文件與認定依據，核對未結請款與外部交易鍵，再切換寫入端。不得從金額倒推歷史指定比例。
+
+[契約指定圖](#fig-4s) · [分配比例圖](#fig-23s) · [請款圖](#fig-26s) · [獨立財務參考模型及 DDL](#finance-reference) · [理賠 DDL](#ddl)
+
+```mermaid
+flowchart TB
+ subgraph C["理賠端"]
+  A["契約指定版本與證據"] --> B["核定給付權利及分配比例"]
+  R["封存核賠與理算金額"] --> B
+  B --> S["按受益人及期次結算本金與利息"]
+  S --> Q["受款人請款與餘額保留"]
+  T["付款回報、核銷與退匯對帳"]
+ end
+ subgraph F["獨立財務端"]
+  P["應付單及給付用途明細"] --> D["財務核准、付款及入帳"]
+ end
+ Q -. "請款識別、受款代碼及逐項金額" .-> P
+ D -. "事件序號及交易識別" .-> T
+```
+
+實線為本地作業，虛線為跨系統訊息。理賠庫的 `payment` 保留請款、預占與結果副本。`payment_instructions` 是理賠端的付款申請基礎，`instruction_lines` 是核准結算的預占明細，`payouts` 是收到的實付憑證。它們的外鍵只在理賠庫內有效。財務獨立管理應付、銀行帳戶、付款審批與總帳。兩庫無共用交易、跨庫外鍵或相互讀表需求。既有選配模組 `finance` 僅指理賠端匯率、抵銷等功能。
+
+### BR-70　指定版本及適用範圍
+
+一個範圍由險種或附約、給付項次與承保對象唯一定位，團險逐一適用。同一文件可連結多個範圍。以完整指定名單為版本，同交易先寫各順位成員及一份以上證據，最後寫表頭凍結。撤銷版保留證據且沒有成員。版本生效到下一生效日之前，同日更正取分配決定時已登錄的最後一版。採用封存批次的 `basis_on` 為判斷日，其他契約基準日須在商品導入前另行核定。固定額及優先額以該給付的理賠幣計。
+
+### BR-71　核定分配
+
+1. 每筆正額分配建立 `allocation_terms`，只在這筆依據上保存核定順位。有適用指定時必須綁定該版本，包括撤銷版。每位有正額的 `beneficiary_findings` 各有一筆 `beneficiary_shares`，失權、拋棄及純豁免不分正額。指定受益依據用 `DESIGNATED`，法定、自領等依據由權責服務核實。指定受益人、權利人、代領受款人及帳戶持有人各自識別。
+2. 一次核定選一個順位。每順位用全員比例 PROPORTIONAL、全員均分 EQUAL，或固定額 FIXED、優先清償 PRIORITY 及至多一位餘額受領人 RESIDUAL。比例用正整數分子及分母，通分後須恰為 1。均分毋須填比例。以最小幣別單位先向下取整，剩餘單位按餘數遞減、同餘數按受益人 UUID 遞增配置。若產生零額成員，須人工處理，不可默默刪除權利人。
+3. 比例與均分按核定總額核對。固定及優先給付由規則或人工先依證據認定可領金額，資料庫檢查原指定、分配總額、期次及差額。更換順位、成員、方法或偏離原指定須寫 `override_reason`，並沿用 `allocation_evidence` 保存多份依據。授權、失權事由、清償順序及證據真實性由服務驗證。分配封存後只能另立新版。更正受益比例不必重建原核賠。
+4. 受益人資格變動由保單介接服務按 `scope_id`、生效日及 `v_distribution_basis` 清查待重審分配，含原先沒有指定的案件。原分配沿用已綁定版本，禁止用新指定覆寫。
+
+### BR-72　請款及受款人反查
+
+同一 SERIALIZABLE 交易先建本地指示與預占、必要的代領憑證、聯名及匯率資料，最後寫 `payment_requests`。表頭沿用指示 UUID 作為對外 `request_id`，建立不可變的請款來源鍵並產生 SUBMITTED。每個預占拆成非零本金 PRINCIPAL、遲延利息 INTEREST 各一行。給付項目取封存批次中採用的審理單元，付款用途不從診斷或匯款備註推測。補付另立新單，追回走追收流程，不輸出負的應付款。換匯依固定明細鍵順序做累計換算差額，零額或總額不合須重新組單。
+
+|角色|直接查詢入口|取得內容|
+|---|---|---|
+|理賠人員|`payment.v_payee_benefits` 依 `payee_id` 篩選|本人、代領及聯名受款人的受益人、給付項目、款項性質、金額、最新狀態與來源分配鍵。聯名列不可跨人加總|
+|整合服務|`payment.v_request_export` 依 `request_id` 讀整單|每個 `request_line_id` 一列。每單只取一次表頭金額。受款代碼由受款主檔核發，聯名時指向已驗證的整組收款安排|
+|財務人員|財務本地 `finance.v_payee_purposes` 依 `payee_ref` 篩選|直接取得給付代碼、款項性質、幣別及逐行金額。給付名稱由雙方共用代碼表解讀，不需連回理賠|
+
+受款代碼與本人或授權代領人、聯名名單及收款帳戶的對應由介接服務核驗。只送白名單欄位，排除內部案件鍵、受益人鍵、診斷、死因、審核意見及證據。給付代碼可能揭露敏感資訊，依財務職務限制查閱及匯出。
+
+#### 受款人查詢範例
+
+下列為參數化查詢，兩端各在自己的資料庫執行。理賠端的 `payee_id` 是內部主體鍵，財務端的 `payee_ref` 是收款安排代碼。查詢以每行金額為準。實付與否另看回報，退匯後的淨支出另依原交易對帳。
+
+```postgresql
+-- 理賠人員，可區分給付權利人與實際收款人
+select request_id, request_line_id, beneficiary_id, benefit_code, component_code,
+       currency_code, amount, state_code
+from payment.v_payee_benefits
+where payee_id = $1
+order by submitted_at desc, request_line_id;
+
+-- 財務人員，可直接查到每筆請款的給付原因
+select request_id, request_line_id, benefit_code, component_code,
+       currency_code, amount, payment_ref, paid_on
+from finance.v_payee_purposes
+where payee_ref = $1
+order by submitted_at desc, request_line_id;
+```
+
+|欄位來源及粒度|必要性|
+|---|---|
+|`entitlement.v_distribution_basis` 分配決定 × 理算基準日的封存審理單元|確定指定範圍及給付代碼。正額分配要求恰有一筆|
+|`payment.payment_request_lines` 每個請款明細鍵一行|由本地不可變預占及封存給付推得 `benefit_code`、`component_code`、`amount`，避免把可推導欄位再寫入來源表|
+|`payment.payment_request_events` 每單每序號一行|合併狀態及回報識別。第 1 筆為理賠建立，無外部回報鍵|
+|`finance.payable_lines` 財務收到的明細快照|一個給付代碼可以出現在不同請款及多個款項類別。財務獨立保存接收值，不接受改寫舊單|
+
+
+### BR-73　回報與對帳
+
+- 理賠端已提交的請款兼作待送清單。整合服務以同一 `request_id`、`idempotency_key`、明細鍵及內容重送，財務先比對整單，完全相同回覆原結果，同鍵異文隔離。未收到明確結果前保持預占，逾時查詢對方狀態。撤單請求須等財務確認 CANCELLED 才能釋放。
+- 收到回報先驗來源、請款鍵、序號、幣別、金額及明細。先寫 `payment_events`，再寫 `payment_result_events`。本地序號 1 保留給 SUBMITTED，財務由 2 開始。SUBMITTED → ACCEPTED → PAID，付款前可 FAILED 或 CANCELLED。PAID 後可整筆 REVERSED 或逐次 RETURNED。失敗與取消需原因。回報亂序暫存重試，同鍵異文隔離，重複事件不重作金流。
+- PAID、REVERSED、RETURNED 的 `result_ref` 分別使用全域唯一的 `payment_ref`、`reversal_ref`、`return_ref`。同交易寫實付及明細、沖銷或退匯及明細，提交時雙向核對。退匯依原請款明細鍵還原分配與本息。每單一次成功實付，部分支付先拆單，重付另立新單。日終按請款、明細、幣別與交易鍵核對預占、實付、退匯及待回報差異。傳輸、身分驗證、重試、外部入帳及對帳排程由整合服務負責。
+
+### 反證與驗收預期
+
+|測試|應有結果|
+|---|---|
+|100 萬按 3/5、2/5，寫成 50 萬、50 萬|總額雖相同，比例核對拒絕。60 萬、40 萬通過比例檢查|
+|三人均分 100 元，精度 0|依鍵序分 34、33、33。比例和超過或不足 1 均拒絕|
+|同保單身故給付及意外給付指定不同，或團險另一成員|錯用指定版本拒絕。順位遞補須留原因及依據|
+|同一受款人收身故本金 60 萬、意外本金 120 萬、兩筆利息 3,000 及 6,000|財務單一受款查詢取得四行、兩個給付項目，合計 1,809,000。代領不得改受益人|
+|改判後重送原請款、重複回報、先付後受理、撤單後實付、回報與憑證不同單|原行鍵與用途維持不變。重送不得再付，其餘異常不得入帳|
+|單獨建財務庫或理賠庫|各自 DDL 不依賴另一庫。財務使用者無理賠庫權限亦可查給付用途|
+
 
 <a id="terms"></a>
 
@@ -51,7 +148,7 @@ PostgreSQL 16 · 353 張表 · 1433 個實體欄位 · 159 個明建索引 · 10
 |角色／共用|Insurer|保險人|承擔契約保險責任的組織|organizations、policy_roles|T §2|
 |角色／共用|Proposer|要保人|台灣法英譯採 proposer，具有保險利益並申請訂約及負交付保費義務。外部 policyholder 需核對權利義務再映射|policy_roles|T §3|
 |角色／共用|Insured|被保險人|契約承保的當事人，可與要保人相同。保險標的可另為財物或責任|policy_roles、benefit_subjects|N Insured、T §§4、55|
-|角色／共用|Beneficiary|受益人|依約享有請求權者。候選人須經本次權利認定|policy_roles、beneficiary_findings|N Beneficiary、T §5|
+|角色／共用|Beneficiary|受益人|依約享有請求權者。候選人須經本次權利認定|beneficiary_designations、beneficiary_findings|N Beneficiary、T §5|
 |角色／共用|Applicant、claimant|申請人、理賠請求人|送件人與主張請求權的人可不同。主張仍待審查|item_parties、review_unit_claimants|H、模型|
 |角色／共用|Payee、authorized recipient|收款人、授權代領人|實際收款人與給付權利人分列，代領另附授權|payment_instructions、collection_authorities|模型|
 |責任保險／產險|Liability insurance|責任保險|被保險人對第三人的賠償責任與保險人的給付義務分開|通用版 subject_liabilities、liability_shares|T §90|
@@ -721,8 +818,8 @@ assert min(judgment,limit)==280 and paid==0
 |claim 受理與事實、medical 醫療|核實事實與來源後提交。一次事故可有多段住院，憑證按實際費用串接。|
 |property 財損、liability 責任|逐標的保留估損及權利人，按責任分攤核對給付。|
 |adjudication 審理、entitlement 給付權利|核賠生效時一併核對額度與占用。分配另以生效核定為依據，權利移轉須同時核對兩端餘額。|
-|settlement 結算、payment 付款|利息逐項計算。結算與抵銷同步核對債權占用。指令先保留可付額再送出，回報另筆交易依原指令核銷。|
-|recovery 追償、accounting 會計|退回、追回與沖銷保留來源鏈。會計投影依外部回執登錄，重送須核對原交易。|
+|settlement 結算、payment 請款及回報|利息逐項計算。結算與抵銷同步核對債權占用。指令先保留可付額再送出，回報另筆交易依原指令核銷。|
+|recovery 追償、外部會計介接|退回、追回與沖銷保留來源鏈。會計分錄移至獨立財務參考庫，重送須核對原交易。|
 
 以上為服務提交契約。多筆寫入依既有隔離規則採 SERIALIZABLE，序列化失敗重試整筆，外部撥款須另做冪等。跨庫拆分將失去本地交易保證。
 
@@ -1230,7 +1327,7 @@ flowchart TD
   I -->|有應付利息| L["利息付款部分"]
   P --> S14["核准結算"]
   L --> S14
-  S14 --> X["付款指示與實際撥款"]
+  S14 --> X["理賠請款與實付回報"]
   X -->|部分付款或退匯| C
   X --> Y["核對未付本金、未付利息與應收溢息"]
 ```
@@ -1381,7 +1478,7 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 |理算 claim_calculations|試算、正式計算或重新評估|規則版本、資料截止時間、採用的事件版本、原件、輸入值及各步金額|
 |核定 claim_decisions|審核者採納一次理算|一次理算最多作成一次核定。改判即使數字相同仍需新建理算，舊核定不可覆寫|
 |給付 awarded_benefits|核准或部分核准後建立履行義務|一次分配可各有一項現金及豁免義務。現金分期再分人，豁免分保費項目及期間|
-|支付 payment_instructions → payouts|依結算明細預占分配，再記銀行實際入帳|重送沿用冪等鍵。失敗僅留事件，成功才有實付。退匯新增沖正，不刪原交易|
+|請款與實付回報 payment_requests → payouts|依結算明細預占分配，再記銀行實際入帳|重送沿用冪等鍵。失敗僅留事件，成功才有實付。退匯新增沖正，不刪原交易|
 
 ### 設計規則與驗收
 
@@ -1471,13 +1568,13 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 |clause_versions.version_code|條款版次|條文修訂建新版，保額變動另記承保條件|
 |assessment_metrics.version_code|量表計分標準版次|量表規則改版時登錄新版指標|
 
-**按寫入方式配置。** 以下列出可更新表。完整 353 張表各自的寫入規則見第 3 節。
+**按寫入方式配置。** 以下列出可更新表。完整 360 張表各自的寫入規則見第 3 節。
 
 |方式|適用對象|資料庫與寫入端的責任|
 |---|---|---|
 |更新鎖，22 表|policies、parties、persons、evidence_sources、evidence_types、claim_submissions、submission_items、incidents、incident_parties、medical_encounters、ward_segments、procedures、assessments、assessment_results、medical_receipts、receipt_lines、risk_objects、policy_claims、claim_review_units、benefit_due_events、member_eligibility、losses|其中 18 表由歷程投影，只允許直接遞增鎖。資料庫檢查初值及遞增值並禁止直接刪除。寫入端比對原版次、禁止修改識別鍵，結案後不得改寫已採信事實|
 |配對投影，15 表|以第 3 節列明的父列為準|只許透過歷程投影建立或撤銷。改掛涉及兩個父列時，依鍵排序並檢查兩者。incident_links 以 prior_id 對應的事故為管理端|
-|僅新增，308 表|來源版本、查證及核定歷程、契約依據、準備金異動、已核定款項及支付等|拒絕 UPDATE 和 DELETE。改判或改版須建立新紀錄，已定案的引用集合也不得任意補掛。舊交易的更正依業務沖正或外部帳務更正程序處理|
+|僅新增，315 表|來源版本、查證及核定歷程、契約依據、準備金異動、已核定款項及支付等|拒絕 UPDATE 和 DELETE。改判或改版須建立新紀錄，已定案的引用集合也不得任意補掛。舊交易的更正依業務沖正或外部帳務更正程序處理|
 
 <a id="evidence"></a>
 
@@ -1564,6 +1661,7 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 |[3　契約與承保對象](#fig-3)|[欄位](#dict-3)|[鍵](#nf-3)|
 |[3r　契約間關係](#fig-3r)|[逐欄說明](#dict-3r)|[候選鍵](#nf-3r)|
 |[4　險種、附約與給付項目](#fig-4)|[欄位](#dict-4)|[鍵](#nf-4)|
+|[4s　契約受益人指定](#fig-4s)|[逐欄說明](#dict-4s)|[候選鍵](#nf-4s)|
 |[4a　條款適用、承保效期與金額](#fig-4a)|[欄位](#dict-4a)|[鍵](#nf-4a)|
 |[4b　契約期間與承保對象效力](#fig-4b)|[欄位](#dict-4b)|[鍵](#nf-4b)|
 |[4c　計畫版本與投保選擇](#fig-4c)|[欄位](#dict-4c)|[鍵](#nf-4c)|
@@ -1618,6 +1716,7 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 |[22a　額度保留、履行與承保異動](#fig-22a)|[欄位](#dict-22a)|[鍵](#nf-22a)|
 |[22b　受益權分配決定與封存](#fig-22b)|[欄位](#dict-22b)|[鍵](#nf-22b)|
 |[23　給付權利與義務](#fig-23)|[欄位](#dict-23)|[鍵](#nf-23)|
+|[23s　核定分配方法與比例](#fig-23s)|[逐欄說明](#dict-23s)|[候選鍵](#nf-23s)|
 |[23a　擔保權與清償順位](#fig-23a)|[欄位](#dict-23a)|[鍵](#nf-23a)|
 |[20r　他保費用採用與複查](#fig-20r)|[逐欄說明](#dict-20r)|[候選鍵](#nf-20r)|
 |[23r　抵押債權優先資格](#fig-23r)|[逐欄說明](#dict-23r)|[候選鍵](#nf-23r)|
@@ -1625,6 +1724,7 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 |[25　遲延利息](#fig-25)|[欄位](#dict-25)|[鍵](#nf-25)|
 |[25a　債權抵銷與付款前結算](#fig-25a)|[欄位](#dict-25a)|[鍵](#nf-25a)|
 |[26　付款與退匯](#fig-26)|[欄位](#dict-26)|[鍵](#nf-26)|
+|[26s　理賠請款與財務回報](#fig-26s)|[逐欄說明](#dict-26s)|[候選鍵](#nf-26s)|
 |[26a　實付與承保效力](#fig-26a)|[欄位](#dict-26a)|[鍵](#nf-26a)|
 |[26b　聯名支付工具](#fig-26b)|[欄位](#dict-26b)|[鍵](#nf-26b)|
 |[26r　銀行逐次退匯](#fig-26r)|[逐欄說明](#dict-26r)|[候選鍵](#nf-26r)|
@@ -1632,7 +1732,7 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 |[27a　未付權利移轉](#fig-27a)|[欄位](#dict-27a)|[鍵](#nf-27a)|
 |[27h　異動影響複查](#fig-27h)|[欄位](#dict-27h)|[鍵](#nf-27h)|
 |[27r　重算比對](#fig-27r)|[欄位](#dict-27r)|[鍵](#nf-27r)|
-|[28　會計與結案後複查](#fig-28)|[欄位](#dict-28)|[鍵](#nf-28)|
+|[28　結案後複查](#fig-28)|[欄位](#dict-28)|[鍵](#nf-28)|
 
 <a id="fig-1"></a>
 
@@ -2049,6 +2149,49 @@ erDiagram
 ```
 
 
+
+<a id="fig-4s"></a>
+
+### 4s　契約受益人指定
+
+[逐欄說明](#dict-4s) · [候選鍵](#nf-4s) · [業務與驗收](#rights-requests)
+
+```mermaid
+erDiagram
+  direction TB
+  beneficiary_designation_scopes["beneficiary_designation_scopes　受益人指定範圍"] {
+    uuid scope_id PK "指定範圍鍵"
+    uuid coverage_id FK "承保險種或附約鍵"
+    text benefit_ref FK "契約給付項次"
+    uuid subject_id FK "承保標的鍵"
+  }
+  beneficiary_designations["beneficiary_designations　受益人指定版本"] {
+    uuid designation_id PK "完整指定版本鍵"
+    uuid scope_id FK "指定範圍鍵"
+    date effective_on "指定生效日"
+    timestamptz recorded_at "資料庫登錄時點"
+    boolean withdrawn "是否撤銷指定"
+  }
+  beneficiary_designation_members["beneficiary_designation_members　指定受益人明細"] {
+    uuid designation_id PK, FK "完整指定版本鍵"
+    integer priority_no PK "受益順位"
+    uuid beneficiary_id PK, FK "受益主體鍵"
+    text allocation_method "分配方式"
+    integer share_numerator "比例分子"
+    integer share_denominator "比例分母"
+    numeric fixed_amount "契約固定或優先給付額"
+  }
+  beneficiary_designation_evidence["beneficiary_designation_evidence　指定受益人憑證"] {
+    uuid designation_id PK, FK "完整指定版本鍵"
+    uuid evidence_id PK, FK "憑證鍵"
+  }
+  benefit_subjects ||..o| beneficiary_designation_scopes : "承保險種或附約鍵"
+  beneficiary_designation_scopes ||..o{ beneficiary_designations : "指定範圍鍵"
+  beneficiary_designations ||--o{ beneficiary_designation_members : "完整指定版本鍵"
+  parties ||--o{ beneficiary_designation_members : "受益主體鍵"
+  beneficiary_designations ||--o{ beneficiary_designation_evidence : "完整指定版本鍵"
+  evidence_records ||--o{ beneficiary_designation_evidence : "憑證鍵"
+```
 
 <a id="fig-4a"></a>
 
@@ -5106,6 +5249,35 @@ erDiagram
   mortgage_findings ||--o{ mortgage_proofs : "分配版"
 ```
 
+<a id="fig-23s"></a>
+
+### 23s　核定分配方法與比例
+
+[逐欄說明](#dict-23s) · [候選鍵](#nf-23s) · [業務與驗收](#rights-requests)
+
+```mermaid
+erDiagram
+  direction TB
+  allocation_terms["allocation_terms　核定分配依據"] {
+    uuid allocation_decision_id PK, FK "分配決定鍵"
+    uuid designation_id FK "完整指定版本鍵"
+    integer priority_no "受益順位"
+    integer rounding_scale "最小支付精度"
+    text override_reason "偏離指定時必填"
+  }
+  beneficiary_shares["beneficiary_shares　核定受益份額"] {
+    uuid allocation_decision_id PK, FK "分配決定鍵"
+    uuid beneficiary_id PK, FK "受益主體鍵"
+    text allocation_method "分配方式"
+    integer share_numerator "比例分子"
+    integer share_denominator "比例分母"
+  }
+  allocation_decisions ||--o| allocation_terms : "分配決定鍵"
+  beneficiary_designations |o..o{ allocation_terms : "完整指定版本鍵"
+  allocation_terms ||--o{ beneficiary_shares : "分配決定鍵"
+  beneficiary_findings ||--o| beneficiary_shares : "分配決定鍵"
+```
+
 <a id="fig-24"></a>
 
 ### 24　分期與分配
@@ -5370,6 +5542,38 @@ erDiagram
 
 
 
+<a id="fig-26s"></a>
+
+### 26s　理賠請款與財務回報
+
+[逐欄說明](#dict-26s) · [候選鍵](#nf-26s) · [業務與驗收](#rights-requests)
+
+```mermaid
+erDiagram
+  direction TB
+  payment_requests["payment_requests　理賠請款單"] {
+    uuid instruction_id PK, FK "本地指示鍵"
+    text payee_ref "外部受款代碼"
+    timestamptz submitted_at "請款提交時點"
+  }
+  payment_request_sources["payment_request_sources　請款明細來源"] {
+    uuid request_line_id PK "跨系統明細鍵"
+    uuid instruction_id FK "本地指示鍵"
+    uuid allocation_id FK "來源分配鍵"
+    text component_code "款項性質"
+  }
+  payment_result_events["payment_result_events　財務回報識別"] {
+    text result_ref PK "全域唯一財務回報鍵"
+    uuid instruction_id FK "本地指示鍵"
+    integer event_no FK "單內事件序號"
+  }
+  payment_instructions ||--o| payment_requests : "本地指示鍵"
+  instruction_lines ||..o{ payment_request_sources : "本地指示鍵"
+  payment_requests ||..o{ payment_request_sources : "本地指示鍵"
+  payment_requests ||..o{ payment_result_events : "本地指示鍵"
+  payment_events ||..o| payment_result_events : "本地指示鍵"
+```
+
 <a id="fig-26a"></a>
 
 ### 26a　實付與承保效力
@@ -5605,7 +5809,7 @@ erDiagram
 
 <a id="fig-28"></a>
 
-### 28　會計與結案後複查
+### 28　結案後複查
 
 核對分錄及爭議審查結果，必要時回到原單元重審。 [查閱欄位](#dict-28)
 
@@ -5615,18 +5819,6 @@ erDiagram
   claim_decisions["claim_decisions　理賠決定"]
   claim_review_units["claim_review_units　理賠審理單元"]
   evidence_records["evidence_records　來源憑據"]
-  journal_entries["journal_entries　會計分錄"] {
-    uuid journal_id PK "傳票鍵"
-    text source_ref UK "來源過帳識別"
-    date posted_on "過帳日"
-  }
-  journal_lines["journal_lines　分錄明細"] {
-    uuid journal_id PK, FK "傳票鍵"
-    integer line_no PK "行次"
-    text account_code "會計科目"
-    text currency_code "幣別"
-    numeric signed_amount "借正貸負金額"
-  }
   review_cases["review_cases　審查事項"] {
     uuid review_id PK "作業鍵"
     uuid review_unit_id FK "審理單元鍵"
@@ -5647,7 +5839,6 @@ erDiagram
     text result_code "結果"
     uuid replacement_id FK "履行申覆的新核定"
   }
-  journal_entries ||--o{ journal_lines : "傳票鍵"
   claim_review_units ||..o{ review_cases : "審理單元鍵"
   review_cases ||--o{ review_evidence : "作業鍵"
   evidence_records ||--o{ review_evidence : "來源憑據鍵"
@@ -5672,7 +5863,7 @@ erDiagram
 
 |英文表名|繁體中文名稱|圖及正規化章號|責任|反證|移除風險或待查事項|領域 / 選配模組|推導與保存責任|鍵與多值檢核|直接引用本表的表數|
 |---|---|---|---|---|---|---|---|---|---|
-|[`parties`](#tbl-parties)|主體|1|E|核身|重號時區分主體與證件|party|可由 `h_parties` 與異動序列重建業務值|單欄鍵／核對粒度|45|
+|[`parties`](#tbl-parties)|主體|1|E|核身|重號時區分主體與證件|party|可由 `h_parties` 與異動序列重建業務值|單欄鍵／核對粒度|46|
 |[`persons`](#tbl-persons)|自然人|1|E|核身|重號時區分主體與證件|party|可由 `h_persons` 與異動序列重建業務值|單欄鍵／核對粒度|3|
 |[`party_identifiers`](#tbl-party_identifiers)|主體識別資料|1|E|核身|重號時區分主體與證件|party|可由 `h_party_identifiers` 與異動序列重建業務值|複合鍵／核對粒度|0|
 |[`organizations`](#tbl-organizations)|組織|1|E|團險|回查轉調當日的組織及任期|party|向權威來源取得|單欄鍵／核對粒度|3|
@@ -5683,7 +5874,7 @@ erDiagram
 |[`party_assignments`](#tbl-party_assignments)|任職及成員歸屬|1|E|團險|回查轉調當日的組織及任期|party|向權威來源取得|多候選鍵／核對配對|1|
 |[`evidence_sources`](#tbl-evidence_sources)|憑據來源|2|S|原件|同一事實可由多份原件證明|evidence|保留共用依據|單欄鍵／核對粒度|1|
 |[`evidence_types`](#tbl-evidence_types)|憑據類別|2|S|原件|同一事實可由多份原件證明|evidence|保留共用依據|單欄鍵／核對粒度|1|
-|[`evidence_records`](#tbl-evidence_records)|來源憑據|2|S|原件|同一事實可由多份原件證明|evidence|保留共用依據|多候選鍵／核對配對|79|
+|[`evidence_records`](#tbl-evidence_records)|來源憑據|2|S|原件|同一事實可由多份原件證明|evidence|保留共用依據|多候選鍵／核對配對|80|
 |[`identity_evidence`](#tbl-identity_evidence)|待查證身分記載|2|K|核身|重號時區分主體與證件|claim|保留業務紀錄|多候選鍵／核對粒度|1|
 |[`identity_reviews`](#tbl-identity_reviews)|身分查證結果|2|K|核身|重號時區分主體與證件|claim|保留業務紀錄|複合鍵／核對配對|3|
 |[`identity_review_evidence`](#tbl-identity_review_evidence)|身分查證憑據|2|K|核身|重號時區分主體與證件|claim|保留配對，兩端不能推得|複合鍵／核對配對|0|
@@ -5712,7 +5903,11 @@ erDiagram
 |[`benefit_types`](#tbl-benefit_types)|給付種類|4|E|01|固定主附約項次及適用條文|product|向權威來源取得|單欄鍵／核對粒度|2|
 |[`coverage_benefits`](#tbl-coverage_benefits)|保險給付項目|4|E|01|固定主附約項次及適用條文|policy|向權威來源取得|複合鍵／核對配對|8|
 |[`benefit_term_applications`](#tbl-benefit_term_applications)|給付條款適用|4|E|01|固定主附約項次及適用條文|policy|保留配對，兩端不能推得|複合鍵／核對配對|0|
-|[`benefit_subjects`](#tbl-benefit_subjects)|給付適用對象|4|E|02|區分契約與被保對象|policy|保留配對，兩端不能推得|複合鍵／核對配對|2|
+|[`benefit_subjects`](#tbl-benefit_subjects)|給付適用對象|4|E|02|區分契約與被保對象|policy|保留配對，兩端不能推得|複合鍵／核對配對|3|
+|[`beneficiary_designation_scopes`](#tbl-beneficiary_designation_scopes)|受益人指定範圍|4s|E|BR-70|一個給付項次與承保對象的組合|policy|保留當次依據|按候選鍵檢核|1|
+|[`beneficiary_designations`](#tbl-beneficiary_designations)|受益人指定版本|4s|E|BR-70|同一範圍在特定生效日的一次完整登錄|policy|保留當次依據|按候選鍵檢核|3|
+|[`beneficiary_designation_members`](#tbl-beneficiary_designation_members)|指定受益人明細|4s|E|BR-70|一版本一順位的一位指定受益人|policy|保留當次依據|按候選鍵檢核|0|
+|[`beneficiary_designation_evidence`](#tbl-beneficiary_designation_evidence)|指定受益人憑證|4s|E|BR-70|一指定版本引用的一份證據|policy|保留當次依據|按候選鍵檢核|0|
 |[`clauses`](#tbl-clauses)|保險條款|4a|E|01|固定主附約項次及適用條文|product|向權威來源取得|多候選鍵／核對粒度|3|
 |[`clause_versions`](#tbl-clause_versions)|保險條款版本|4a|E|01|固定主附約項次及適用條文|product|向權威來源取得|多候選鍵／核對配對|4|
 |[`clause_benefits`](#tbl-clause_benefits)|條款給付項目|4a|E|01|固定主附約項次及適用條文|product|保留配對，兩端不能推得|複合鍵／核對配對|1|
@@ -5962,11 +6157,13 @@ erDiagram
 |[`limit_hold_events`](#tbl-limit_hold_events)|額度保留異動|22a|O|09|保留轉正式時不得重扣|adjudication / extensions|保留事件順序與當時內容|複合鍵／核對配對|0|
 |[`coverage_amount_movements`](#tbl-coverage_amount_movements)|承保金額異動|22a|K|14|逐次耗用與復額|adjudication|保留業務紀錄|單欄鍵／核對配對|0|
 |[`decision_effects`](#tbl-decision_effects)|給付引致承保效力異動|22a|O|10|區分核定生效與實付生效|adjudication / extensions|保留配對，兩端不能推得|複合鍵／核對配對|0|
-|[`allocation_decisions`](#tbl-allocation_decisions)|分配決定|22b|K|失權|原核賠不動，重分保留前版|entitlement|保留業務紀錄|單欄鍵／核對粒度|8|
+|[`allocation_decisions`](#tbl-allocation_decisions)|分配決定|22b|K|失權|原核賠不動，重分保留前版|entitlement|保留業務紀錄|單欄鍵／核對粒度|9|
 |[`allocation_evidence`](#tbl-allocation_evidence)|分配決定憑據|22b|K|失權|原核賠不動，重分保留前版|entitlement|保留配對，兩端不能推得|複合鍵／核對配對|0|
 |[`allocation_seals`](#tbl-allocation_seals)|分配封存|22b|K|失權|原核賠不動，重分保留前版|entitlement|保留封存行為|單欄鍵／核對粒度|0|
-|[`beneficiary_findings`](#tbl-beneficiary_findings)|給付權利人認定|23|K|失權|原核賠不動，重分保留前版|entitlement|保留業務紀錄|複合鍵／核對配對|2|
+|[`beneficiary_findings`](#tbl-beneficiary_findings)|給付權利人認定|23|K|失權|原核賠不動，重分保留前版|entitlement|保留業務紀錄|複合鍵／核對配對|3|
 |[`beneficiary_finding_evidence`](#tbl-beneficiary_finding_evidence)|給付權利認定憑據|23|K|失權|原核賠不動，重分保留前版|entitlement|保留配對，兩端不能推得|複合鍵／核對配對|0|
+|[`allocation_terms`](#tbl-allocation_terms)|核定分配依據|23s|K|BR-71|一筆正額分配採用的指定版本及進位條件|entitlement|保留當次依據|按候選鍵檢核|1|
+|[`beneficiary_shares`](#tbl-beneficiary_shares)|核定受益份額|23s|K|BR-71|一分配決定下一名有正額權利者的分配方法|entitlement|保留當次依據|按候選鍵檢核|0|
 |[`benefit_obligations`](#tbl-benefit_obligations)|保險給付義務|23|K|移轉|分清原權利、期別與未付差額|entitlement|保留業務紀錄|多候選鍵／核對粒度|2|
 |[`period_rights`](#tbl-period_rights)|各版給付權利|23|K|移轉|分清原權利、期別與未付差額|entitlement|保留業務紀錄|複合鍵／核對配對|0|
 |[`awarded_benefits`](#tbl-awarded_benefits)|核定給付內容|23|K|移轉|分清原權利、期別與未付差額|entitlement|保留業務紀錄|多候選鍵／核對粒度|2|
@@ -5996,9 +6193,12 @@ erDiagram
 |[`settlement_items`](#tbl-settlement_items)|結算明細|25a|K|結算|核准餘額與後續付款分開|settlement|保留業務紀錄|複合鍵／核對配對|1|
 |[`settlement_authorizations`](#tbl-settlement_authorizations)|結算調整授權|26|K|結算|核准餘額與後續付款分開|settlement|保留業務紀錄|單欄鍵／核對配對|1|
 |[`fx_confirmations`](#tbl-fx_confirmations)|匯率確認|26|O|換匯|保存匯率與進位依據|payment / finance|啟用時保留|單欄鍵／核對配對|0|
-|[`payment_instructions`](#tbl-payment_instructions)|付款指示|26|K|匯款|合併、拆付、失敗與退匯|payment|保留業務紀錄|多候選鍵／核對粒度|5|
-|[`instruction_lines`](#tbl-instruction_lines)|付款指示明細|26|K|匯款|合併、拆付、失敗與退匯|payment|保留指示分項，總額無法拆回|複合鍵／核對配對|1|
-|[`payment_events`](#tbl-payment_events)|付款狀態異動|26|K|匯款|合併、拆付、失敗與退匯|payment|保留事件順序與當時內容|複合鍵／核對粒度|0|
+|[`payment_instructions`](#tbl-payment_instructions)|付款指示|26|K|匯款|合併、拆付、失敗與退匯|payment|保留業務紀錄|多候選鍵／核對粒度|6|
+|[`instruction_lines`](#tbl-instruction_lines)|付款指示明細|26|K|匯款|合併、拆付、失敗與退匯|payment|保留指示分項，總額無法拆回|複合鍵／核對配對|2|
+|[`payment_events`](#tbl-payment_events)|付款狀態異動|26|K|匯款|合併、拆付、失敗與退匯|payment|保留事件順序與當時內容|複合鍵／核對粒度|1|
+|[`payment_requests`](#tbl-payment_requests)|理賠請款單|26s|K|BR-72、73|一筆已提交的本地預占及其外部受款代碼|payment|保留當次依據|按候選鍵檢核|2|
+|[`payment_request_sources`](#tbl-payment_request_sources)|請款明細來源|26s|K|BR-72、73|一次請款內一項分配的一種本金或利息來源|payment|保留當次依據|按候選鍵檢核|0|
+|[`payment_result_events`](#tbl-payment_result_events)|財務回報識別|26s|K|BR-72、73|一次財務回報與理賠本地事件的對應|payment|保留當次依據|按候選鍵檢核|0|
 |[`payouts`](#tbl-payouts)|實際付款|26|K|匯款|合併、拆付、失敗與退匯|payment|保留業務紀錄|多候選鍵／核對配對|4|
 |[`payout_lines`](#tbl-payout_lines)|實付明細|26|K|匯款|合併、拆付、失敗與退匯|payment|保留實付歸屬，總額無法拆回|複合鍵／核對配對|3|
 |[`payout_reversals`](#tbl-payout_reversals)|付款沖正|26|K|匯款|合併、拆付、失敗與退匯|payment|保留業務紀錄|多候選鍵／核對粒度|0|
@@ -6019,8 +6219,6 @@ erDiagram
 |[`entitlement_transfers`](#tbl-entitlement_transfers)|未付權利移轉明細|27a|K|移轉|分清原權利、期別與未付差額|entitlement|保留業務紀錄|複合鍵／核對配對|0|
 |[`change_reviews`](#tbl-change_reviews)|異動複查來源|27h|K|[反證](#pc18)|同一次複查可合併多項更正。|claim|保留配對，兩端不能推得|複合鍵／核對配對|0|
 |[`replay_attempts`](#tbl-replay_attempts)|核賠重算驗證|27r|K|[反證](#pc18)|保留成功、原件缺失與重算不符的每次紀錄。|claim|保留業務紀錄|單欄鍵／核對配對|0|
-|[`journal_entries`](#tbl-journal_entries)|會計分錄|28|E|帳務|借貸平衡與原分錄核對|accounting|向權威來源取得|多候選鍵／核對粒度|1|
-|[`journal_lines`](#tbl-journal_lines)|分錄明細|28|E|帳務|借貸平衡與原分錄核對|accounting|向權威來源取得|複合鍵／核對粒度|0|
 |[`review_cases`](#tbl-review_cases)|審查事項|28|K|申覆|原判、維持與取代皆留痕|claim|保留業務紀錄|單欄鍵／核對粒度|3|
 |[`review_evidence`](#tbl-review_evidence)|審查憑據|28|K|申覆|原判、維持與取代皆留痕|claim|保留配對，兩端不能推得|複合鍵／核對配對|0|
 |[`review_decisions`](#tbl-review_decisions)|審查所涉原決定|28|K|申覆|原判、維持與取代皆留痕|claim|保留配對，兩端不能推得|單欄鍵／核對配對|2|
@@ -6735,6 +6933,74 @@ BR-61　跨保單的續保或替代關係有方向及效期。
 
 - `(coverage_id, subject_id)` → `coverage_subjects(coverage_id, subject_id)`
 - `(coverage_id, benefit_ref)` → `coverage_benefits(coverage_id, benefit_ref)`
+
+<a id="dict-4s"></a>
+
+### 4s　契約受益人指定
+
+<a id="tbl-beneficiary_designation_scopes"></a>
+
+#### `beneficiary_designation_scopes`　受益人指定範圍
+
+一列代表一個給付項次與承保對象的組合。追加。PK `(scope_id)`　UK `(coverage_id, benefit_ref, subject_id)`
+
+|欄位及鍵|型別|必填|說明及必要性|
+|---|---|---|---|
+|`scope_id` PK|`uuid`|是|指定範圍鍵，跨版本保持不變|
+|`coverage_id` FK|`uuid`|是|承保險種或附約鍵，區分同保單的保障|
+|`benefit_ref` FK|`text`|是|契約給付項次，避免套用其他給付名單|
+|`subject_id` FK|`uuid`|是|承保標的鍵，區別團險及多標的|
+
+- `(coverage_id,benefit_ref,subject_id)` → `benefit_subjects(coverage_id,benefit_ref,subject_id)`
+
+<a id="tbl-beneficiary_designations"></a>
+
+#### `beneficiary_designations`　受益人指定版本
+
+一列代表同一範圍在特定生效日的一次完整登錄。追加。PK `(designation_id)`　UK `(scope_id, effective_on, recorded_at)`
+
+|欄位及鍵|型別|必填|說明及必要性|
+|---|---|---|---|
+|`designation_id` PK|`uuid`|是|完整指定版本鍵，分配時無適用版本才留空|
+|`scope_id` FK|`uuid`|是|指定範圍鍵，跨版本保持不變|
+|`effective_on` |`date`|是|指定生效日，決定適用順序|
+|`recorded_at` |`timestamptz`|是|資料庫登錄時點，區分追溯更正|
+|`withdrawn` |`boolean`|是|是否撤銷指定，保留原有版本|
+
+- `(scope_id)` → `beneficiary_designation_scopes(scope_id)`
+
+<a id="tbl-beneficiary_designation_members"></a>
+
+#### `beneficiary_designation_members`　指定受益人明細
+
+一列代表一版本一順位的一位指定受益人。追加。PK `(designation_id, priority_no, beneficiary_id)`
+
+|欄位及鍵|型別|必填|說明及必要性|
+|---|---|---|---|
+|`designation_id` PK, FK|`uuid`|是|完整指定版本鍵，分配時無適用版本才留空|
+|`priority_no` PK|`integer`|是|受益順位，數字小者優先|
+|`beneficiary_id` PK, FK|`uuid`|是|受益主體鍵，不以收款帳戶替代|
+|`allocation_method` |`text`|是|分配方式，決定比例或固定額的適用|
+|`share_numerator` |`integer`|否|比例分子，僅比例分配必填|
+|`share_denominator` |`integer`|否|比例分母，僅比例分配必填|
+|`fixed_amount` |`numeric(22,4)`|否|契約固定或優先給付額，僅此二種必填|
+
+- `(designation_id)` → `beneficiary_designations(designation_id)`
+- `(beneficiary_id)` → `parties(party_id)`
+
+<a id="tbl-beneficiary_designation_evidence"></a>
+
+#### `beneficiary_designation_evidence`　指定受益人憑證
+
+一列代表一指定版本引用的一份證據。追加。PK `(designation_id, evidence_id)`
+
+|欄位及鍵|型別|必填|說明及必要性|
+|---|---|---|---|
+|`designation_id` PK, FK|`uuid`|是|完整指定版本鍵，分配時無適用版本才留空|
+|`evidence_id` PK, FK|`uuid`|是|憑證鍵，供複數文件佐證|
+
+- `(designation_id)` → `beneficiary_designations(designation_id)`
+- `(evidence_id)` → `evidence_records(evidence_id)`
 
 <a id="dict-4a"></a>
 
@@ -11259,6 +11525,44 @@ BR-60　逐次記錄通道及實際發送時刻。
 |`payment_ref`|`text`|是|清償實付鍵|payouts.payment_ref|
 |`evidence_id`|`uuid`|是|收到的繳款證明|evidence_records.evidence_id|
 
+<a id="dict-23s"></a>
+
+### 23s　核定分配方法與比例
+
+<a id="tbl-allocation_terms"></a>
+
+#### `allocation_terms`　核定分配依據
+
+一列代表一筆正額分配採用的指定版本及進位條件。追加。PK `(allocation_decision_id)`
+
+|欄位及鍵|型別|必填|說明及必要性|
+|---|---|---|---|
+|`allocation_decision_id` PK, FK|`uuid`|是|分配決定鍵，重分配另立新鍵|
+|`designation_id` FK|`uuid`|否|完整指定版本鍵，分配時無適用版本才留空|
+|`priority_no` |`integer`|是|受益順位，數字小者優先|
+|`rounding_scale` |`integer`|是|最小支付精度，0 至 4 位小數|
+|`override_reason` |`text`|否|偏離指定時必填，記錄改採依據|
+
+- `(allocation_decision_id)` → `allocation_decisions(allocation_decision_id)`
+- `(designation_id)` → `beneficiary_designations(designation_id)`
+
+<a id="tbl-beneficiary_shares"></a>
+
+#### `beneficiary_shares`　核定受益份額
+
+一列代表一分配決定下一名有正額權利者的分配方法。追加。PK `(allocation_decision_id, beneficiary_id)`
+
+|欄位及鍵|型別|必填|說明及必要性|
+|---|---|---|---|
+|`allocation_decision_id` PK, FK|`uuid`|是|分配決定鍵，重分配另立新鍵|
+|`beneficiary_id` PK, FK|`uuid`|是|受益主體鍵，不以收款帳戶替代|
+|`allocation_method` |`text`|是|分配方式，決定比例或固定額的適用|
+|`share_numerator` |`integer`|否|比例分子，僅比例分配必填|
+|`share_denominator` |`integer`|否|比例分母，僅比例分配必填|
+
+- `(allocation_decision_id)` → `allocation_terms(allocation_decision_id)`
+- `(allocation_decision_id,beneficiary_id)` → `beneficiary_findings(allocation_decision_id,beneficiary_id)`
+
 <a id="dict-24"></a>
 
 ### 24　分期與分配
@@ -11555,7 +11859,7 @@ BR-60　逐次記錄通道及實際發送時刻。
 
 #### `payment_instructions`　付款指示
 
-付款指示，送交支付端的一筆指令
+理賠本地預占表頭。必須在同交易建立 [理賠請款單](#tbl-payment_requests)，外送內容見 [BR-72](#rights-requests)。
 
 追加。PK `(instruction_id)`　UK `(idempotency_key)`
 
@@ -11573,7 +11877,7 @@ BR-60　逐次記錄通道及實際發送時刻。
 
 #### `instruction_lines`　付款指示明細
 
-一筆指令預定沖銷的一筆分配
+一筆理賠請款預占的一筆已結算分配。只在理賠庫內參照結算，跨庫交換採請款明細鍵。
 
 追加。PK `(instruction_id, allocation_id)`
 
@@ -11592,7 +11896,7 @@ BR-60　逐次記錄通道及實際發送時刻。
 
 #### `payment_events`　付款狀態異動
 
-支付指令的一次狀態轉移
+一筆本地請款狀態轉移，事件順序與回報鍵依 [BR-73](#rights-requests)。
 
 追加。PK `(instruction_id, event_no)`
 
@@ -11673,6 +11977,55 @@ BR-60　逐次記錄通道及實際發送時刻。
 |`allocation_id`|uuid|是|權利人分配鍵|
 |`received_on`|date|是|收回入帳日|
 |`amount`|numeric(22,4)|是|本筆理賠幣金額，用於逐筆平衡|
+
+<a id="dict-26s"></a>
+
+### 26s　理賠請款與財務回報
+
+<a id="tbl-payment_requests"></a>
+
+#### `payment_requests`　理賠請款單
+
+一列代表一筆已提交的本地預占及其外部受款代碼。追加。PK `(instruction_id)`
+
+|欄位及鍵|型別|必填|說明及必要性|
+|---|---|---|---|
+|`instruction_id` PK, FK|`uuid`|是|本地指示鍵，沿用為請款識別|
+|`payee_ref` |`text`|是|外部受款代碼，供財務核對收款安排|
+|`submitted_at` |`timestamptz`|是|請款提交時點，供逾時對帳|
+
+- `(instruction_id)` → `payment_instructions(instruction_id)`
+
+<a id="tbl-payment_request_sources"></a>
+
+#### `payment_request_sources`　請款明細來源
+
+一列代表一次請款內一項分配的一種本金或利息來源。追加。PK `(request_line_id)`　UK `(instruction_id, allocation_id, component_code)`
+
+|欄位及鍵|型別|必填|說明及必要性|
+|---|---|---|---|
+|`request_line_id` PK|`uuid`|是|跨系統明細鍵，定位退匯與原給付|
+|`instruction_id` FK|`uuid`|是|本地指示鍵，沿用為請款識別|
+|`allocation_id` FK|`uuid`|是|來源分配鍵，限定理賠端反查|
+|`component_code` |`text`|是|款項性質，區別本金與利息|
+
+- `(instruction_id,allocation_id)` → `instruction_lines(instruction_id,allocation_id)`
+- `(instruction_id)` → `payment_requests(instruction_id)`
+
+<a id="tbl-payment_result_events"></a>
+
+#### `payment_result_events`　財務回報識別
+
+一列代表一次財務回報與理賠本地事件的對應。追加。PK `(result_ref)`　UK `(instruction_id, event_no)`
+
+|欄位及鍵|型別|必填|說明及必要性|
+|---|---|---|---|
+|`result_ref` PK|`text`|是|全域唯一財務回報鍵，防止重複核銷|
+|`instruction_id` FK|`uuid`|是|本地指示鍵，沿用為請款識別|
+|`event_no` FK|`integer`|是|單內事件序號，核對回報順序|
+
+- `(instruction_id)` → `payment_requests(instruction_id)`
+- `(instruction_id,event_no)` → `payment_events(instruction_id,event_no)`
 
 <a id="dict-26a"></a>
 
@@ -11966,39 +12319,7 @@ BR-58　原案的每次重算獨立留證。
 
 <a id="dict-28"></a>
 
-### 28　會計與結案後複查
-
-<a id="tbl-journal_entries"></a>
-
-#### `journal_entries`　會計分錄
-
-一筆理賠會計傳票
-
-追加。PK `(journal_id)`　UK `(source_ref)`
-
-|欄位|型別|必填|用途|風險|
-|---|---|---|---|---|
-|`journal_id` PK|`uuid`|是|傳票鍵|彙集同一過帳的借貸行|
-|`source_ref` UK|`text`|是|來源過帳識別|依來源對帳，防止整筆重送|
-|`posted_on`|`date`|是|過帳日|劃分會計期間|
-
-<a id="tbl-journal_lines"></a>
-
-#### `journal_lines`　分錄明細
-
-傳票的一筆借貸分錄
-
-追加。PK `(journal_id, line_no)`
-
-|欄位|型別|必填|用途|風險|
-|---|---|---|---|---|
-|`journal_id` PK FK|`uuid`|是|傳票鍵|定位會計交易|
-|`line_no` PK|`integer`|是|行次|同科目可多筆|
-|`account_code`|`text`|是|會計科目|依科目對帳|
-|`currency_code`|`text`|是|幣別|禁止跨幣直接相抵|
-|`signed_amount`|`numeric(22,4)`|是|借正貸負金額|同傳票同幣別必須平衡|
-
-- `(journal_id)` → `journal_entries(journal_id)`
+### 28　結案後複查
 
 <a id="tbl-review_cases"></a>
 
@@ -12188,6 +12509,19 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |`coverage_benefits`　保險給付項目|(coverage_id, benefit_ref)|clause_id, benefit_code, expense_pool|BR-31 符合|
 |`benefit_term_applications`　給付條款適用|(coverage_id, benefit_ref, modifier_id)|全為主屬性|BR-17 符合|
 |`benefit_subjects`　給付適用對象|(coverage_id, benefit_ref, subject_id)|全為主屬性|BR-17 符合|
+
+<a id="nf-4s"></a>
+
+### 4s　契約受益人指定
+
+每個候選鍵決定該表全部欄位。鍵聯集為主屬性，欄值原子化。依本節粒度，未假設任何鍵真子集或其他非超鍵決定非主屬性。可空的條件值不作候選鍵。這是各實體的相依檢查，未假設單一原始大表。
+
+|實體|全部候選鍵|非主屬性|3NF 判定|
+|---|---|---|---|
+|[beneficiary_designation_scopes　受益人指定範圍](#tbl-beneficiary_designation_scopes)|(scope_id)、(coverage_id, benefit_ref, subject_id)|全為主屬性|BR-70 所列相依下通過|
+|[beneficiary_designations　受益人指定版本](#tbl-beneficiary_designations)|(designation_id)、(scope_id, effective_on, recorded_at)|withdrawn|BR-70 所列相依下通過|
+|[beneficiary_designation_members　指定受益人明細](#tbl-beneficiary_designation_members)|(designation_id, priority_no, beneficiary_id)|allocation_method, share_numerator, share_denominator, fixed_amount|BR-70 所列相依下通過|
+|[beneficiary_designation_evidence　指定受益人憑證](#tbl-beneficiary_designation_evidence)|(designation_id, evidence_id)|全為主屬性|BR-70 所列相依下通過|
 
 <a id="nf-4a"></a>
 
@@ -12865,6 +13199,17 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |[`mortgage_findings`](#tbl-mortgage_findings)　抵押權保費資格認定|(allocation_decision_id, interest_id)|premium_current, evidence_id, notified_on, notice_id, paid_on, payment_id|上述相依下符合 3NF|
 |[`mortgage_proofs`](#tbl-mortgage_proofs)　抵押清償繳款證明|(allocation_decision_id, interest_id, payment_ref)|evidence_id|上述相依下符合 3NF|
 
+<a id="nf-23s"></a>
+
+### 23s　核定分配方法與比例
+
+每個候選鍵決定該表全部欄位。鍵聯集為主屬性，欄值原子化。依本節粒度，未假設任何鍵真子集或其他非超鍵決定非主屬性。可空的條件值不作候選鍵。這是各實體的相依檢查，未假設單一原始大表。
+
+|實體|全部候選鍵|非主屬性|3NF 判定|
+|---|---|---|---|
+|[allocation_terms　核定分配依據](#tbl-allocation_terms)|(allocation_decision_id)|designation_id, priority_no, rounding_scale, override_reason|BR-71 所列相依下通過|
+|[beneficiary_shares　核定受益份額](#tbl-beneficiary_shares)|(allocation_decision_id, beneficiary_id)|allocation_method, share_numerator, share_denominator|BR-71 所列相依下通過|
+
 <a id="nf-24"></a>
 
 ### 24　分期與分配
@@ -12915,6 +13260,18 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |`payout_lines`　實付明細|(payment_ref, allocation_id)|settled_amount|BR-07 符合|
 |`payout_reversals`　付款沖正|(payment_ref)、(reversal_ref)|reversed_on, reason|BR-13 符合|
 |`interest_returns`　溢付利息收回|(receipt_ref)|allocation_id, received_on, amount|通過¹|
+
+<a id="nf-26s"></a>
+
+### 26s　理賠請款與財務回報
+
+每個候選鍵決定該表全部欄位。鍵聯集為主屬性，欄值原子化。依本節粒度，未假設任何鍵真子集或其他非超鍵決定非主屬性。可空的條件值不作候選鍵。這是各實體的相依檢查，未假設單一原始大表。
+
+|實體|全部候選鍵|非主屬性|3NF 判定|
+|---|---|---|---|
+|[payment_requests　理賠請款單](#tbl-payment_requests)|(instruction_id)|payee_ref, submitted_at|BR-72、73 所列相依下通過|
+|[payment_request_sources　請款明細來源](#tbl-payment_request_sources)|(request_line_id)、(instruction_id, allocation_id, component_code)|全為主屬性|BR-72、73 所列相依下通過|
+|[payment_result_events　財務回報識別](#tbl-payment_result_events)|(result_ref)、(instruction_id, event_no)|全為主屬性|BR-72、73 所列相依下通過|
 
 <a id="nf-26a"></a>
 
@@ -12985,12 +13342,10 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 <a id="nf-28"></a>
 
-### 28　會計與結案後複查
+### 28　結案後複查
 
 |表名|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|`journal_entries`　會計分錄|(journal_id)、(source_ref)|posted_on|BR-14 符合|
-|`journal_lines`　分錄明細|(journal_id, line_no)|account_code, currency_code, signed_amount|BR-14 符合|
 |`review_cases`　審查事項|(review_id)|review_unit_id, review_kind, opened_at|BR-14 符合|
 |`review_evidence`　審查憑據|(review_id, evidence_id)|全為主屬性|BR-21 符合|
 |`review_decisions`　審查所涉原決定|(review_id)|decision_id|BR-18 符合|
@@ -13169,6 +13524,288 @@ order by e.received_at, e.evidence_id;
 
 應分開身分查證、審查、覆核、支付及稽核權限。只授權必要欄位，限制原始證號與醫療文件查詢，記錄讀取與匯出。外部鍵不得嵌入明文身分資料。服務須核實契約與額度配置、原件、資格、金額公式及狀態轉移。DDL 未建立登入帳號、列級存取政策、外部規則引擎或正式總帳介面。
 
+<a id="finance-reference"></a>
+
+## 獨立財務參考模型
+
+以下 SQL 由財務在**另一空白資料庫**選用，兩版擇一。理賠端只需第 6 節。財務端以 SERIALIZABLE 在同交易先收應付明細、最後寫表頭並核對總額，成功付款另記。回報事件由財務系統可靠送達，參考庫不包含銀行通道、外部身分主檔、傳輸佇列、沖退作業或完整會計流程。部署時撤銷應用角色的 DDL、TRUNCATE 及觸發器管理權限。
+
+<a id="fig-F"></a>
+
+### F　財務應付與實付
+
+[逐欄說明](#dict-F) · [候選鍵](#nf-F) · [業務與驗收](#rights-requests)
+
+```mermaid
+erDiagram
+  direction TB
+  payables["payables　財務應付單"] {
+    uuid request_id PK "跨系統請款鍵"
+    text idempotency_key UK "冪等鍵"
+    text payee_ref "外部受款代碼"
+    timestamptz submitted_at "請款提交時點"
+    text currency_code "請款幣別"
+    numeric requested_amount "來源要求的實付總額"
+  }
+  payable_lines["payable_lines　財務應付明細"] {
+    uuid request_line_id PK "跨系統明細鍵"
+    uuid request_id FK "跨系統請款鍵"
+    text benefit_code "請款當時的給付代碼"
+    text component_code "款項性質"
+    numeric amount "請款幣別的明細金額"
+  }
+  disbursements["disbursements　財務實付"] {
+    text payment_ref PK "財務成功交易鍵"
+    uuid request_id FK, UK "跨系統請款鍵"
+    text account_holder_ref "帳戶持有人代碼"
+    text approved_by "財務核准者代碼"
+    date paid_on "實付日期"
+    numeric paid_amount "銀行實付金額"
+  }
+  payables ||..o{ payable_lines : "跨系統請款鍵"
+  payables ||..o| disbursements : "跨系統請款鍵"
+```
+
+<a id="dict-F"></a>
+
+### F　財務應付與實付
+
+<a id="tbl-payables"></a>
+
+#### `payables`　財務應付單
+
+一列代表財務接收且驗證完成的一張請款。追加。PK `(request_id)`　UK `(idempotency_key)`
+
+|欄位及鍵|型別|必填|說明及必要性|
+|---|---|---|---|
+|`request_id` PK|`uuid`|是|跨系統請款鍵，財務端本地識別|
+|`idempotency_key` UK|`text`|是|冪等鍵，攔截重送|
+|`payee_ref` |`text`|是|外部受款代碼，供財務核對收款安排|
+|`submitted_at` |`timestamptz`|是|請款提交時點，供逾時對帳|
+|`currency_code` |`text`|是|請款幣別，限定整單金額單位|
+|`requested_amount` |`numeric(22,4)`|是|來源要求的實付總額，獨立核對明細|
+
+
+<a id="tbl-payable_lines"></a>
+
+#### `payable_lines`　財務應付明細
+
+一列代表一行給付用途及應付金額。追加。PK `(request_line_id)`
+
+|欄位及鍵|型別|必填|說明及必要性|
+|---|---|---|---|
+|`request_line_id` PK|`uuid`|是|跨系統明細鍵，定位退匯與原給付|
+|`request_id` FK|`uuid`|是|跨系統請款鍵，財務端本地識別|
+|`benefit_code` |`text`|是|請款當時的給付代碼，供財務查詢用途|
+|`component_code` |`text`|是|款項性質，區別本金與利息|
+|`amount` |`numeric(22,4)`|是|請款幣別的明細金額，逐行對帳|
+
+- `(request_id)` → `payables(request_id)`
+
+<a id="tbl-disbursements"></a>
+
+#### `disbursements`　財務實付
+
+一列代表一張應付單的一次成功付款。追加。PK `(payment_ref)`　UK `(request_id)`
+
+|欄位及鍵|型別|必填|說明及必要性|
+|---|---|---|---|
+|`payment_ref` PK|`text`|是|財務成功交易鍵，供回報及對帳|
+|`request_id` FK, UK|`uuid`|是|跨系統請款鍵，財務端本地識別|
+|`account_holder_ref` |`text`|是|帳戶持有人代碼，財務核驗代領|
+|`approved_by` |`text`|是|財務核准者代碼，保留付款責任|
+|`paid_on` |`date`|是|實付日期，供銀行對帳|
+|`paid_amount` |`numeric(22,4)`|是|銀行實付金額，供核對原請款|
+
+- `(request_id)` → `payables(request_id)`
+
+<a id="nf-F"></a>
+
+### F　財務應付與實付
+
+每個候選鍵決定該表全部欄位。鍵聯集為主屬性，欄值原子化。依本節粒度，未假設任何鍵真子集或其他非超鍵決定非主屬性。可空的條件值不作候選鍵。這是各實體的相依檢查，未假設單一原始大表。
+
+|實體|全部候選鍵|非主屬性|3NF 判定|
+|---|---|---|---|
+|[payables　財務應付單](#tbl-payables)|(request_id)、(idempotency_key)|payee_ref, submitted_at, currency_code, requested_amount|BR-73 所列相依下通過|
+|[payable_lines　財務應付明細](#tbl-payable_lines)|(request_line_id)|request_id, benefit_code, component_code, amount|BR-73 所列相依下通過|
+|[disbursements　財務實付](#tbl-disbursements)|(payment_ref)、(request_id)|account_holder_ref, approved_by, paid_on, paid_amount|BR-73 所列相依下通過|
+
+### 財務端會計分錄
+
+財務內部依來源過帳識別核對交易，資料庫核對傳票借貸平衡。科目、原交易金額及關帳由財務服務控管。
+
+```mermaid
+erDiagram
+  direction TB
+  journal_entries["journal_entries　會計分錄"] {
+    uuid journal_id PK "傳票鍵"
+    text source_ref UK "來源過帳識別"
+    date posted_on "過帳日"
+  }
+  journal_lines["journal_lines　分錄明細"] {
+    uuid journal_id PK, FK "傳票鍵"
+    integer line_no PK "行次"
+    text account_code "會計科目"
+    text currency_code "幣別"
+    numeric signed_amount "借正貸負金額"
+  }
+  journal_entries ||--o{ journal_lines : "傳票鍵"
+```
+
+<a id="tbl-journal_entries"></a>
+
+#### `journal_entries`　會計分錄
+
+一筆理賠會計傳票
+
+追加。PK `(journal_id)`　UK `(source_ref)`
+
+|欄位|型別|必填|用途|風險|
+|---|---|---|---|---|
+|`journal_id` PK|`uuid`|是|傳票鍵|彙集同一過帳的借貸行|
+|`source_ref` UK|`text`|是|來源過帳識別|依來源對帳，防止整筆重送|
+|`posted_on`|`date`|是|過帳日|劃分會計期間|
+
+<a id="tbl-journal_lines"></a>
+
+#### `journal_lines`　分錄明細
+
+傳票的一筆借貸分錄
+
+追加。PK `(journal_id, line_no)`
+
+|欄位|型別|必填|用途|風險|
+|---|---|---|---|---|
+|`journal_id` PK FK|`uuid`|是|傳票鍵|定位會計交易|
+|`line_no` PK|`integer`|是|行次|同科目可多筆|
+|`account_code`|`text`|是|會計科目|依科目對帳|
+|`currency_code`|`text`|是|幣別|禁止跨幣直接相抵|
+|`signed_amount`|`numeric(22,4)`|是|借正貸負金額|同傳票同幣別必須平衡|
+
+- `(journal_id)` → `journal_entries(journal_id)`
+
+|實體|候選鍵|非主屬性|判定|
+|---|---|---|---|
+|`journal_entries`　會計分錄|(journal_id)、(source_ref)|posted_on|BR-14 符合|
+|`journal_lines`　分錄明細|(journal_id, line_no)|account_code, currency_code, signed_amount|BR-14 符合|
+
+### 財務庫建置 SQL
+
+```sql
+begin;
+create schema finance;
+set local search_path = finance, pg_temp;
+
+create table finance.payables (
+ request_id uuid not null,
+ idempotency_key text not null check (btrim(idempotency_key)<>''),
+ payee_ref text not null check (btrim(payee_ref)<>''),
+ submitted_at timestamptz not null check (isfinite(submitted_at)),
+ currency_code text not null check (btrim(currency_code)<>''),
+ requested_amount numeric(22,4) not null check (requested_amount>0 and requested_amount<'NaN'::numeric),
+ primary key (request_id),
+ unique (idempotency_key)
+);
+
+create table finance.payable_lines (
+ request_line_id uuid not null,
+ request_id uuid not null references payables (request_id) deferrable initially deferred,
+ benefit_code text not null check (btrim(benefit_code)<>''),
+ component_code text not null check (component_code in ('PRINCIPAL','INTEREST')),
+ amount numeric(22,4) not null check (amount>0 and amount<'NaN'::numeric),
+ primary key (request_line_id)
+);
+create index ix_payables_payee on payables (payee_ref,submitted_at);
+create index ix_payables_lines on payable_lines (request_id);
+
+create table finance.disbursements (
+ payment_ref text not null check (btrim(payment_ref)<>''),
+ request_id uuid not null references payables (request_id),
+ account_holder_ref text not null check (btrim(account_holder_ref)<>''),
+ approved_by text not null check (btrim(approved_by)<>''),
+ paid_on date not null check (isfinite(paid_on)),
+ paid_amount numeric(22,4) not null check (paid_amount>0 and paid_amount<'NaN'::numeric),
+ primary key (payment_ref),
+ unique (request_id)
+);
+
+create function finance.guard_payable() returns trigger language plpgsql set search_path from current as $$
+begin
+ if tg_op<>'INSERT' or current_setting('transaction_isolation')<>'serializable'
+ then raise exception 'Append only in serializable transaction'; end if;
+ if tg_table_name='payable_lines' then
+  if exists(select 1 from payables where request_id=new.request_id) then raise exception 'Closed payable'; end if;
+ elsif tg_table_name='payables' then
+  if new.requested_amount is distinct from (select sum(amount) from payable_lines where request_id=new.request_id)
+   then raise exception 'Payable lines do not reconcile'; end if;
+ elsif tg_table_name='disbursements' then
+  if new.paid_amount is distinct from (select requested_amount from payables where request_id=new.request_id)
+   then raise exception 'Payment must match payable'; end if;
+ end if;
+ return new;
+end;
+$$;
+create trigger protect before insert or update or delete on payables for each row execute function finance.guard_payable();
+create trigger protect before insert or update or delete on payable_lines for each row execute function finance.guard_payable();
+create trigger protect before insert or update or delete on disbursements for each row execute function finance.guard_payable();
+
+
+create view finance.v_payee_purposes with (security_invoker=true) as
+ select a.payee_ref,a.request_id,a.submitted_at,l.request_line_id,l.benefit_code,l.component_code,
+  a.currency_code,l.amount,d.payment_ref,d.paid_on
+ from payables a join payable_lines l using(request_id) left join disbursements d using(request_id);
+
+create schema accounting;
+set local search_path = accounting, finance, pg_temp;
+create table accounting.journal_entries (
+ journal_id uuid not null,
+ source_ref text not null,
+ posted_on date not null,
+ primary key (journal_id),
+ unique (source_ref),
+ check (btrim(source_ref) <> '')
+);
+
+create table accounting.journal_lines (
+ journal_id uuid not null,
+ line_no integer not null,
+ account_code text not null,
+ currency_code text not null,
+ signed_amount numeric(22,4) not null,
+ primary key (journal_id, line_no),
+ foreign key (journal_id) references journal_entries (journal_id) on delete restrict,
+ check (btrim(account_code) <> ''),
+ check (btrim(currency_code) <> ''),
+ check (signed_amount <> 'NaN'::numeric),
+ check (line_no > 0 and signed_amount <> 0)
+);
+
+create function require_balanced_journal() returns trigger
+language plpgsql set search_path from current as $$
+begin
+  if not exists (select 1 from journal_lines where journal_id = new.journal_id)
+    or exists (select 1 from journal_lines where journal_id = new.journal_id
+         group by currency_code having sum(signed_amount) <> 0) then
+    raise exception 'Unbalanced journal %', new.journal_id;
+  end if;
+  return null;
+end;
+$$;
+
+create constraint trigger balance_header after insert on journal_entries
+deferrable initially deferred for each row execute function require_balanced_journal();
+
+create constraint trigger balance_lines after insert on journal_lines
+deferrable initially deferred for each row execute function require_balanced_journal();
+
+
+create trigger protect before insert or update or delete on journal_entries for each row execute function finance.guard_payable();
+create trigger protect before insert or update or delete on journal_lines for each row execute function finance.guard_payable();
+
+commit;
+```
+
 <a id="ddl"></a>
 
 ## 6. 完整 PostgreSQL 16 建置 DDL
@@ -13178,7 +13815,6 @@ order by e.received_at, e.evidence_id;
 ```sql
 begin;
 create schema claim;
-create schema accounting;
 create schema adjudication;
 create schema entitlement;
 create schema evidence;
@@ -13192,7 +13828,7 @@ create schema property;
 create schema recovery;
 create schema settlement;
 create schema opt_api;
-set local search_path = claim, accounting, adjudication, entitlement, evidence, liability, medical, party, payment, policy, product, property, recovery, settlement, pg_temp;
+set local search_path = claim, adjudication, entitlement, evidence, liability, medical, party, payment, policy, product, property, recovery, settlement, pg_temp;
 
 create table party.parties (
  party_id uuid not null,
@@ -16123,29 +16759,6 @@ create table entitlement.entitlement_transfers (
  foreign key (allocation_id,adjustment_ref) references decision_offsets (allocation_id,adjustment_ref), check (amount>0 and allocation_id<>destination_id)
 );
 
-create table accounting.journal_entries (
- journal_id uuid not null,
- source_ref text not null,
- posted_on date not null,
- primary key (journal_id),
- unique (source_ref),
- check (btrim(source_ref) <> '')
-);
-
-create table accounting.journal_lines (
- journal_id uuid not null,
- line_no integer not null,
- account_code text not null,
- currency_code text not null,
- signed_amount numeric(22,4) not null,
- primary key (journal_id, line_no),
- foreign key (journal_id) references journal_entries (journal_id) on delete restrict,
- check (btrim(account_code) <> ''),
- check (btrim(currency_code) <> ''),
- check (signed_amount <> 'NaN'::numeric),
- check (line_no > 0 and signed_amount <> 0)
-);
-
 create table claim.review_cases (
  review_id uuid not null,
  review_unit_id uuid not null,
@@ -17210,24 +17823,6 @@ select *,principal_due+interest_due payable,principal_paid+net_interest_paid pai
  principal_due-principal_paid as principal_open,greatest(interest_due-net_interest_paid,0) interest_open,
  greatest(net_interest_paid-interest_due,0) interest_receivable,
  principal_due-principal_paid+greatest(interest_due-net_interest_paid,0) outstanding from remaining;
-
-create function require_balanced_journal() returns trigger
-language plpgsql set search_path from current as $$
-begin
-  if not exists (select 1 from journal_lines where journal_id = new.journal_id)
-    or exists (select 1 from journal_lines where journal_id = new.journal_id
-         group by currency_code having sum(signed_amount) <> 0) then
-    raise exception 'Unbalanced journal %', new.journal_id;
-  end if;
-  return null;
-end;
-$$;
-
-create constraint trigger balance_header after insert on journal_entries
-deferrable initially deferred for each row execute function require_balanced_journal();
-
-create constraint trigger balance_lines after insert on journal_lines
-deferrable initially deferred for each row execute function require_balanced_journal();
 
 -- 涉及跨列判斷的交易一律使用 SERIALIZABLE，40001 由呼叫端整筆重試。
 create function require_serializable() returns trigger language plpgsql set search_path from current as $$
@@ -21781,10 +22376,375 @@ create view liability.v_mortgage_proof_status15 with (security_invoker=true) as
  from v_mortgage_receipts15 v left join mortgage_proofs p using(allocation_decision_id,interest_id,payment_ref)
  left join evidence_records e on e.evidence_id=p.evidence_id;
 -- END LOSS18
+-- BR-70 指定以給付及承保對象為範圍。先送子列，最後寫入完整版本。
+create table policy.beneficiary_designation_scopes (
+ scope_id uuid not null,
+ coverage_id uuid not null,
+ benefit_ref text not null,
+ subject_id uuid not null,
+ primary key (scope_id),
+ unique (coverage_id,benefit_ref,subject_id),
+ foreign key (coverage_id,benefit_ref,subject_id) references benefit_subjects (coverage_id,benefit_ref,subject_id)
+);
+
+create table policy.beneficiary_designations (
+ designation_id uuid not null,
+ scope_id uuid not null references beneficiary_designation_scopes (scope_id),
+ effective_on date not null check (isfinite(effective_on)),
+ recorded_at timestamptz not null default clock_timestamp(),
+ withdrawn boolean not null,
+ primary key (designation_id),
+ unique (scope_id,effective_on,recorded_at)
+);
+
+create table policy.beneficiary_designation_members (
+ designation_id uuid not null references beneficiary_designations (designation_id) deferrable initially deferred,
+ priority_no integer not null check (priority_no>0),
+ beneficiary_id uuid not null references parties (party_id),
+ allocation_method text not null,
+ share_numerator integer,
+ share_denominator integer,
+ fixed_amount numeric(22,4),
+ primary key (designation_id,priority_no,beneficiary_id),
+ check (allocation_method in ('PROPORTIONAL','EQUAL','FIXED','PRIORITY','RESIDUAL')),
+ check ((allocation_method='PROPORTIONAL')=(share_numerator is not null)
+    and (share_numerator is null)=(share_denominator is null)
+    and (share_numerator is null or share_numerator between 1 and share_denominator)),
+ check ((allocation_method in ('FIXED','PRIORITY'))=(fixed_amount is not null)
+    and (fixed_amount is null or (fixed_amount>0 and fixed_amount<'NaN'::numeric)))
+);
+
+create table policy.beneficiary_designation_evidence (
+ designation_id uuid not null references beneficiary_designations (designation_id) deferrable initially deferred,
+ evidence_id uuid not null references evidence_records (evidence_id),
+ primary key (designation_id,evidence_id)
+);
+
+-- BR-71 每筆正額分配保留採用版本及最小幣別單位，比例屬於權利人認定。
+create table entitlement.allocation_terms (
+ allocation_decision_id uuid not null references allocation_decisions (allocation_decision_id),
+ designation_id uuid references beneficiary_designations (designation_id),
+ priority_no integer not null check (priority_no>0),
+ rounding_scale integer not null check (rounding_scale between 0 and 4),
+ override_reason text check (btrim(override_reason)<>''),
+ primary key (allocation_decision_id)
+);
+
+create table entitlement.beneficiary_shares (
+ allocation_decision_id uuid not null references allocation_terms (allocation_decision_id),
+ beneficiary_id uuid not null,
+ allocation_method text not null,
+ share_numerator integer,
+ share_denominator integer,
+ primary key (allocation_decision_id,beneficiary_id),
+ foreign key (allocation_decision_id,beneficiary_id) references beneficiary_findings (allocation_decision_id,beneficiary_id),
+ check (allocation_method in ('PROPORTIONAL','EQUAL','FIXED','PRIORITY','RESIDUAL')),
+ check ((allocation_method='PROPORTIONAL')=(share_numerator is not null)
+    and (share_numerator is null)=(share_denominator is null)
+    and (share_numerator is null or share_numerator between 1 and share_denominator))
+);
+
+create index ix_designated_party on beneficiary_designation_members (beneficiary_id);
+create index ix_designation_proof on beneficiary_designation_evidence (evidence_id);
+create index ix_adopted_designation on allocation_terms (designation_id);
+
+-- 不做有限小數近似。跨分母以 numeric 整數通分，每輪約分。
+create function entitlement.check_split70(k uuid, contract boolean) returns void
+language plpgsql set search_path from current as $$
+declare g record; m record; n numeric; d numeric; factor numeric;
+begin
+ for g in
+  select priority_no,count(*) cnt,count(*) filter(where allocation_method='PROPORTIONAL') ratios,
+   count(*) filter(where allocation_method='EQUAL') equals_n,
+   count(*) filter(where allocation_method='RESIDUAL') residuals
+  from (
+   select priority_no,allocation_method from beneficiary_designation_members where contract and designation_id=k
+   union all
+   select priority_no,allocation_method from beneficiary_shares join allocation_terms using(allocation_decision_id) where not contract and allocation_decision_id=k
+  ) x group by priority_no
+ loop
+  if g.ratios not in (0,g.cnt) or g.equals_n not in (0,g.cnt) or g.residuals>1 then
+   raise exception 'Incompatible share methods in tier %',g.priority_no;
+  end if;
+  if g.ratios>0 then
+   n:=0; d:=1;
+   for m in
+    select share_numerator,share_denominator from beneficiary_designation_members
+     where contract and designation_id=k and priority_no=g.priority_no
+    union all
+    select share_numerator,share_denominator from beneficiary_shares join allocation_terms using(allocation_decision_id)
+     where not contract and allocation_decision_id=k and priority_no=g.priority_no
+   loop
+    n:=n*m.share_denominator+d*m.share_numerator;
+    d:=d*m.share_denominator;
+    factor:=gcd(n,d); n:=div(n,factor); d:=div(d,factor);
+   end loop;
+   if n<>d then raise exception 'Shares must total one per tier'; end if;
+  end if;
+ end loop;
+end;
+$$;
+
+create function policy.designation70() returns trigger language plpgsql set search_path from current as $$
+begin
+ if tg_table_name<>'beneficiary_designations' then
+  if exists(select 1 from beneficiary_designations where designation_id=new.designation_id)
+   then raise exception 'Designation already frozen'; end if;
+  return new;
+ end if;
+ new.recorded_at:=clock_timestamp();
+ if new.withdrawn=exists(select 1 from beneficiary_designation_members where designation_id=new.designation_id)
+  or not exists(select 1 from beneficiary_designation_evidence where designation_id=new.designation_id)
+  or exists(select 1 from beneficiary_designation_evidence p join evidence_records e using(evidence_id)
+    where p.designation_id=new.designation_id and e.received_at>new.recorded_at)
+ then raise exception 'Missing or invalid designation members or proof'; end if;
+ perform entitlement.check_split70(new.designation_id,true);
+ return new;
+end;
+$$;
+create trigger freeze70 before insert on beneficiary_designations for each row execute function policy.designation70();
+create trigger freeze70 before insert on beneficiary_designation_members for each row execute function policy.designation70();
+create trigger freeze70 before insert on beneficiary_designation_evidence for each row execute function policy.designation70();
+
+-- 封存的審理單元提供原始標的及給付，避免更正現況後改寫舊請款。
+create view entitlement.v_distribution_basis with (security_invoker=true) as
+ select a.allocation_decision_id,r.basis_on,h.coverage_id,h.benefit_ref,h.subject_id,b.benefit_code
+ from allocation_decisions a join claim_decisions c on c.decision_id=a.claim_decision_id
+ join claim_calculations r on r.run_id=c.run_id
+ join run_fact_changes f on f.run_id=r.run_id and f.used_on=r.basis_on
+ join h_claim_review_units h on h.change_id=f.change_id and h.review_unit_id=r.review_unit_id
+ join coverage_benefits b on b.coverage_id=h.coverage_id and b.benefit_ref=h.benefit_ref;
+
+create function entitlement.shares71() returns trigger language plpgsql set search_path from current as $$
+declare k uuid:=new.allocation_decision_id; a record; t record; b record;
+ chosen uuid; units numeric; mult numeric; members numeric;
+begin
+ if tg_table_name<>'allocation_seals' then
+  if exists(select 1 from allocation_seals where allocation_decision_id=k) then raise exception 'Shares frozen'; end if;
+  return new;
+ end if;
+ select * into strict a from v_allocation_versions where allocation_decision_id=k;
+ if coalesce(a.cash_entitlement,0)=0 then
+  if exists(select 1 from allocation_terms where allocation_decision_id=k) then raise exception 'No cash to split'; end if;
+  return new;
+ end if;
+ select * into strict t from allocation_terms where allocation_decision_id=k;
+ select * into strict b from entitlement.v_distribution_basis where allocation_decision_id=k;
+ select v.designation_id into chosen from beneficiary_designation_scopes s join beneficiary_designations v using(scope_id)
+  where s.coverage_id=b.coverage_id and s.benefit_ref=b.benefit_ref and s.subject_id=b.subject_id
+    and v.effective_on<=b.basis_on and v.recorded_at<=a.decided_at
+  order by v.effective_on desc,v.recorded_at desc limit 1;
+ if chosen is distinct from t.designation_id then raise exception 'Wrong designation version or scope'; end if;
+ if exists(select 1 from beneficiary_findings f left join beneficiary_shares s using(allocation_decision_id,beneficiary_id)
+   where f.allocation_decision_id=k and ((f.right_amount is not null)<>(s.beneficiary_id is not null)
+    or (f.basis_code='DESIGNATED' and f.right_amount is not null and not exists(
+      select 1 from beneficiary_designation_members m where m.designation_id=chosen and m.beneficiary_id=f.beneficiary_id))))
+ then raise exception 'Share must match a positive right and valid basis'; end if;
+ select count(*) into members from beneficiary_shares where allocation_decision_id=k;
+ if members=0 then raise exception 'Select one eligible beneficiary tier'; end if;
+ perform entitlement.check_split70(k,false);
+ if chosen is not null and t.override_reason is null and exists(select 1 from beneficiary_designations where designation_id=chosen and not withdrawn)
+ and exists(
+  with original as (select * from beneficiary_designation_members where designation_id=chosen
+   and priority_no=(select min(priority_no) from beneficiary_designation_members where designation_id=chosen)),
+  adopted as (select s.*,t.priority_no as priority_no,f.right_amount from beneficiary_shares s join beneficiary_findings f using(allocation_decision_id,beneficiary_id)
+   where s.allocation_decision_id=k)
+  select 1 from original o full join adopted x using(beneficiary_id,priority_no,allocation_method)
+  where o.beneficiary_id is null or x.beneficiary_id is null
+   or o.share_numerator::numeric*x.share_denominator<>o.share_denominator::numeric*x.share_numerator
+   or (o.fixed_amount is not null and o.fixed_amount<>x.right_amount)
+ ) then raise exception 'Changed tier, member, method or amount needs documented override'; end if;
+ mult:=power(10::numeric,t.rounding_scale); units:=a.cash_entitlement*mult;
+ if units<>trunc(units) or exists(select 1 from beneficiary_findings f where f.allocation_decision_id=k
+   and f.right_amount*mult<>trunc(f.right_amount*mult)) then raise exception 'Invalid currency scale'; end if;
+ -- 最大餘數法。同餘數以 UUID 排序。用交叉相乘比較餘數，避免除法捨入。
+ if exists(
+  with parts as (
+   select s.beneficiary_id,f.right_amount*mult actual,units*coalesce(s.share_numerator,1) top_n,
+    coalesce(s.share_denominator,members) bottom_n
+   from beneficiary_shares s join beneficiary_findings f using(allocation_decision_id,beneficiary_id)
+   where s.allocation_decision_id=k and s.allocation_method in ('EQUAL','PROPORTIONAL')
+  ), amounts as (select *,div(top_n,bottom_n) base,mod(top_n,bottom_n) rem_n from parts)
+  select 1 from amounts x where x.actual<>x.base+case when
+   (select count(*) from amounts y where y.rem_n*x.bottom_n>x.rem_n*y.bottom_n
+    or (y.rem_n*x.bottom_n=x.rem_n*y.bottom_n and y.beneficiary_id<x.beneficiary_id))
+    <units-(select sum(base) from amounts) then 1 else 0 end
+ ) then raise exception 'Beneficiary amount does not follow approved ratio'; end if;
+ return new;
+end;
+$$;
+create trigger freeze71 before insert on allocation_terms for each row execute function entitlement.shares71();
+create trigger freeze71 before insert on beneficiary_shares for each row execute function entitlement.shares71();
+create trigger split71 before insert on allocation_seals for each row execute function entitlement.shares71();
+
+-- BR-72 理賠本地請款。沿用指示鍵及保留機制，不對財務庫建立外鍵。
+create table payment.payment_requests (
+ instruction_id uuid not null references payment_instructions (instruction_id),
+ payee_ref text not null check (btrim(payee_ref)<>''),
+ submitted_at timestamptz not null default clock_timestamp() check (isfinite(submitted_at)),
+ primary key (instruction_id)
+);
+
+create table payment.payment_request_sources (
+ request_line_id uuid not null default gen_random_uuid(),
+ instruction_id uuid not null,
+ allocation_id uuid not null,
+ component_code text not null check (component_code in ('PRINCIPAL','INTEREST')),
+ primary key (request_line_id),
+ unique (instruction_id,allocation_id,component_code),
+ foreign key (instruction_id,allocation_id) references instruction_lines (instruction_id,allocation_id),
+ foreign key (instruction_id) references payment_requests (instruction_id) deferrable initially deferred
+);
+
+create table payment.payment_result_events (
+ result_ref text not null check (btrim(result_ref)<>''),
+ instruction_id uuid not null references payment_requests (instruction_id),
+ event_no integer not null check (event_no>1),
+ primary key (result_ref),
+ unique (instruction_id,event_no),
+ foreign key (instruction_id,event_no) references payment_events (instruction_id,event_no)
+);
+
+create index ix_request_payee on payment_requests (payee_ref,submitted_at);
+
+-- 當次請款的給付項目及款項性質。以累計金額換匯後相減，整單只承擔一次尾差。
+create view payment.payment_request_lines with (security_invoker=true) as
+ with items as (
+  select s.instruction_id,s.request_line_id,s.component_code,b.benefit_code,
+   case when s.component_code='INTEREST' then l.interest_amount else l.reserved_amount-l.interest_amount end src,
+   f.rate,f.rounding_scale
+  from payment_request_sources s join instruction_lines l using(instruction_id,allocation_id)
+  join benefit_allocations x on x.allocation_id=s.allocation_id
+  join benefit_installments i on i.installment_id=x.installment_id
+  join awarded_benefits w on w.benefit_id=i.benefit_id
+  join entitlement.v_distribution_basis b on b.allocation_decision_id=w.allocation_decision_id
+  left join opt_api.fx_confirmations f on f.instruction_id=s.instruction_id
+ ), totals as (
+  select *,sum(src) over(partition by instruction_id order by request_line_id rows unbounded preceding) running from items
+ )
+ select instruction_id as request_id,request_line_id,benefit_code,component_code,
+  case when rate is null then src else round(running*rate,rounding_scale)-round((running-src)*rate,rounding_scale) end amount
+ from totals;
+
+-- 僅整合服務讀這個投影。財務收到白名單欄位，不需要理賠資料庫帳號。
+create view payment.v_request_export with (security_invoker=true) as
+ select r.instruction_id request_id,q.idempotency_key,r.payee_ref,r.submitted_at,q.currency_code,q.requested_amount,
+  l.request_line_id,l.benefit_code,l.component_code,l.amount
+ from payment_requests r join payment_instructions q using(instruction_id)
+ join payment_request_lines l on l.request_id=r.instruction_id;
+
+create view payment.payment_request_events with (security_invoker=true) as
+ select e.instruction_id request_id,e.event_no,e.state_code,e.occurred_at,e.reason,x.result_ref
+ from payment_events e left join payment_result_events x using(instruction_id,event_no);
+
+create view payment.v_payee_benefits with (security_invoker=true) as
+ select p.payee_id,p.role_code,p.primary_name,a.beneficiary_id,s.allocation_id,v.*,
+  e.state_code,e.occurred_at
+ from payment.v_named_payees21 p join payment_request_sources s using(instruction_id)
+ join benefit_allocations a using(allocation_id)
+ join payment.v_request_export v on v.request_line_id=s.request_line_id
+ join lateral (select h.state_code,h.occurred_at from payment_events h
+    where h.instruction_id=s.instruction_id order by h.event_no desc limit 1) e on true;
+
+create function payment.submit72() returns trigger language plpgsql set search_path from current as $$
+begin
+ if tg_table_name='payment_request_sources' then
+  if exists(select 1 from payment_requests where instruction_id=new.instruction_id)
+   then raise exception 'Request already submitted'; end if;
+  return new;
+ end if;
+ insert into payment_request_sources(instruction_id,allocation_id,component_code)
+ select l.instruction_id,l.allocation_id,c.kind from instruction_lines l
+ cross join lateral (values ('PRINCIPAL',l.reserved_amount-l.interest_amount),('INTEREST',l.interest_amount)) c(kind,qty)
+ where l.instruction_id=new.instruction_id and c.qty>0;
+ if not exists(select 1 from payment_request_lines p join payment_instructions q on q.instruction_id=p.request_id
+    where p.request_id=new.instruction_id group by q.requested_amount
+    having sum(p.amount)=q.requested_amount and min(p.amount)>0
+     and count(*)=count(distinct p.request_line_id)
+     and count(*)=(select count(*) from payment_request_sources where instruction_id=new.instruction_id))
+ then raise exception 'Missing benefit basis or request total mismatch'; end if;
+ return new;
+end;
+$$;
+create trigger request72 before insert on payment_requests for each row execute function payment.submit72();
+create trigger freeze72 before insert on payment_request_sources for each row execute function payment.submit72();
+
+create function payment.publish72() returns trigger language plpgsql set search_path from current as $$
+begin
+ insert into payment_events(instruction_id,event_no,state_code,occurred_at,actor_ref)
+ values(new.instruction_id,1,'SUBMITTED',new.submitted_at,current_user);
+ return new;
+end;
+$$;
+create trigger publish72 after insert on payment_requests for each row execute function payment.publish72();
+
+-- 允許正向回報與多次退匯，失敗、取消或整筆沖銷後須另開請款。
+create function payment.sequence72() returns trigger language plpgsql set search_path from current as $$
+declare prev text;
+begin
+ if new.event_no=1 then
+  if new.state_code<>'SUBMITTED' or not exists(select 1 from payment_requests
+    where instruction_id=new.instruction_id and submitted_at=new.occurred_at)
+   then raise exception 'First event must be the request'; end if;
+ else
+  select state_code into strict prev from payment_events where instruction_id=new.instruction_id and event_no=new.event_no-1;
+  if not ((prev='SUBMITTED' and new.state_code in ('ACCEPTED','FAILED','CANCELLED'))
+   or (prev='ACCEPTED' and new.state_code in ('PAID','FAILED','CANCELLED'))
+   or (prev='PAID' and new.state_code in ('REVERSED','RETURNED'))
+   or (prev='RETURNED' and new.state_code='RETURNED'))
+  then raise exception 'Invalid request status transition'; end if;
+ end if;
+ return new;
+end;
+$$;
+create trigger sequence72 before insert on payment_events for each row execute function payment.sequence72();
+
+-- BR-73 每筆回報與理賠本地的實付、沖銷、退匯收據必須雙向一致。
+create function payment.match73() returns trigger language plpgsql set search_path from current as $$
+declare k uuid;
+begin
+ if tg_table_name in ('payout_reversals','payment_returns') then
+  select instruction_id into strict k from payouts where payment_ref=new.payment_ref;
+ else
+  k:=new.instruction_id;
+ end if;
+ if not exists(select 1 from payment_requests where instruction_id=k)
+  or exists(select 1 from payment.payment_request_events where request_id=k and event_no>1 and result_ref is null)
+  or exists(
+   with expected as (
+    select state_code,result_ref from payment.payment_request_events
+     where request_id=k and state_code in ('PAID','REVERSED','RETURNED')
+   ), actual as (
+    select 'PAID' state_code,payment_ref result_ref from payouts where instruction_id=k
+    union all select 'REVERSED',r.reversal_ref from payout_reversals r join payouts p using(payment_ref) where p.instruction_id=k
+    union all select 'RETURNED',r.return_ref from payment_returns r join payouts p using(payment_ref) where p.instruction_id=k
+   )
+   select 1 from expected e full join actual a using(state_code,result_ref)
+    where e.result_ref is null or a.result_ref is null
+  ) then raise exception 'Missing request, result reference or matching posting'; end if;
+ return null;
+end;
+$$;
+create constraint trigger match73 after insert on payment_instructions deferrable initially deferred for each row execute function payment.match73();
+create constraint trigger match73 after insert on payment_events deferrable initially deferred for each row execute function payment.match73();
+create constraint trigger match73 after insert on payouts deferrable initially deferred for each row execute function payment.match73();
+create constraint trigger match73 after insert on payout_reversals deferrable initially deferred for each row execute function payment.match73();
+create constraint trigger match73 after insert on payment_returns deferrable initially deferred for each row execute function payment.match73();
+
+
 do $guards$
 declare g record;
 begin
  for g in select * from (values
+ ('beneficiary_designation_scopes','E','APPEND','write72','iso72'),
+ ('beneficiary_designations','E','APPEND','write72','iso72'),
+ ('beneficiary_designation_members','E','APPEND','write72','iso72'),
+ ('beneficiary_designation_evidence','E','APPEND','write72','iso72'),
+ ('allocation_terms','K','APPEND','write72','iso72'),
+ ('beneficiary_shares','K','APPEND','write72','iso72'),
+ ('payment_requests','K','APPEND','write72','iso72'),
+ ('payment_request_sources','K','APPEND','write72','iso72'),
+ ('payment_result_events','K','APPEND','write72','iso72'),
  ('parties','E','VERSIONED','write',null),
  ('persons','E','VERSIONED','write',null),
  ('party_identifiers','E','LINK','write',null),
@@ -21894,8 +22854,6 @@ begin
  ('review_unit_losses','O','LINK','write',null),
  ('review_cases','K','APPEND','write','iso'),
  ('review_outcomes','K','APPEND','write','iso'),
- ('journal_entries','E','APPEND','write',null),
- ('journal_lines','E','APPEND','write',null),
  ('organizations','E','APPEND','write',null),
  ('organization_units','E','APPEND','write',null),
  ('unit_names','E','APPEND','write',null),
