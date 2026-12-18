@@ -2,6 +2,10 @@
 
 本版擴充集合運算、共用子規則及批註覆寫。相容於 v0.1.9 [通用核心](./insurance_claims_v0_1_9.md)及[壽險精簡核心](./life_claims_simple_v0_1_9.md)。範例模型的內容版次獨立管理。執行紀錄另見[執行來源及重播](./claims_rule_engine_review.md)。
 
+**識別鍵**　`model_id` 由 PostgreSQL 18 預設 `uuidv7()`。服務預配或匯入時傳原值，版本依業務欄位判斷。
+
+**BR-84 計算責任**　規則引擎輸出金額、上限與採用版本。分配、準備金、請款各由權責服務計算並獨立保存原始輸入、結果和演算法版本。資料庫核對關聯、版本、金額守恆與授權。詳見[服務計算契約](./claims_rule_definitions.md#service84)。
+
 **BR-83 核對**　實支按申請項目及分攤鍵採用，原幣控額後逐行轉案件幣。受領停領不改變給付權利。壽險版須按判準指定查驗時點。詳見[逐案靜態反證](acceptance/claims.feature)。
 
 **通用費用（BR-82）**　[通用版](./insurance_claims_v0_1_9.md#expense82)與[壽險版](./life_claims_simple_v0_1_9.md#expense82)共用憑證、費用行及分攤序號。規則輸入 `self_paid` 表示依證據核實的自付額，不可直接代入原列金額 `line_amount`。需要逐筆就醫的規則在核心 `rule_fact_inputs` 指定 `expense_encounters` 且 `allow_absence=false`。重播使用封存的版本與分攤鍵。
@@ -495,7 +499,7 @@ erDiagram
 若把 hit_policy 複製到每一條決策列，會只依賴模型與表名，形成部分相依。因此由決策表保存，兩者交集是決策表完整鍵，能無損接回有規則列的資料。若企業資料目錄已強制每個 source_code 全域只有一種型別，應移除 input_nodes.value_type 並改從目錄取得。call_arguments 不重存 callee_id，避免呼叫節點決定被呼叫版本而造成部分相依。
 
 <a id="sql"></a>
-## 5　PostgreSQL 16 完整定義及範例資料
+## 5　PostgreSQL 18 完整定義及範例資料
 
 搭配 v0.1.9 通用或壽險精簡版任一核心。依賴既有 product.benefit_types、product.benefit_rules 和 product.clause_versions。下列第一段建立定義表。第二段是可讀回的完整範例模型，假設已存在 INPATIENT 給付類別，批註範例的 modifier_id 亦須先對應實際批註版本。外部鍵不存在時請將展示鍵改為測試目錄中的對應鍵。第三段示範綁定，目標核心規則版本須已建妥。
 
@@ -503,7 +507,7 @@ erDiagram
 create schema rules;
 
 create table rules.model_versions (
-  model_id uuid not null,
+  model_id uuid not null default uuidv7(),
   model_code text not null check (btrim(model_code) <> ''),
   version_code text not null check (btrim(version_code) <> ''),
   language_version text not null check (btrim(language_version) <> ''),
@@ -1427,3 +1431,22 @@ print('CORE-2 checks passed',len(db),'models')
 ```
 
 </details>
+
+<a id="service84"></a>
+
+## BR-84　服務計算契約
+
+每個商品給付按審理單元、條款版本、事由及理算批次分別執行。規則引擎先固定資料版本與採用日，再輸出理算明細及建議結果。人工調整另列依據，覆核採用的最終試算必須包括該調整。服務先分配識別與組好完整結果，驗證通過才提交。檔案內的服務參考函式與反例見 [verify.py](acceptance/verify.py)，不部署成資料庫函式。
+
+|執行者|必要輸入與輸出|拒絕或轉人工的條件|
+|---|---|---|
+|理算引擎|`award` 取已核實的保額、倍率、精度及有效前項。輸出 `award_cap`、協調後金額與審核方向|前項跨幣且無合法換算、來源缺漏、超過上限、取高模式有多個未消歧前項|
+|費用認列|`fx` 依憑證原幣、匯率日及證據換算。原幣認列與案件幣換算額分存，他保分攤仍須逐行處理|缺來源、換算後零額、任一幣別超額|
+|權利分配|`split` 先用有理數核對總比例，依最小貨幣單位分配尾差，同餘數按受益人 UUID 升序。指定與核定均保存同一順位最簡共同分母|成員為零額、比例合計錯誤、分母溢位、未獲授權的改派|
+|抵押權服務|`mortgage` 查證代繳期限與未償額，按順位逐筆清償。`proof` 以條款時區的當地日判斷交證期限|缺必要證據、同順位需比例分配、欠費且未在期限內代繳不能優先清償|
+|準備金服務|按交易幣、準備金幣、案件幣依序呼叫 `fx`，每一異幣段獨立取整與留證|來源、方向、幣別、匯率日期或授權不合|
+|理賠請款服務|先按分配拆本金及利息，每個非零部分先產生對外 UUIDv4。`payment` 按鍵排序，以累計換算差分攤尾差，輸出付款幣各行及整單金額|來源不符、少匯、換算後出現零額行、撤銷後仍沿用舊受領人|
+
+`reconcile` 比對由權責服務依原始輸入算出的完整結果與待提交結果。以一百萬元按 3/5、2/5 為例，50 萬及 50 萬雖然合計正確，分配服務仍須拒絕。條款服務不得以提交者自報的上限或匯率當成獨立驗算。只有簽核完成的輸出可以交給具寫入權限的服務帳號。服務中斷、輸入版本改變或重試內容不一致時，停止提交並重新取得依據。冪等重送沿用原明細鍵。
+
+`run_archives` 封存理算時點的規則、引擎、輸入和輸出摘要。後續分配與付款各自使用不可變業務鍵及證據，不會改動原始理算。重播先比對原始輸出，再以更正後的輸入另開批次。資料庫中的金額合計與差額僅用來發現不一致、超付及重複入帳。

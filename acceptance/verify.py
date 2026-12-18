@@ -1,5 +1,5 @@
 """641 筆靜態驗證。Python 3.11+，不連資料庫。
-python -m pip install gherkin-official==32.2.0 pglast==6.17
+python -m pip install gherkin-official==32.2.0 pglast==8.9
 python acceptance/verify.py
 python acceptance/verify.py --output /tmp/claims-results
 預設不產生檔案。--output 可另存逐案結果、約束輸入與模組檢查。
@@ -11,7 +11,8 @@ from functools import lru_cache
 import json,re,sys,hashlib,csv,urllib.parse
 from gherkin.parser import Parser
 from gherkin.pickles.compiler import Compiler
-from pglast import parse_sql, ast
+from pglast import parse_sql, ast, get_postgresql_version
+if get_postgresql_version()[0]!=18:raise RuntimeError("需要 PostgreSQL 18 解析器")
 from pglast.enums import ConstrType as CT
 
 D=Path(__file__).resolve().parent
@@ -138,13 +139,44 @@ ops=dict(daily=lambda a,b,n,m:min(a,b)*min(n,m),quota=lambda n,m:max(0,m-n),best
 # Only parsed DDL nodes, never SQL execution. Keep document coordinates for every witness.
 def blocks(k):
  return [(m[1],docs[k].count('\n',0,m.start(1))+1) for m in re.finditer(r'```sql\n(.*?)\n```',docs[k],re.S)]
+# PostgreSQL 18 independent UUID keys. A foreign key must never mint its target.
+public_keys={('payment_instructions','instruction_id'),('payment_request_sources','request_line_id')}
+inherited={('payables','request_id'),('payable_lines','request_line_id')}
+def verify_uuid_defaults(table):
+ name=table.relation.relname
+ columns={};primary=[];foreign=set();defaults={}
+ for field in table.tableElts:
+  column=isinstance(field,ast.ColumnDef)
+  if column:columns[field.colname]=field
+  for rule in (field.constraints or ()) if column else [field]:
+   if rule.contype==CT.CONSTR_PRIMARY:
+    primary=[v.sval for v in rule.keys] if rule.keys else [field.colname]
+   if rule.contype==CT.CONSTR_FOREIGN:
+    foreign.update([v.sval for v in rule.fk_attrs] if rule.fk_attrs else [field.colname])
+   if rule.contype==CT.CONSTR_DEFAULT:defaults[field.colname]=rule.raw_expr
+ counts=Counter()
+ for key,field in columns.items():
+  if field.typeName.names[-1].sval!='uuid':continue
+  expected=None
+  if primary==[key] and key not in foreign and (name,key) not in inherited:
+   expected='uuidv4' if (name,key) in public_keys else 'uuidv7'
+  expr=defaults.get(key)
+  if expected is None:
+   require(expr is None,(name,key,'must inherit or supply key'))
+  else:
+   require(isinstance(expr,ast.FuncCall) and [v.sval for v in expr.funcname]==[expected] and not expr.args,(name,key,expected))
+   counts[expected]+=1
+ return counts
+
 catalogs={}
+uuid_counts=defaultdict(Counter)
 for k in 'ILRD':
  tables={}; loc={};fks=defaultdict(set);cols=defaultdict(set);pk={};literals={}
  for sql,ln in (blocks(k)[-2:] if k in 'IL' else blocks(k)):
   for nd in parse_sql(sql):
    o=nd.stmt
    if not isinstance(o,ast.CreateStmt):continue
+   uuid_counts[k].update(verify_uuid_defaults(o))
    nm=o.relation.relname
    start=re.search(r'(?im)^create table (?:\w+\.)?'+nm+r' \(',sql)
    require(start,nm)
@@ -160,6 +192,9 @@ for k in 'ILRD':
   for i,line in enumerate(sql.splitlines(),ln):
    if not line.strip().startswith('--'):literals[k+str(i)]=line
  catalogs[k]=tables,loc,fks,cols,pk,literals
+for k,internal,public in [('I',85,2),('L',72,2),('R',1,0),('D',1,0)]:
+ require(uuid_counts[k]==Counter(uuidv7=internal,uuidv4=public),(k,uuid_counts[k]))
+ print(k,'UUID defaults',dict(uuid_counts[k]))
 @lru_cache(None)
 def probe(k,token):
  if token.startswith('~'):
@@ -204,7 +239,7 @@ def extra(s,k):
  i=s['id']; a=set(s['labels']); cases={}
  if a&{'fx','exp'}:
   cases['FX']={'expense82':['i.item_id=e.expense_item_id','z.currency_code<>claim_ccy','e.expense_rate is null','fx.received_at<=rr.knowledge_at','newer.replaces_split=e.split_no'],
-   'review7':['round(recognized*expense_rate,rate_scale)'],'check_expenses15':['round(s.receipt_amount*q.expense_rate,q.rate_scale)']}
+   'review7':['sum(coalesce(converted_amount,recognized))'],'check_expenses15':['s.recognized<=q.converted_amount']}
   cases['DOC']={'project22':['h.external_key=new.external_key','h.issuer_party_id=new.issuer_party_id','h.receipt_ref<>new.receipt_ref']}
   cases['COR']={'check_expenses':['nxt.replaces_split=g.split_no'],'inspect_seal':['n.replaces_split=y.split_no','y.pool_ref=x.pool_ref)>l.line_amount']}
  if 'recipient' in a:
@@ -260,6 +295,8 @@ for scenario,s in zip(pickles,specs):
   if 'pet' in s['labels']:tkn+=['diagnosis_versions.care_encounter_id','h_assessments.care_encounter_id']
   if 'repair' in s['labels']:tkn+=['h_item_losses.loss_id','h_item_losses.item_id']
   if k=='L' and set(s['labels'])&{'due','dis'}:tkn+=['benefit_criteria.check_scope','benefit_checks>criterion_outcomes']
+  for group,token in [('exp','run_expenses.converted_amount'),('award','run_award_bases.award_cap'),('reserve','reserve_conversions.target_amount'),('request','payment_request_sources.line_amount'),('calc','claim_calculations.suggested_amount')]:
+   if group in s['labels']:tkn.append(token)
   hits={t:probe(k,t) for t in tkn}
   require(all(hits.values()),(i,k,[x for x in hits if not hits[x]]))
   neg=[]
@@ -349,13 +386,19 @@ def predicate(k,tab,part):
  require(len(choices)==1,(k,tab,part,len(choices)))
  return lambda **row:value(choices[0],row) is not False
 
+for k in 'IL':
+ sql=blocks(k)[-1][0]
+ for banned in (r'\b(?:round|div|mod|power|gcd)\s*\(',r'\*\s*(?:r\.maximum_factor|expense_rate|f\.rate)',r'insert into payment_request_sources',r'gross\s*-\s*prior_total',r'paid_on\s*\+\s*m\.proof_days'):
+  require(not re.search(banned,sql,re.I),(k,banned))
+ for expected in ('r.suggested_amount','x.award_cap into cap','s.line_amount as amount','x.target_amount','y.target_amount','BR84: missing, unexpected or mismatched service lines','BR84: service result differs from ledger'):
+  require(expected in sql,(k,expected))
 grid=[]
 def test(k,label,p,expected,**args):
  got=p(**args)
  require(got==expected,(label,args,expected,got))
  grid.append((k,label,json.dumps(args,ensure_ascii=False),expected,got))
 for k in 'IL':
- fx=predicate(k,'run_expenses','expense_rate')
+ fx=predicate(k,'run_expenses','expense_rate+rate_scale')
  for r,d,z,e in product([None,-1,0,1,32],[None,'2026-01-01','infinity'],[None,-1,0,2,4,5],[None,'proof']):
   ok=all(x is None for x in [r,d,z,e]) or (r in (1,32) and d=='2026-01-01' and z in (0,2,4) and e=='proof')
   test(k,'B074/B075 匯率欄組',fx,ok,expense_rate=r,rate_on=d,rate_scale=z,rate_evidence_id=e)
@@ -473,7 +516,8 @@ for k,fn,f in [('I',build_I,'insurance_claims_v0_1_9.md'),('L',build_L,'life_cla
  for n in range(len(modules)+1):
   for off in combinations(modules,n):
    q=fn(ddl,off)
-   parser.parse_sql_json(q)
+   for statement in parse_sql(q):
+    if isinstance(statement.stmt,ast.CreateStmt):verify_uuid_defaults(statement.stmt)
    for g in re.findall(r'(?ims)^create (?:or replace )?function .*?\$\$;',q):
     if 'plpgsql' in g[:350] and g not in done:
      parse_plpgsql(g)
@@ -485,3 +529,154 @@ for k,fn,f in [('I',build_I,'insurance_claims_v0_1_9.md'),('L',build_L,'life_cla
  print(k,modules,len(done),len(results)-1)
 assert len(results)==97
 if output:(output/'profiles.csv').write_text('\n'.join(results)+'\n',encoding='utf-8-sig')
+
+# BR-84 independent service reference and acceptance checks
+"""BR-84 service reference. Integer money inputs are major currency units."""
+from decimal import Decimal as D, localcontext, ROUND_HALF_UP
+from fractions import Fraction
+from math import lcm
+from datetime import timedelta
+
+def need(ok):
+    if not ok:
+        raise ValueError("review required")
+
+def dec(x):
+    need(type(x) in (int, str, D))
+    n = D(x)
+    need(n.is_finite())
+    return n
+
+def rounded(n, scale):
+    need(type(scale) is int and 0 <= scale <= 4)
+    with localcontext() as c:
+        c.prec = 80
+        y = n.quantize(D(1).scaleb(-scale), rounding=ROUND_HALF_UP)
+        need(abs(y) < 10**18)
+        return y
+
+def fx(source, rate, scale):
+    with localcontext() as c:
+        c.prec = 80
+        amount, rate = dec(source), dec(rate)
+        need(rate > 0)
+        result = rounded(amount * rate, scale)
+        need(amount == 0 or result != 0)
+        return result
+
+def award(base, multiple, gross, prior, mode, scale):
+    need(mode in ('DIFFERENCE','HIGHEST','EXCLUSIVE','TERMINATED'))
+    base, multiple, gross = map(dec, (base, multiple, gross))
+    prior = [dec(x) for x in prior]
+    need(base >= 0 and multiple > 0 and gross >= 0 and all(x > 0 for x in prior))
+    cap = fx(base, multiple, scale)
+    need(mode != 'HIGHEST' or len(prior) <= 1)
+    if prior and mode in ('EXCLUSIVE','TERMINATED'):
+        return cap, D(0), 'DENIED'
+    net = rounded(max(D(0), gross - sum(prior)), scale)
+    need(net <= cap)
+    return cap, net, 'REVIEW'
+
+def split(total, ratios, scale):
+    # UUID keys. Equal shares use (1, count) for every member.
+    total = dec(total)
+    need(total > 0 and rounded(total, scale) == total and ratios)
+    weights = {}
+    for key, (n, d) in ratios.items():
+        need(type(n) is int and type(d) is int and 0 < n <= d)
+        weights[key] = Fraction(n, d)
+    need(sum(weights.values()) == 1)
+    denom = lcm(*(w.denominator for w in weights.values()))
+    need(denom <= 2147483647)
+    normalized = {k: (int(w * denom), denom) for k, w in weights.items()}
+    units = int(total.scaleb(scale))
+    exact = {k: units * w for k, w in weights.items()}
+    parts = {k: int(v) for k, v in exact.items()}
+    order = sorted(parts, key=lambda k: (parts[k] - exact[k], k))
+    for k in order[:units - sum(parts.values())]:
+        parts[k] += 1
+    need(min(parts.values()) > 0)
+    return normalized, {k: D(v).scaleb(-scale) for k,v in parts.items()}
+
+def payment(lines, rate, scale):
+    # Each source key denotes one nonzero principal or interest component.
+    need(lines)
+    with localcontext() as c:
+        c.prec = 80
+        running = previous = D(0)
+        result = {}
+        for key, value in sorted(lines.items()):
+            value = dec(value)
+            need(value > 0)
+            running += value
+            target = fx(running, rate, scale)
+            need(target > previous)
+            result[key] = target - previous
+            previous = target
+        return result, previous
+
+def mortgage(total, rows, cure_days):
+    remaining = dec(total)
+    need(remaining >= 0 and cure_days > 0)
+    allocations = {}
+    for rank, balance, current, notice, paid in sorted(rows, key=lambda r:r[0]):
+        need(rank > 0 and rank not in allocations and dec(balance) >= 0)
+        eligible = current or (notice is not None and paid is not None
+                               and notice <= paid <= notice + timedelta(days=cure_days))
+        allocations[rank] = min(remaining, dec(balance)) if eligible else D(0)
+        remaining -= allocations[rank]
+    return allocations, remaining
+
+def proof(paid, days, received):
+    need(days > 0 and (received is None or received >= paid))
+    due = paid + timedelta(days=days)
+    return due, 'PENDING' if received is None else 'LATE' if received > due else 'TIMELY'
+
+def reconcile(expected, proposed):
+    need(proposed == expected)
+    return proposed
+
+from datetime import date
+from uuid import UUID
+a,b,c = [UUID(int=i) for i in (1,2,3)]
+today = date(2026,1,1)
+fifth = date(2026,1,6)
+def reject84(fn,*args):
+    try:
+        fn(*args)
+    except ValueError:
+        return True
+    return False
+
+_, rights = split(1000000,{a:(3,5),b:(2,5)},0)
+checks84 = [
+    fx(100,32,0)==3200,
+    fx(50,32,0)==1600,
+    fx(fx(10000,'0.00625',2),'1.1',2)==D('68.75'),
+    fx(-100,'0.0125',1)==D('-1.3'),
+    reject84(fx,10,0,0),
+    rights=={a:600000,b:400000},
+    reject84(reconcile,rights,{a:500000,b:500000}),
+    split(100,{c:(1,3),a:(1,3),b:(1,3)},0)[1]=={a:34,b:33,c:33},
+    split(6,{a:(1,2),b:(1,6),c:(1,3)},0)[0]=={a:(3,6),b:(1,6),c:(2,6)},
+    reject84(split,100,{a:(2,3),b:(2,3)},0),
+    reject84(split,1,{a:(1,2),b:(1,2)},0),
+    award(100,1,100,[30],'DIFFERENCE',0)==(100,70,'REVIEW'),
+    award(100,1,10,[30],'DIFFERENCE',0)[1]==0,
+    award(100,1,100,[30],'EXCLUSIVE',0)[2]=='DENIED',
+    award(100,1,100,[30],'TERMINATED',0)[2]=='DENIED',
+    reject84(award,100,1,100,[30,40],'HIGHEST',0),
+    reject84(award,1000000,1,5000000,[],'DIFFERENCE',0),
+    award(1000000,5,5000000,[],'DIFFERENCE',0)[1]==5000000,
+    payment({a:1,b:1},'1.5',0)==({a:2,b:1},3),
+    reject84(reconcile,payment({a:1,b:1},'1.5',0)[0],{a:1,b:2}),
+    reject84(payment,{a:1},'0.1',0),
+    mortgage(800,[(1,500,False,today,fifth)],5)==({1:500},300),
+    mortgage(800,[(1,500,False,today,fifth),(2,600,True,None,None)],4)==({1:0,2:600},200),
+    proof(today,5,fifth)==(fifth,'TIMELY'),
+    proof(today,4,fifth)[1]=='LATE',
+    proof(today,5,None)[1]=='PENDING',
+]
+if not all(checks84):
+    raise ValueError([i for i,x in enumerate(checks84,1) if not x])
+print('BR-84 service checks',len(checks84))
