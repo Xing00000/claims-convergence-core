@@ -37,9 +37,14 @@ def check_ownership():
         "product.deductible_options",
         "product.deductible_sections",
         "claim.inbox",
-        "claim.loss_cover",
+        "claim.cover_adoptions",
+        "claim.run_cover",
         "claim.inbox_v1",
         "claim.outbox",
+        "claim.fact_times",
+        "finance.fact_times",
+        "claim.deliveries_v2",
+        "finance.deliveries_v2",
         "finance.outbox",
         "finance.inbox_v1",
         "accounting.payment_postings",
@@ -74,7 +79,7 @@ def install(connect, name, bundled):
             "property.catastrophe_codes",
         ):
             assert one(db, "select to_regclass(%s)", t) is None
-        assert one(db, "select count(*) from pg_tables where tableowner=current_user") == (401)
+        assert one(db, "select count(*) from pg_tables where tableowner=current_user") == (404)
     for n in PARTNERS:
         with connect(names[n], n + "_owner") as db:
             db.execute(build(n))
@@ -267,7 +272,7 @@ def run(connect, name, bundled, evm):
             right.accept(replace(sample, body="{}"))
         with rejects(right.db, "Wrong event channel"):
             right.accept(replace(sample, key=replace(sample.key, origin="finance", topic="paid")))
-        with rejects(right.db, "Missing predecessor"):
+        with rejects(right.db, "Conflicting event"):
             right.accept(replace(sample, key=replace(sample.key, revision=99)))
         print("  relay ACL, purpose-limited payload, wrong sender, gap and conflicting retry OK")
         if evm:
@@ -299,6 +304,8 @@ def run(connect, name, bundled, evm):
             reviewers,
             proof,
             open_db(name, "builder"),
+            owners,
+            Channel(open_db(names["finance"], "relay_claim_finance"), "finance"),
         )
         rule = refs[0]
         author.execute(

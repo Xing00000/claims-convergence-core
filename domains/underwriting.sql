@@ -89,7 +89,7 @@ create function underwriting.amend() returns trigger language plpgsql security d
 declare doc jsonb:=underwriting.fact('endorsements','proposed',new.change_id);
 begin
  if current_setting('transaction_isolation')<>'serializable'
-   or session_user<>'underwriting_reviewer' or (new.decided_on between (doc->>'from')::date and (doc->>'effective_on')::date) is not true
+   or session_user<>'underwriting_reviewer' or (new.decided_on >= (doc->>'from')::date) is not true
    or (doc->>'change_id')::uuid is distinct from new.change_id
    or doc->>'operation' is distinct from 'AMEND' or doc->>'program' is null
    or doc#>>'{option,option_code}' is distinct from doc->>'option_code'

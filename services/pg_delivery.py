@@ -92,12 +92,14 @@ class Channel:
 class TermHistory:
     """Read exactly the terms the claims receiver has acknowledged."""
 
-    def __init__(self, db):
+    def __init__(self, db, known_at=None):
         self.db = db
+        self.known_at = known_at
 
     def terms(self, policy):
         from datetime import date
         from uuid import UUID
+
         from services.coverage import Condition, Participation, Term
 
         def parse(b):
@@ -116,8 +118,9 @@ class TermHistory:
 
         rows = self.db.execute(
             """select revision,body from claim.inbox_v1
-                   where origin='policy_admin' and topic='term' and object_id=%s order by revision""",
-            (policy,),
+                   where origin='policy_admin' and topic='term' and object_id=%s
+                   and received_at<=coalesce(%s::timestamptz,clock_timestamp()) order by revision""",
+            (policy, self.known_at),
         )
         return [
             Term(
@@ -130,3 +133,23 @@ class TermHistory:
             )
             for n, b in rows
         ]
+
+
+class EventHistory:
+    """Use the owner's local history reader, never a transport login."""
+
+    def __init__(self, db, owner):
+        self.db = db
+        self.owner = owner
+
+    def as_of(self, origin, topic, key, at):
+        import json
+        from decimal import Decimal
+
+        from services.history import Snapshot
+
+        query = sql.SQL("""select revision,valid_from,valid_until,known_at,body::text
+            from {}.as_of(%s,%s,%s,%s,%s)""").format(sql.Identifier(self.owner))
+        row = self.db.execute(query, (origin, topic, key, at.valid_on, at.known_by)).fetchone()
+        if row:
+            return Snapshot(*row[:4], json.loads(row[4], parse_float=Decimal))

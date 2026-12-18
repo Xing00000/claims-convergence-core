@@ -223,6 +223,9 @@ def journey(relay, reviewers, svc, owner, alice, bob, source, sink, send, rule, 
 
 def settle(svc, db, finance, rows, treaty, offer, relay):
     request = rows[0]["request_id"]
+    assert relay("claim", "finance", "principal", request) == relay(
+        "claim", "finance", "principal", request
+    )
     relay("claim", "reinsurance", "request", request)
     with invalid("unconfirmed payment"):
         paid_basis(svc["reinsurance"], request)
@@ -270,7 +273,16 @@ def settle(svc, db, finance, rows, treaty, offer, relay):
         recover(replace(paid, policy_id=uuid4()), treaty, share)
     debt = ri.save(recover(paid, treaty, share))
     assert ri.save(debt) == debt and debt.amount == Decimal("0.4500") and paid.amount == 3
-    receipt = Remittance(request, treaty.cedent_id, uuid4(), debt.amount, debt.currency)
+    receipt = Remittance(
+        request,
+        treaty.cedent_id,
+        uuid4(),
+        debt.amount,
+        debt.currency,
+        one(finance, "select current_date"),
+    )
+    with rejects(ri.db, "remittance mismatch"):
+        ri.save(replace(receipt, received_on=receipt.received_on - timedelta(days=1)))
     with rejects(ri.db, "remittance mismatch"):
         ri.save(replace(receipt, amount=Decimal("0.45001")))
     assert ri.save(receipt) == ri.save(receipt)

@@ -5,6 +5,7 @@ create table product.deductible_sections (
  rule_version_id uuid references product.benefit_rules(rule_version_id),
  section_code text check(btrim(section_code)<>''),
  program text not null check(btrim(program)<>''),
+ section_rank integer not null check(section_rank>0),
  primary key(rule_version_id,section_code)
 );
 create table product.deductible_options (
@@ -23,6 +24,7 @@ create table product.deductible_options (
  limit_minor bigint check(limit_minor>0),
  steps text not null default 'SDL' check(steps in ('SDL','SLD','DSL','DLS','LSD','LDS')),
  minor_digits smallint not null default 2 check(minor_digits between 0 and 4),
+ priority text not null check(priority in ('LOSS_FIRST','SECTION_FIRST')),
  primary key(rule_version_id,program,option_code),
  check((method in ('FIXED','MAX','MIN'))=(fixed_minor is not null)),
  check((method in ('RATE','MAX','MIN'))=(rate_ppm is not null)),

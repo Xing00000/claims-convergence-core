@@ -255,6 +255,8 @@ def money_cases(connect,name,db,checker,refs,registered=None):
         for k,amount in [(run,100),(bad,500)]:
             add('adjudication.claim_calculations',"%s,%s,%s,current_date,now(),now(),%s,'engine',%s",
                 k,unit,rule,proof,amount)
+            if registered:
+                seed.execute('insert into claim.run_cover select %s,claim_id,contract_revision from claim.loss_cover where claim_id=%s',(k,case))
             add('adjudication.run_fact_changes','%s,%s,current_date',k,change)
             add('adjudication.run_coverage_terms','%s,%s',k,term)
             add('adjudication.run_award_bases','%s,%s,%s',k,term,amount)

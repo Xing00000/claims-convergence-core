@@ -34,3 +34,81 @@ $$;
 create trigger reconcile before insert or update or delete on accounting.payment_postings
  for each row execute function accounting.check_payment();
 create trigger frozen before truncate on accounting.payment_postings for each statement execute function finance.block_truncate();
+
+-- The inbox identity and the journal are committed together. Posting only
+-- the difference leaves previously reconciled bank journals intact.
+create function accounting.accrue() returns trigger language plpgsql security definer set search_path=pg_catalog as $$
+declare b jsonb:=new.body; prior jsonb; delta numeric:=(b->>'delta')::numeric;
+  amount numeric:=(b->>'amount')::numeric; ccy text:=b->>'currency'; k uuid:=new.event_id;
+begin
+ if new.revision>1 then
+  prior:=finance.fact('claim','adjustment',new.object_id,new.revision-1);
+ end if;
+ if (b->>'previous')::uuid is distinct from (prior->>'decision')::uuid
+    or (b->>'decision')::uuid is null or (b->>'loss_on')::date is null
+    or prior is not null and (ccy,b->>'loss_on') is distinct from (prior->>'currency',prior->>'loss_on')
+    or (ccy ~ '^[A-Z]{3}$' and amount>=0 and amount<'NaN'::numeric and amount=trunc(amount,4)) is not true
+    or (b->>'reversal')::numeric is distinct from -coalesce((prior->>'amount')::numeric,0)
+    or delta is distinct from amount+(b->>'reversal')::numeric
+ then raise exception 'Invalid adjustment chain'; end if;
+ if delta<>0 then
+  insert into accounting.journal_lines values(k,1,'CLAIMS_EXPENSE',ccy,delta),(k,2,'CLAIMS_PAYABLE',ccy,-delta);
+  insert into accounting.journal_entries values(k,'D1:'||(b->>'decision'),(new.received_at at time zone 'UTC')::date);
+ end if;
+ return new;
+end;
+$$;
+revoke all on function accounting.accrue() from public;
+create trigger accrue after insert on finance.inbox_v1
+ for each row when (new.origin='claim' and new.topic='adjustment') execute function accounting.accrue();
+
+-- Validate in either order. A principal message may precede local intake.
+create function finance.match_principal() returns trigger language plpgsql security definer set search_path=pg_catalog as $$
+declare k uuid; b jsonb;
+begin
+ if tg_table_name='inbox_v1' then
+  k:=new.object_id;
+  b:=new.body;
+ else
+  k:=new.request_id;
+  select body into b from finance.inbox_v1 where origin='claim' and topic='principal' and object_id=k;
+  if not found then return new; end if;
+ end if;
+ if (jsonb_typeof(b->'units')='array' and jsonb_array_length(b->'units')>0
+     and (b->>'amount')::numeric>0 and b->>'currency' ~ '^[A-Z]{3}$') is not true
+   or (select count(*)<>count(distinct (x->>'unit')::uuid)
+      or not bool_and(coalesce((x->>'principal')::numeric between 0 and (b->>'amount')::numeric,false))
+       from jsonb_array_elements(b->'units') x)
+   or exists(select from finance.payables p where request_id=k and
+    ((p.currency_code,p.requested_amount) is distinct from (b->>'currency',(b->>'amount')::numeric)
+     or (select sum((x->>'principal')::numeric) from jsonb_array_elements(b->'units') x)
+       is distinct from (select coalesce(sum(amount),0) from finance.payable_lines
+                         where request_id=k and component_code='PRINCIPAL')))
+ then raise exception 'Unmatched principal allocation'; end if;
+ return new;
+end;
+$$;
+revoke all on function finance.match_principal() from public;
+create trigger apply_principal after insert on finance.inbox_v1
+ for each row when (new.origin='claim' and new.topic='principal') execute function finance.match_principal();
+create trigger match_principal after insert on finance.payables
+ for each row execute function finance.match_principal();
+
+-- Principal applications are derived from actual posted bank payments only.
+create view finance.unit_balances with (security_invoker=true) as
+ with accrual as (
+  select object_id as unit_id,body->>'currency' as currency,sum((body->>'delta')::numeric) as awarded
+  from finance.inbox_v1 where origin='claim' and topic='adjustment' group by 1,2
+ ), cash as (
+  select (part->>'unit')::uuid as unit_id,p.currency_code as currency,sum((part->>'principal')::numeric) as paid
+  from finance.inbox_v1 i join accounting.payment_postings j on j.request_id=i.object_id
+   join finance.payables p using(request_id)
+   cross join lateral jsonb_array_elements(i.body->'units') part
+  where i.origin='claim' and i.topic='principal' and p.currency_code=i.body->>'currency'
+    and p.requested_amount=(i.body->>'amount')::numeric
+  group by 1,2
+ )
+ select unit_id,currency,awarded,coalesce(paid,0) as paid,
+    greatest(awarded-coalesce(paid,0),0) as outstanding,
+    greatest(coalesce(paid,0)-awarded,0) as recovery_due
+ from accrual left join cash using(unit_id,currency);

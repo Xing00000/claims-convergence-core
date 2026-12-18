@@ -64,11 +64,9 @@ def assess(
         all(t.policy_id == policy and t.revision == n + 1 for n, t in enumerate(terms)),
         "incomplete history",
     )
-    require(
-        all(a.effective_on <= b.effective_on for a, b in zip(terms, terms[1:], strict=False)),
-        "out-of-order history",
+    known = sorted(
+        (t for t in terms if t.effective_on <= day), key=lambda t: (t.effective_on, t.revision)
     )
-    known = [t for t in terms if t.effective_on <= day]
     require(known and known[-1].status == "ACTIVE" and day < known[-1].valid_until, "inactive policy")
     term = known[-1]
 
