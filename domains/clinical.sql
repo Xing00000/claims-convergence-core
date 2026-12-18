@@ -1,0 +1,12 @@
+create table clinical.metric_ids (
+ object_id uuid primary key,
+ instrument_code text not null,
+ version_code text not null,
+ metric_code text not null,
+ unique(instrument_code,version_code,metric_code),
+ foreign key(instrument_code,version_code,metric_code) references clinical.assessment_metrics
+);
+create view clinical.outgoing as
+ select object_id, 1::bigint as revision,
+   jsonb_build_object('instrument',instrument_code,'version',version_code,'metric',metric_code) as payload
+ from clinical.metric_ids;
