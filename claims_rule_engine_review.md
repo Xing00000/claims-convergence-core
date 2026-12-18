@@ -1,16 +1,16 @@
 # 理賠規則引擎 ERD 與資料字典｜v0.1.9 條款反驗修正版
 
-**適用範圍**　這是兩版核心共用的規則來源與重播擴充設計。搭配 v0.1.9 的 [通用版](./insurance_claims_v0_1_9.md)及[壽險精簡版](./life_claims_simple_v0_1_9.md)。規則內容由[規則定義](./claims_rule_definitions.md)管理。文中固定行號連結指向 PR #28 的歷史基線。以下含本次擴充的完整 DDL，須搭配一份基線。本文未部署資料庫或發布規則。
+**適用範圍**　這是單一核心共用的規則來源與重播擴充設計。搭配 v0.1.9 的 [統一核心](./insurance_claims_v0_1_9.md)及[給付查核能力](./domains/benefit_checks.sql)。規則內容由[規則定義](./claims_rule_definitions.md)管理。文中固定行號連結指向 PR #28 的歷史基線。以下含本次擴充的完整 DDL，須搭配一份基線。本文未部署資料庫或發布規則。
 
 **識別鍵**　`receipt_version_id` 由 PostgreSQL 18 預設 `uuidv7()`。服務預配或匯入時傳原值，版本依業務欄位判斷。
 
 **BR-84 計算責任**　規則引擎輸出金額、上限與採用版本。分配、準備金、請款各由權責服務計算並獨立保存原始輸入、結果和演算法版本。資料庫核對關聯、版本、金額守恆與授權。詳見[服務計算契約](./claims_rule_definitions.md#service84)。
 
-**BR-83 核對**　實支按申請項目及分攤鍵採用，原幣控額後逐行轉案件幣。受領停領不改變給付權利。壽險版須按判準指定查驗時點。詳見[逐案靜態反證](acceptance/claims.feature)。
+**BR-83 核對**　實支按申請項目及分攤鍵採用，原幣控額後逐行轉案件幣。受領停領不改變給付權利。給付查核模組須按判準指定查驗時點。詳見[逐案靜態反證](acceptance/claims.feature)。
 
-**通用費用（BR-82）**　[通用版](./insurance_claims_v0_1_9.md#expense82)與[壽險版](./life_claims_simple_v0_1_9.md#expense82)共用憑證、費用行及分攤序號。規則輸入 `self_paid` 表示依證據核實的自付額，不可直接代入原列金額 `line_amount`。需要逐筆就醫的規則在核心 `rule_fact_inputs` 指定 `expense_encounters` 且 `allow_absence=false`。重播使用封存的版本與分攤鍵。
+**通用費用（BR-82）**　[統一核心](./insurance_claims_v0_1_9.md#expense82)與[給付查核能力](./domains/benefit_checks.sql)共用憑證、費用行及分攤序號。規則輸入 `self_paid` 表示依證據核實的自付額，不可直接代入原列金額 `line_amount`。需要逐筆就醫的規則在核心 `rule_fact_inputs` 指定 `expense_encounters` 且 `allow_absence=false`。重播使用封存的版本與分攤鍵。
 
-**受領指定（BR-81）**　規則引擎保留給付認定及理算依據。分配封存後，由理賠端另行核定實際收款人。代領人更換沿用原核賠與分配，依受領明細鍵追查原付款。詳見[通用版](./insurance_claims_v0_1_9.md#recipients)及[壽險版](./life_claims_simple_v0_1_9.md#recipients)。
+**受領指定（BR-81）**　規則引擎保留給付認定及理算依據。分配封存後，由理賠端另行核定實際收款人。代領人更換沿用原核賠與分配，依受領明細鍵追查原付款。詳見[統一核心](./insurance_claims_v0_1_9.md#recipients)及[給付查核能力](./domains/benefit_checks.sql)。
 
 [設計範圍](#design) · [條款反驗](#cases) · [關聯圖](#diagrams) · [逐欄字典](#dictionary) · [正規化](#normal) · [封存與追查](#review) · [擴充 DDL](#ddl) · [驗證](#checks)
 
@@ -892,7 +892,7 @@ erDiagram
 |[v_unit_edges23](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L21284-L21303)、v_impacted_units23、v_impacted_decisions22|改讀新來源表。另建立潛在影響查詢，涵蓋無正額、未曾採用及尚無理算的單元。直接採用與保守候選分開呈現。|
 |[check_interest7](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L17918-L17985)、[check_holds13](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L19426-L19452)、[mortgage_check15](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L21700-L21746)|引擎負責計息資格、期間算法、順位與額度政策。資料庫繼續驗證付款切點、來源時效、金額上限、重複過帳與分配守恆。|
 
-**同版對照。** 壽險版也有 [規則定義](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/life_claims_simple_v0_1_5.md#L12112-L12180)、[發布保護](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/life_claims_simple_v0_1_5.md#L15733-L15755)、[跨項目協調](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/life_claims_simple_v0_1_5.md#L16952-L17005)、[來源封存](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/life_claims_simple_v0_1_5.md#L18231-L18330) 與 [影響圖](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/life_claims_simple_v0_1_5.md#L18487-L18506)。寵物與商火抵押情境只適用通用版。
+參照[單一核心與能力選配](CAPABILITIES.md)。跨險種以同一承保標的鍵回放。
 
 <a id="ddl"></a>
 ## 7　PostgreSQL 18 擴充 DDL
@@ -903,21 +903,14 @@ erDiagram
 
 參照 [PostgreSQL 18 約束](https://www.postgresql.org/docs/18/ddl-constraints.html)、[部分索引](https://www.postgresql.org/docs/18/indexes-partial.html)及 [Mermaid ER 圖語法](https://mermaid.js.org/syntax/entityRelationshipDiagram.html)。
 
-### 二擇一　通用版，以承保標的為鍵
+### 統一使用承保標的鍵
 
 ```sql
 create view claim.v_rule_subjects with (security_invoker=true) as
 select review_unit_id, subject_id as subject_key from claim.claim_review_units;
 ```
 
-### 二擇一　壽險精簡版，以當事人為鍵
-
-```sql
-create view claim.v_rule_subjects with (security_invoker=true) as
-select review_unit_id, party_id as subject_key from claim.claim_review_units;
-```
-
-### 兩版共用段
+### 規則重播
 
 ```sql
 create table product.rule_release_events (
@@ -1772,7 +1765,7 @@ create trigger deny_truncate before truncate on settlement.interest_return_sourc
 <a id="checks"></a>
 ## 8　驗證範圍與重現
 
-靜態拆讀兩版完整建表段。每版對照擴充 20 張表、56 組外鍵的參照表、完整鍵順序與型別。含標的對應檢視表，每版新增 14 個檢視表。解析共用段 84 個 SQL 陳述與其中 2 個 PL/pgSQL 函式體，另解析兩種標的對應。以 Mermaid 11 解析 9 張圖。
+現行驗收僅讀取一份核心，詳見 [32 種組合的實庫驗證](acceptance/capabilities.py)。
 
 依明列候選鍵及相依假設，本地程式枚舉 7,124 個屬性子集求閉包，核對最小鍵及非主屬性相依。另以含部分相依與跨表推導的反例確認能檢出違例。這只驗證已列依賴。下方是獨立的鍵值對照及十六組手算判準，資料為測試向量。未啟動 PostgreSQL 或正式規則引擎，沒有驗證執行計畫、交易鎖、觸發器實際順序、錯誤攔截及原件可取回性。
 

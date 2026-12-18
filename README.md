@@ -1,42 +1,45 @@
-# 保險生命週期與理賠核心 · PostgreSQL 18
+# 保險生命週期 · PostgreSQL 18
 
-用同一組業務介面支援單庫、分庫和既有保險系統。從商品、報價、投保、核保、收費與出單，到契變、理賠、財務、再保、滿期與續保，請先看[全民相互保險公司的範例與限制](LIFECYCLE.md)。[實際驗收](acceptance/journey.py)把兩位發單人的保單號映射到同一契約，另以外掛模組驗證存證。這是可執行的參考架構。
+只有一份理賠核心。以[業務能力](CAPABILITIES.md)選配實體表與約束，各領域可單庫、分庫或接入既有服務。[混合契約範例](LIFECYCLE.md)在一張保單中結合員工團體保障、眷屬資格、個人附約與財產保障。各標的有自己的生效期間、條件與條款，亦可共用限額。
 
-## 領域邊界
-
-|移出理賠庫的表|權威來源|理賠留存|
-|---|---|---|
-|`rules.*` 全部 17 表|商品規則發布端 `catalog`|已核准的發布包、版本、來源與成品摘要。編輯圖只在商品端|
-|`party.unit_names`、`organization_unit_relations`、`party_roles`、`party_preferences`|組織及客戶服務 `directory`|案件涉及的身分、任職證據、通知當時的聯絡許可|
-|`property.catastrophe_codes` 僅通用版|災害登錄 `registry`|事件識別及其與損失的關係|
-|原已獨立的財務與會計 6 表|財務 `finance`|請款、預占、外部結果及對帳|
-
-[逐表責任表](domains/ownership.md)涵蓋原有 422 張表與兩張新表。理賠端的 `policy.*`、`product.*`、醫療資料與回執用於重播。權威正本由各自領域維護，不能從理賠端直接變更。每個部署都可採用自己的程式實作相同的[業務介面](services/lifecycle.py)和[收件介面](services/delivery.py)。
-
-## 新建空庫
-
-**本版改變了 general 與 life 的建庫內容。** 通用理賠為 391 張表，壽險為 331 張，二者擇一。舊版整合模型仍可用 `reference-general` 或 `reference-life` 重建，分別為 411 與 350 張。只在空庫使用，既有資料的遷移須另行規劃。
+## 在空庫建置
 
 ```bash
-# 單庫組合。可以省略已由外部系統供應的領域
-python build_pg18.py general catalog applications underwriting billing policy_admin \
-  endorsements directory documents clinical registry finance reinsurance mutual notary > combined.sql
-psql -X -v ON_ERROR_STOP=1 -d insurance_empty -f combined.sql
-
-# 分庫示範。為各領域指定不同擁有者與連線
-python build_pg18.py life > claims.sql
-python build_pg18.py catalog > catalog.sql
-python build_pg18.py billing > billing.sql
+# 理賠只啟用指定能力
+python build_pg18.py claims --capabilities medical benefit_checks reserves > claims.sql
 psql -X -v ON_ERROR_STOP=1 -d claims_empty -f claims.sql
-psql -X -v ON_ERROR_STOP=1 -d catalog_empty -f catalog.sql
-psql -X -v ON_ERROR_STOP=1 -d billing_empty -f billing.sql
+
+# 單庫安裝所有業務領域，理賠預設啟用全部能力
+python build_pg18.py claims catalog applications underwriting billing policy_admin \
+  endorsements directory documents clinical registry finance reinsurance membership > insurance.sql
+psql -X -v ON_ERROR_STOP=1 -d insurance_empty -f insurance.sql
+
+# 兩個可選的外部映射，可分庫安裝或日後加裝
+python build_pg18.py mutual notary > mappings.sql
+
+# 各自建庫，例示核保與收費
+python build_pg18.py underwriting > underwriting.sql
+python build_pg18.py billing > billing.sql
 ```
 
-每個模組個別提交。混合部署可在同一資料庫逐個執行不同模組，各自以自己的帳號安裝。[建庫程式](build_pg18.py)重用[通用](insurance_claims_v0_1_9.md)、[壽險](life_claims_simple_v0_1_9.md)、[重播](claims_rule_engine_review.md)與[規則](claims_rule_definitions.md)的 DDL。腳本不會建立登入者。請先建立需要的角色，參考[測試中的接線與授權](acceptance/boundaries.py)。
+舊的 general、life 及 reference 入口均已移除。未指定 `--capabilities` 時理賠有 398 張表，僅指定旗標而不列能力時有 304 張。數量含理賠本地收送事件表。獨立財務、商品編輯圖及其他領域另計。空庫腳本不支援原庫直接升級，[逐表責任](domains/ownership.md)與[舊資料銜接](CAPABILITIES.md)可供遷移規劃。
 
-- 參考轉接器的 `<領域>_service` 帳號可查詢、追加自己領域內的資料。商品、理賠和財務的業務寫入者需按職務另行授權。勿賦予服務帳號 CREATE、物件所有權、超級使用者或調整觸發器的權限。
-- `claims_<來源>_feed` 的來源有 catalog、directory、documents、policy_admin、clinical、registry。來源端只授予 outgoing 檢視表的讀取權，理賠端授予收件函式執行權。每個投遞連線均使用對應獨立登入與 SERIALIZABLE。保服端依事故日讀取效力歷史，透過受控的 policy_admin 通道傳入保障依據。
-- 聯合發單簽署者各自取得 mutual schema 的 USAGE 及 `mutual.sign(uuid,text)` 的 EXECUTE。存證模組可以省略，省略時不需要 Node.js。
+## 領域與介面
+
+|業務|程式及契約|
+|---|---|
+|商品、核保、保費、契變、續保與再保|[業務命令](services/lifecycle.py)、[PostgreSQL 轉接器](services/pg_lifecycle.py)|
+|多標的、主附約和條件|[純 Python 查核](services/coverage.py)、[投保明細](domains/applications.sql)、[理賠依據](domains/receive.sql)|
+|跨域投遞|[事件介面](services/exchange.py)、[投遞方向與欄位](ports_pg18.py)、[收送與去重](domains/events.sql)|
+|會員、聯合發單及存證|[會員治理](domains/membership.sql)、[外部發單對照](adapters/federation.py)、[外部證明](adapters/proofs.py)|
+|理賠決策與重播來源|[統一理賠模型](insurance_claims_v0_1_9.md)、[給付查核](domains/benefit_checks.sql)、[重播](claims_rule_engine_review.md)、[商品規則](claims_rule_definitions.md)|
+
+每個模組個別提交。同庫也可將各模組逐一安裝，分別指定擁有者。建庫前建立需要的登入角色。測試中的角色接線見 [boundaries.py](acceptance/boundaries.py)。正式服務不應持有 CREATE、表格所有權、超級使用者權限或控制觸發器的權限。
+
+- 各 `<領域>_service` 只在本地讀取及追加指定資料。商品、理賠和財務的業務寫入者需依職務另外授權。核保轉審及契變核准分別使用 `underwriting_reviewer`、`endorsements_reviewer`。
+- 各 `relay_<來源>_<目的>` 僅可讀取來源端指定檢視表並在目的端執行 deliver。角色名稱使用 schema 名，例如 `relay_policy_admin_claim`。跨庫可使用相同角色名稱和不同憑證，連線分開。投遞帳號是信任邊界，不能交給前端。
+- `claims_<來源>_feed` 用於 catalog、directory、documents、policy_admin、clinical、registry 的識別、證據與規則投影。保服識別與效力事件都到達後才能登錄事故日保障。交易採 SERIALIZABLE。
+- 聯合發單簽署者各自取得 mutual schema 的 USAGE 及 `mutual.sign(uuid,text)` 的 EXECUTE。會員投票只需 membership schema 的 USAGE 與 votes 的 INSERT。兩者分開授權。
 
 ## BR-84 與 BR-85 的提交順序
 
@@ -76,16 +79,17 @@ python -m pip install gherkin-official==32.2.0 pglast==8.9 'psycopg[binary]>=3.2
 python acceptance/verify.py
 python acceptance/postgres18.py
 python acceptance/boundaries.py
+python acceptance/capabilities.py
 
 # 選用本機 EVM 測試，不連公開鏈
 npm install --prefix /tmp/insurance-evm --ignore-scripts solc@0.8.30 ethers@6.15.0 ganache@7.9.2
 NODE_PATH=/tmp/insurance-evm/node_modules python acceptance/boundaries.py --evm
 ```
 
-`boundaries.py` 會檢查逐表責任、完整同庫建置，並在通用分庫和壽險同庫執行相同的業務流程。加上 `--evm` 時編譯並部署本機 Solidity 合約，驗證雙方核准的摘要與回執，另模擬交易失敗、未達終局和重組。
+`verify.py` 使用原有 641 筆 Gherkin 規格檢查統一核心，另有 219 組 CHECK 真值案例。`capabilities.py` 將五項能力的 32 種組合逐一安裝於 PG18 新庫。`postgres18.py` 驗證兩種能力組合的規則圖、金額、審批和財務。`boundaries.py` 讓相同業務流程在同庫、分庫各走一次，並比較外部映射安裝前後的欄位。加上 `--evm` 時編譯及部署本機合約，驗證聯合授權摘要與回執，另模擬失敗、未達終局與重組。
 
-靜態套件檢查 641 筆情境、CHECK 與模組結構。實庫套件自行建立只聽私有 Unix socket 的暫時叢集。合成的上游保單、核定與預占等前置資料由測試管理員在獨立交易關閉一般觸發器載入。發布、試算封存、分配封存、準備金核准、請款及財務驗收皆在觸發器啟用的非超級帳號下執行。這些是邊界整合測試，未涵蓋所有前置流程或 641 筆端到端情境。
+實庫測試建立僅監聽私有 Unix socket 的暫時叢集。跨域流程的出單、契變、保障確認、給付封存、分配、準備金、請款、財務撥款及再保核對使用一般登入者與啟用的防護。理賠中段部分案件、理算明細、既定核定和預占資料由測試管理員以 replica 模式在獨立交易載入。完整 641 案的端到端測試仍待補齊。
 
-小額網格採 2 或 3 行，每行 1 至 5、匯率 0.1 至 2.0、精度 0。兩版都逐一比對 SQL、Python 與獨立枚舉的最小絕對誤差解，另測小數精度 1 至 4。3,000 組中 2,601 組有解、399 組轉人工。16,000 次排列應保持業務行金額一致。
+小額網格採 2 或 3 行，每行 1 至 5、匯率 0.1 至 2.0、精度 0。兩種配置都逐一比對 SQL、Python 與獨立枚舉的最小絕對誤差解，另測小數精度 1 至 4。3,000 組中 2,601 組有解、399 組轉人工。16,000 次排列應保持業務行金額一致。
 
 若要比較同業，建議以相同盲測案件、人工覆核量和硬體，比較更正後受影響給付的召回率、漏查金額、逐行重播一致率、錯付率、轉人工率、每案成本及 p99。這裡的合成反例只證明指定控制，尚無商用系統的同條件比較。

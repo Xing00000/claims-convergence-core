@@ -1,8 +1,7 @@
 # 通用人身保險、財產保險與責任保險理賠模型 v0.1.9
 
-PostgreSQL 18 · 374 張表 · 1545 個實體欄位 · 386 個明建索引 · 111 個檢視表
+PostgreSQL 18 · 本文件保留 v0.1.9 的設計推導與建表來源。舊版統計僅為歷史參考。請使用 [build_pg18.py](build_pg18.py) 組裝，實體資料表、授權和相依能力以[統一建庫說明](CAPABILITIES.md)為準。
 
-以上統計限理賠庫。獨立財務參考庫另有 6 張表。
 
 [通用費用及分攤](#expense82) · [給付受領與反查](#recipients) · [實測後修訂](#retest) · [受益比例與請款](#rights-requests) · [本版修正與反證](#pc18) · [領域與選配](#domains17) · [最小化推導](#minimal16) · [收斂與反證](#audit15) · [理算、分配與付款](#money14) · [實際條款反推](#corpus13) · [保單、條款與保額](#contract12) · [多次認定與差額給付](#history11) · [保險專業詞彙](#terms) · [通用更新鎖](#locking) · [憑據串接](#evidence) · [保險標的](#subjects) · [給付範圍](#rules) · [組織與團險](#org) · [中英表名對照](#table-index) · [關係圖](#erd) · [逐欄字典](#fields) · [正規化](#fd) · [驗收案例](#checks) · [完整 DDL](#ddl)
 
@@ -1088,68 +1087,7 @@ assert min(judgment,limit)==280 and paid==0
 
 ### 選配部署與反證
 
-預設使用文末完整 DDL。以下 Python 3.9+ 只處理本版完整腳本文字，供空白資料庫使用。擷取最後一個 sql 程式區塊為 `ddl`，保留換行及模組註記。`build_profile(ddl, disabled=['medical'])` 會移除醫療表與附屬物件。`opt_api` 保留同欄位型別的空檢視，啟用時則透過呼叫者權限查詢。其他保險費用分攤只依賴協調模組。
-
-停用任何模組時預設禁止新增理算。業務及商品負責人逐版確認所有判準、拒賠、重審及付款均無該依賴後，才將 UUID 放入 `approved_rules`。資料庫無法推斷外部規則程式的全部依賴。同步關閉相關入口，禁止對有歷史資料的庫直接移除模組。
-
-|停用模組|不可放行的例子|
-|---|---|
-|medical 醫療|停用時只移除就醫等專屬資料。通用費用及純實支仍可使用，他保另選 coordination|
-|coordination 協調|案例 06 需擇一，禁止設定 EXCLUSIVE|
-|extensions 擴充|案例 09 的未申請占額與案例 10 的持續期間查證|
-|finance 財務|需要豁免、匯率或抵銷，豁免及抵銷另設資料庫限制|
-|reserves 準備金|需要提存或釋放準備金|
-|loss 財損|案例 15 須追溯抵押權及標的|
-
-```python
-import re
-from uuid import UUID
-
-def build_profile(ddl, disabled=(), approved_rules=()):
-    """回傳全新資料庫用 SQL 文字。無資料庫或網路操作。"""
-    off=set(disabled)
-    if not off: return ddl
-    blocks=re.compile(r'^-- @module (\w+)\ncreate table (\w+)\.(\w+) \(\n([\s\S]*?)^\);\n',re.M)
-    available={m[1] for m in blocks.finditer(ddl)}
-    if off-available: raise ValueError('未知或本版沒有的模組')
-    gone={m[3]:m[4] for m in blocks.finditer(ddl) if m[1] in off}
-    for block in blocks.finditer(ddl):
-        if block[3]=='encounter_objects' and 'loss' in off:
-            gone[block[3]]=block[4]
-    sql=blocks.sub(lambda m:'' if m[3] in gone else m[0],ddl)
-    if 'loss' in off:
-        sql=re.sub(r'(?m)^-- (?:6p|9p|10p|19p) .*\n','',sql)
-        sql=re.sub(r'(?ms)^-- BEGIN LOSS18.*?^-- END LOSS18\n','',sql)
-    if 'reserves' in off:
-        sql=re.sub(r'(?ms)^-- BEGIN RES21.*?^-- END RES21\n','',sql)
-        sql=re.sub(r'(?m)^-- 13b .*\n','',sql)
-    if 'medical' in off:
-        sql=re.sub(r'(?ms)^-- BEGIN MED22.*?^-- END MED22\n','',sql)
-    if off & {'medical','loss'}:
-        sql=re.sub(r'(?ms)^-- BEGIN OBJECT15.*?^-- END OBJECT15\n','',sql)
-    def adapter(m):
-        if m[1] not in gone: return m[0]
-        fields=re.findall(r'^ +(\w+) +(uuid|text|integer|bigint|boolean|timestamptz|date|time|numeric(?:\(\d+, *\d+\))?)(?= |,|\n|$)',gone[m[1]],re.M)
-        if not fields: raise ValueError(m[1])
-        return 'create view opt_api.'+m[1]+' with (security_invoker=true) as select '+', '.join(
-            'null::'+ty+' as '+col for col,ty in fields)+' where false;'
-    sql=re.sub(r'^create view opt_api\.(\w+) .*?;$',adapter,sql,flags=re.M)
-    sql=re.sub(r'^create (?:unique index|index|constraint trigger|trigger) [^;]*? on (\w+)\b[^;]*;\n',
-               lambda m:'' if m[1] in gone else m[0],sql,flags=re.M)
-    sql=re.sub(r"^ \('(\w+)','O',[^\n]*\n",lambda m:'' if m[1] in gone else m[0],sql,flags=re.M)
-    sql=sql.replace(",\n ) as manifest","\n ) as manifest")
-    if set(gone).intersection(re.findall(r'\breferences (\w+)',sql)): raise ValueError('仍有外鍵引用停用表')
-    rules=sorted({str(UUID(str(x))) for x in approved_rules})
-    permitted='rule_version_id in ('+', '.join("'"+x+"'" for x in rules)+')' if rules else 'false'
-    guards=['alter table adjudication.claim_calculations add constraint approved_profile check ('+permitted+');']
-    if 'coordination' in off:
-        guards.append("alter table product.benefit_coordination_rules add check (mode_code<>'EXCLUSIVE');")
-    if 'finance' in off:
-        guards+=["alter table entitlement.awarded_benefits add check (benefit_kind<>'WAIVER');",
-                 "alter table settlement.settlement_adjustments add check (adjustment_code<>'OFFSET');",
-                 "alter table settlement.settlement_authorizations add check (adjustment_code<>'OFFSET');"]
-    return sql.rstrip().removesuffix('commit;')+'\n'+'\n'.join(guards)+'\ncommit;\n'
-```
+統一使用 [單一核心與能力選配](CAPABILITIES.md)。[實庫矩陣](acceptance/capabilities.py)逐一建置所有組合，測試停用能力後對應實體表不存在，以及不相容的產品無法發布至該庫。
 
 ### 規則重用反證
 
@@ -15421,7 +15359,13 @@ create table product.calculation_rule_versions (
  check (btrim(version_code) <> ''),
  check (btrim(artifact_ref) <> ''),
  check (artifact_ref ~ '^sha256:[0-9a-f]{64}$'),
- check (valid_until > valid_from)
+ check (valid_until > valid_from),
+ unit_price bigint check(unit_price>0),
+ price_currency text check(price_currency ~ '^[A-Z]{3}$'),
+ check((unit_price is null)=(price_currency is null)),
+ required_capabilities text[] not null default '{}' check (required_capabilities <@
+   array['medical','loss','reserves','payment_options','benefit_checks']::text[])
+
 );
 
 create table product.benefit_rules (
@@ -15447,7 +15391,8 @@ create table product.benefit_criteria (
  rule_version_id uuid not null,
  criterion_ref text not null check (btrim(criterion_ref)<>''),
  primary key (rule_version_id,criterion_ref),
- foreign key (rule_version_id) references benefit_rules (rule_version_id)
+ foreign key (rule_version_id) references benefit_rules (rule_version_id),
+ check_scope text not null default 'NONE' check (check_scope in ('NONE','DECISION','INSTALLMENT','BOTH'))
 );
 
 create table product.criterion_outcomes (

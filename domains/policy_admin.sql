@@ -41,15 +41,6 @@ $$;
 create trigger timeline before insert on policy_admin.versions
  for each row execute function policy_admin.check_version();
 
--- Contract identities only. A policy number alone never proves eligibility.
-create view policy_admin.outgoing as
- select coverage_id as object_id, 1::bigint as revision,
-   jsonb_build_object('policy',policy_id,'number',policy_no,'scope',coverage_scope,
-    'coverage',coverage_no,'component',component_kind,'product',product_ref) as payload
- from policy_admin.policy_coverages join policy_admin.policies using(policy_id)
- where exists (select from policy_admin.versions v
-               where v.coverage_id=policy_coverages.coverage_id and v.revision=1);
-
 -- A prepaid renewal is a fresh, independently issued adjacent term.
 create table policy_admin.renewals (
  previous_id uuid primary key references policy_admin.policies,
@@ -68,3 +59,48 @@ end;
 $$;
 create trigger adjacent before insert on policy_admin.renewals
  for each row execute function policy_admin.adjacent();
+
+-- Each term binds receipts from independent publishers. No incoming message
+-- can make a policy effective on its own.
+create function policy_admin.certify_v1() returns trigger language plpgsql security definer
+ set search_path=pg_catalog set datestyle='ISO,YMD' as $$
+declare k uuid:=new.application_id; doc jsonb:=policy_admin.fact('applications','submitted',k);
+ q jsonb:=doc->'quote'; u jsonb; cash jsonb; change_doc jsonb; offer jsonb; part jsonb;
+begin
+ if current_setting('transaction_isolation')<>'serializable' then raise exception 'Serializable policy required'; end if;
+ if new.revision=1 then
+  u:=policy_admin.fact('underwriting','ruling',k);
+  cash:=policy_admin.fact('billing','premium',k);
+  offer:=policy_admin.fact('catalog','offer',new.rule_id);
+  if (u->>'accepted')::boolean is not true or (cash->>'status') is distinct from 'SETTLED'
+    or u->>'proposal_hash' is distinct from encode(sha256(convert_to(doc::text,'UTF8')),'hex')
+    or (q->>'currency',q->>'premium') is distinct from (cash->>'currency',cash->>'amount')
+    or (cash->>'paid_on')::date not between (u->>'decided_on')::date and (q->>'expires')::date
+    or (new.effective_on,new.valid_until,new.currency,new.terms_hash,new.rule_id)
+       is distinct from ((q->>'valid_from')::date,(q->>'valid_until')::date,q->>'currency',q->>'terms_hash',(q->>'rule_id')::uuid)
+    or offer->>'terms_hash' is distinct from new.terms_hash
+    or exists(select from policy_admin.inbox_v1 where (origin='catalog' and object_id=new.rule_id
+               or origin='billing' and object_id=k) and revision>1)
+    or not exists(select from jsonb_array_elements(doc->'schedule') b where (b->>'coverage_id')::uuid=new.coverage_id and b->>'kind'='BASE')
+  then raise exception 'Inconsistent issue evidence'; end if;
+  for part in select distinct b-'starts'-'ends'-'conditions'-'subject_id' from jsonb_array_elements(doc->'schedule') b loop
+   if not exists(select from policy_admin.policy_coverages c where
+     (c.policy_id,c.coverage_id,c.component_kind,c.coverage_scope,c.coverage_no,c.product_ref)=
+     (new.policy_id,(part->>'coverage_id')::uuid,part->>'kind',part->>'scope',part->>'code',q->>'product_ref'))
+   then raise exception 'Missing schedule section'; end if;
+  end loop;
+ else
+  change_doc:=policy_admin.fact('endorsements','approved',new.command_id);
+  if ((change_doc->>'policy_id')::uuid,(change_doc->>'base_revision')::integer,(change_doc->>'effective_on')::date,
+      change_doc->>'terms_hash',case change_doc->>'operation' when 'AMEND' then 'ACTIVE' when 'LAPSE' then 'LAPSED'
+       when 'REINSTATE' then 'ACTIVE' when 'MATURE' then 'MATURED' when 'CANCEL' then 'CANCELLED' when 'SURRENDER' then 'SURRENDERED' end)
+       is distinct from (new.policy_id,new.revision-1,new.effective_on,new.terms_hash,new.status)
+  then raise exception 'Unapproved policy transition'; end if;
+ end if;
+ insert into policy_admin.outbox(topic,object_id,revision,body) values('term',new.policy_id,new.revision,
+   to_jsonb(new)||jsonb_build_object('schedule',doc->'schedule','product_ref',q->'product_ref'));
+ return new;
+end;
+$$;
+revoke all on function policy_admin.certify_v1() from public;
+create trigger certify after insert on policy_admin.versions for each row execute function policy_admin.certify_v1();

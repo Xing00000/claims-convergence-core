@@ -33,9 +33,11 @@ class Claims:
                 (key.source, key.object_id, key.revision, delivery.payload),
             ).fetchone()[0]
 
-    def register(self, case, version, loss_on):
+    def register(self, case, version, loss_on, subject, facts):
+        from psycopg.types.json import Jsonb
+
         return self.db.execute(
-            "select claim.register_v1(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            "select claim.register_v1(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (
                 case,
                 version.policy_id,
@@ -48,5 +50,83 @@ class Claims:
                 version.effective_on,
                 version.valid_until,
                 version.status,
+                subject,
+                Jsonb(facts),
             ),
         ).fetchone()[0]
+
+
+class Channel:
+    """The read and write sides are separate logins on their respective databases."""
+
+    def __init__(self, db, domain, destination=None):
+        self.db = db
+        self.domain = domain
+        self.destination = destination
+
+    def load(self, key):
+        from services.exchange import Event
+
+        if key.origin != self.domain:
+            raise ValueError("wrong publisher")
+        q = sql.SQL(
+            "select event_id,body::text from {} where topic=%s and object_id=%s and revision=%s"
+        )
+        row = self.db.execute(
+            q.format(sql.Identifier(self.domain, "to_" + self.destination)),
+            (key.topic, key.object_id, key.revision),
+        ).fetchone()
+        if not row:
+            raise LookupError(key)
+        return Event(key, *row)
+
+    def accept(self, event):
+        k = event.key
+        q = sql.SQL("select {}.deliver(%s,%s,%s,%s,%s,%s::jsonb)").format(sql.Identifier(self.domain))
+        with self.db.transaction():
+            return self.db.execute(
+                q, (k.origin, k.topic, k.object_id, k.revision, event.event_id, event.body)
+            ).fetchone()[0]
+
+
+class TermHistory:
+    """Read exactly the terms the claims receiver has acknowledged."""
+
+    def __init__(self, db):
+        self.db = db
+
+    def terms(self, policy):
+        from datetime import date
+        from uuid import UUID
+        from services.coverage import Condition, Participation, Term
+
+        def parse(b):
+            return Participation(
+                UUID(b["coverage_id"]),
+                UUID(b["subject_id"]),
+                UUID(b["member_id"]) if b["member_id"] else None,
+                UUID(b["parent_id"]) if b["parent_id"] else None,
+                date.fromisoformat(b["starts"]),
+                date.fromisoformat(b["ends"]),
+                UUID(b["pool_id"]),
+                b["maximum_minor"],
+                b["minor_digits"],
+                tuple(Condition(UUID(c["clause"]), c["fact"], c["expected"]) for c in b["conditions"]),
+            )
+
+        rows = self.db.execute(
+            """select revision,body from claim.inbox_v1
+                   where origin='policy_admin' and topic='term' and object_id=%s order by revision""",
+            (policy,),
+        )
+        return [
+            Term(
+                policy,
+                n,
+                date.fromisoformat(b["effective_on"]),
+                date.fromisoformat(b["valid_until"]),
+                b["status"],
+                tuple(map(parse, b["schedule"])),
+            )
+            for n, b in rows
+        ]

@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 from services.br84 import payment
 from services.finance_intake import accept
 
-from build_pg18 import build, blocks, CORES
+from build_pg18 import build, blocks, CORE
 
 
 @contextmanager
@@ -46,7 +46,7 @@ def cluster():
                 db.execute('create role bridge login')
                 for scope in ('run','split','reserve','payment','release'):
                     db.execute(f'create role claims_{scope}_verifier login')
-                for name in ('general', 'life', 'finance'):
+                for name in ('split', 'bundled', 'finance'):
                     db.execute('create database '+name+' owner builder')
             yield connect
         finally:
@@ -75,6 +75,8 @@ def publish(db, rule, evidence):
 
 
 def release_cases(db,connect,name):
+    def publish(db, rule, proof):
+        db.execute("insert into catalog.rule_release_events values (%s,'PUBLISH',now(),'publisher',%s)",(rule,proof))
     def model(code):
         return one(db, """insert into rules.model_versions(model_code,version_code,language_version)
                    values (%s,'1','CORE-2') returning model_id""", code)
@@ -84,16 +86,17 @@ def release_cases(db,connect,name):
         db.execute("insert into evidence.evidence_types values ('T','test')")
         proof = one(db, """insert into evidence.evidence_records(source_code,source_ref,version_ref,type_code,received_at)
                       values ('T','fixture','1','T',clock_timestamp()) returning evidence_id""")
-        db.execute("insert into product.benefit_types values ('TEST','test')")
-        clause = one(db,"insert into product.clauses(clause_code,clause_name) values ('T','test') returning clause_id")
-        version = one(db, """insert into product.clause_versions(clause_id,version_code,document_id)
+        db.execute('insert into catalog.evidence_records values (%s)',(proof,))
+        db.execute("insert into catalog.benefit_types values ('TEST','test')")
+        clause = one(db,"insert into catalog.clauses(clause_code,clause_name) values ('T','test') returning clause_id")
+        version = one(db, """insert into catalog.clause_versions(clause_id,version_code,document_id)
                       values (%s,'1',%s) returning clause_version_id""", clause, proof)
-        db.execute("insert into product.clause_benefits values (%s,'TEST')", (version,))
-        rule = one(db, """insert into product.calculation_rule_versions(rule_code,version_code,valid_from,recorded_at,artifact_ref)
+        db.execute("insert into catalog.clause_benefits values (%s,'TEST')", (version,))
+        rule = one(db, """insert into catalog.calculation_rule_versions(rule_code,version_code,valid_from,recorded_at,artifact_ref)
                    values ('T','1',current_date,clock_timestamp(),'sha256:'||repeat('a',64)) returning rule_version_id""")
-        db.execute("insert into product.benefit_rules values (%s,'T',%s,'TEST',false)", (rule, version))
-        db.execute("insert into product.award_requirements values (%s,'NONE','MULTIPLE','BASE',1,'test',0)", (rule,))
-        db.execute("insert into product.rule_fact_inputs values (%s,'claim_review_units',false)", (rule,))
+        db.execute("insert into catalog.benefit_rules values (%s,'T',%s,'TEST',false)", (rule, version))
+        db.execute("insert into catalog.award_requirements values (%s,'NONE','MULTIPLE','BASE',1,'test',0)", (rule,))
+        db.execute("insert into catalog.rule_fact_inputs values (%s,'claim_review_units',false)", (rule,))
         root, leaf = model('root'), model('leaf')
         for mid in (root,leaf):
             db.execute("insert into rules.nodes values (%s,'pay')", (mid,))
@@ -117,12 +120,12 @@ def release_cases(db,connect,name):
         db.execute("insert into rules.nodes values (%s,'unknown')", (leaf,))
         db.execute("insert into rules.operations values (%s,'unknown','NO_SUCH_OPERATOR')", (leaf,))
         publish(db,rule,proof)
-    assert one(db,'select count(*) from product.rule_release_events') == 0
+    assert one(db,'select count(*) from catalog.rule_release_events') == 0
     with rejects(db,'missing or mismatched RELEASE'):
         publish(db,rule,proof)
     snapshot=one(db,"select rules.proposal85(%s,%s,'publisher')::text",rule,proof)
-    with connect(name,'claims_release_verifier') as verifier:
-        verifier.execute("select claim.approve84('RELEASE',%s,%s::jsonb)",(rule,snapshot))
+    with connect(name,'catalog_release_verifier') as verifier:
+        verifier.execute("select catalog.approve84('RELEASE',%s,%s::jsonb)",(rule,snapshot))
     with rejects(db,'missing or mismatched RELEASE'):
         db.execute("update rules.constants set literal_value='999'")
         publish(db,rule,proof)
@@ -139,13 +142,18 @@ def release_cases(db,connect,name):
         ("delete from rules.bindings",'released binding'),
         ("truncate rules.constants",'forbidden truncate'),
         ("delete from rules.release_manifests",'immutable manifest'),
-        ("insert into product.benefit_coordination_rules select rule_version_id,'TERMINATED' from rules.bindings",'released product'),
-        ("insert into product.required_reviews select rule_version_id,'LATE' from rules.bindings",'released product'),
+        ("insert into catalog.benefit_coordination_rules select rule_version_id,'TERMINATED' from rules.bindings",'released product'),
+        ("insert into catalog.required_reviews select rule_version_id,'LATE' from rules.bindings",'released product'),
         ("insert into party.parties(party_kind,display_name) values('PERSON','Test')",'Write typed history first')]:
         with rejects(db,label):
             db.execute(sql)
     assert one(db,'select literal_value from rules.constants') == '100'
     print('  publication: cycles, invalid drafts, transitive freeze, late inserts, projection OK')
+    event=one(db,'select payload::text from catalog.outgoing where object_id=%s',rule)
+    with connect(name,'claims_release_verifier') as verifier:
+        verifier.execute("select claim.approve84('RELEASE',%s,%s::jsonb)",(rule,event))
+    with connect(name,'claims_catalog_feed') as feed:
+        feed.execute("select claim.receive_v1('catalog',%s,1,%s::jsonb)",(rule,event))
     return rule,proof,clause
 
 
@@ -194,17 +202,20 @@ def fx_grid(db):
 def main():
     with cluster() as connect:
         exports = []
-        for name in ('general','life'):
+        with connect('postgres','bootstrap') as admin:
+            admin.execute('create role catalog_release_verifier login')
+            admin.execute('create role claims_catalog_feed login')
+        for name,options in [('split',None),('bundled',['reserves','payment_options'])]:
             with connect(name) as db, connect(name,'claims_payment_verifier') as checker:
-                db.execute(build('reference-'+name))
+                db.execute(build('claims',options))
+                db.execute(build('catalog'))
                 print(name,one(db,"select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema')"),'tables')
                 refs = release_cases(db,connect,name)
                 exports.append(money_cases(connect,name,db,checker,refs))
                 fx_grid(db)
         with connect('finance') as db:
-            assert blocks(CORES[0])[-2]==blocks(CORES[1])[-2]
             db.execute(build('finance'))
-            db.execute(next(q for q in blocks(CORES[0],'postgresql') if 'do $test$' in q))
+            db.execute(next(q for q in blocks(CORE,'postgresql') if 'do $test$' in q))
             for rows in exports:
                 receipt=accept(db,rows)
                 assert receipt[1:]==('ACCEPTED',2) and accept(db,rows[::-1])==receipt
@@ -230,12 +241,13 @@ def money_cases(connect,name,db,checker,refs,registered=None):
         def add(table, values, *args):
             seed.execute('insert into '+table+' values ('+values+')', args)
         if registered:
-            case,cov,party = registered
+            case,cov,party,subject = registered
         else:
+            subject=party
             add('party.parties',"%s,'PERSON','test'",party)
             add('claim.policy_claims',"%s,uuidv7(),'USD'",case)
-        add('claim.claim_review_units',"%s,%s,%s,%s,'B','O'",unit,case,cov,party)
-        add('claim.h_claim_review_units',"%s,%s,%s,%s,%s,'B','O'",change,unit,case,cov,party)
+        add('claim.claim_review_units',"%s,%s,%s,%s,'B','O'",unit,case,cov,subject)
+        add('claim.h_claim_review_units',"%s,%s,%s,%s,%s,'B','O'",change,unit,case,cov,subject)
         add('policy.coverage_benefits',"%s,%s,'B','TEST'",clause,cov)
         add('policy.coverage_terms(coverage_term_id,coverage_id,valid_from,recorded_at,evidence_id)',
             '%s,%s,current_date,now(),%s',term,cov,proof)

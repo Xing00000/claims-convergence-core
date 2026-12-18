@@ -1,16 +1,16 @@
 # 理賠規則定義 ERD｜v0.1.9
 
-本版擴充集合運算、共用子規則及批註覆寫。相容於 v0.1.9 [通用核心](./insurance_claims_v0_1_9.md)及[壽險精簡核心](./life_claims_simple_v0_1_9.md)。範例模型的內容版次獨立管理。執行紀錄另見[執行來源及重播](./claims_rule_engine_review.md)。
+本版擴充集合運算、共用子規則及批註覆寫。相容於 v0.1.9 [通用核心](./insurance_claims_v0_1_9.md)及[給付查核能力](./domains/benefit_checks.sql)。範例模型的內容版次獨立管理。執行紀錄另見[執行來源及重播](./claims_rule_engine_review.md)。
 
 **識別鍵**　`model_id` 由 PostgreSQL 18 預設 `uuidv7()`。服務預配或匯入時傳原值，版本依業務欄位判斷。
 
 **BR-84 計算責任**　規則引擎輸出金額、上限與採用版本。分配、準備金、請款各由權責服務計算並獨立保存原始輸入、結果和演算法版本。資料庫核對關聯、版本、金額守恆與授權。詳見[服務計算契約](./claims_rule_definitions.md#service84)。
 
-**BR-83 核對**　實支按申請項目及分攤鍵採用，原幣控額後逐行轉案件幣。受領停領不改變給付權利。壽險版須按判準指定查驗時點。詳見[逐案靜態反證](acceptance/claims.feature)。
+**BR-83 核對**　實支按申請項目及分攤鍵採用，原幣控額後逐行轉案件幣。受領停領不改變給付權利。給付查核模組須按判準指定查驗時點。詳見[逐案靜態反證](acceptance/claims.feature)。
 
-**通用費用（BR-82）**　[通用版](./insurance_claims_v0_1_9.md#expense82)與[壽險版](./life_claims_simple_v0_1_9.md#expense82)共用憑證、費用行及分攤序號。規則輸入 `self_paid` 表示依證據核實的自付額，不可直接代入原列金額 `line_amount`。需要逐筆就醫的規則在核心 `rule_fact_inputs` 指定 `expense_encounters` 且 `allow_absence=false`。重播使用封存的版本與分攤鍵。
+**通用費用（BR-82）**　[統一核心](./insurance_claims_v0_1_9.md#expense82)與[給付查核能力](./domains/benefit_checks.sql)共用憑證、費用行及分攤序號。規則輸入 `self_paid` 表示依證據核實的自付額，不可直接代入原列金額 `line_amount`。需要逐筆就醫的規則在核心 `rule_fact_inputs` 指定 `expense_encounters` 且 `allow_absence=false`。重播使用封存的版本與分攤鍵。
 
-**受領指定（BR-81）**　規則引擎保留給付認定及理算依據。分配封存後，由理賠端另行核定實際收款人。代領人更換沿用原核賠與分配，依受領明細鍵追查原付款。詳見[通用版](./insurance_claims_v0_1_9.md#recipients)及[壽險版](./life_claims_simple_v0_1_9.md#recipients)。
+**受領指定（BR-81）**　規則引擎保留給付認定及理算依據。分配封存後，由理賠端另行核定實際收款人。代領人更換沿用原核賠與分配，依受領明細鍵追查原付款。詳見[統一核心](./insurance_claims_v0_1_9.md#recipients)及[給付查核能力](./domains/benefit_checks.sql)。
 
 本版採 CORE-2 規則語言。15 張規則定義表加上 2 張發布紀錄表。
 

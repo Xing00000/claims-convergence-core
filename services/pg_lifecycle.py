@@ -67,6 +67,13 @@ class Local:
             table, sql.SQL(",").join(sql.Placeholder() for _ in values)
         )
         with self.db.transaction():
+            try:
+                existing = self.get(schema_type, *values[:arity])
+            except LookupError:
+                pass
+            else:
+                require(existing == fact, "conflicting immutable fact")
+                return existing
             self.db.execute(q, values)
             stored = self.get(schema_type, *values[:arity])
             require(fact == stored, "conflicting immutable fact")
@@ -91,8 +98,9 @@ class PolicyBook(Local):
             )
             self.db.execute(
                 """insert into policy_admin.policy_coverages
-                values(%s,%s,'NON_GROUP','1','BASE',%s) on conflict do nothing""",
-                (state.coverage_id, state.policy_id, product_ref),
+                select coverage_id,%s,scope,code,kind,product_ref from policy_admin.proposed_sections
+                where application_id=%s on conflict do nothing""",
+                (state.policy_id, state.application_id),
             )
             actual = self.db.execute(
                 """select policy_id,policy_no,product_ref from policy_admin.policies
@@ -125,78 +133,18 @@ class Released:
         )
 
 
-class Federated:
-    """Optional wrapper of the same offering port. No change to quote or issue."""
-
-    def __init__(self, offer, db, mandate):
-        self.offer, self.db, self.mandate = offer, db, mandate
-
-    def current(self):
-        p = self.offer.current()
-        row = self.db.execute(
-            """select product_ref,rule_id,terms_hash from mutual.authorized
-                                 where mandate_id=%s""",
-            (self.mandate,),
-        ).fetchone()
-        require(row == astuple(p), "missing joint authority")
-        return p
-
-    def map_policy(self, state, aliases):
-        # Only attach to a product version covered by the signed mandate.
-        with self.db.transaction():
-            p = self.offer.current()
-            require(
-                state.revision == 1 and (state.rule_id, state.terms_hash) == (p.rule_id, p.terms_hash),
-                "wrong policy version",
-            )
-            self.current()
-            roster = self.db.execute(
-                "select issuer_id from mutual.members where mandate_id=%s", (self.mandate,)
-            ).fetchall()
-            require(set(aliases) == {r[0] for r in roster}, "incomplete issuer mapping")
-            self.db.execute(
-                "insert into mutual.contracts values(%s,%s,%s) on conflict do nothing",
-                (state.policy_id, state.coverage_id, self.mandate),
-            )
-            for issuer, number in aliases.items():
-                self.db.execute(
-                    "insert into mutual.policy_aliases values(%s,%s,%s,%s,%s) on conflict do nothing",
-                    (self.mandate, issuer, number, state.policy_id, state.coverage_id),
-                )
-            rows = self.db.execute(
-                """select issuer_id,external_no from mutual.policy_aliases
-                where policy_id=%s and coverage_id=%s and mandate_id=%s""",
-                (state.policy_id, state.coverage_id, self.mandate),
-            ).fetchall()
-            require(dict(rows) == aliases, "conflicting issuer mapping")
-
-    def basis(self, paid, cedent_id):
-        # Use historical authority even after product withdrawal.
-        row = self.db.execute(
-            """select share_ppm,digest from mutual.contracts
-              join mutual.members using(mandate_id) join mutual.authorized using(mandate_id)
-              where policy_id=%s and issuer_id=%s and mandate_id=%s""",
-            (paid.policy_id, cedent_id, self.mandate),
-        ).fetchone()
-        require(row is not None, "unknown cedent")
-        return Basis(paid.request_id, cedent_id, paid.policy_id, paid.amount, paid.currency, *row)
-
-
-def paid_basis(claims, finance, request_id):
-    """A receipt must belong to a single contract and agree with its request."""
-    rows = claims.execute(
-        """select policy_id,currency_code,requested_amount
-        from payment.request_contracts where request_id=%s""",
+def paid_basis(reinsurance, request_id):
+    """Match two authenticated receipts without reading either remote ledger."""
+    rows = reinsurance.execute(
+        """select origin,body::text from reinsurance.inbox_v1
+       where object_id=%s and revision=1 and topic in ('request','paid')""",
         (request_id,),
-    ).fetchall()
-    require(len(rows) == 1, "ambiguous request")
-    policy_id, currency, amount = rows[0]
-    receipt = finance.execute(
-        """select currency_code,paid_amount
-        from finance.disbursements join finance.payables using(request_id)
-        join finance.payable_events using(request_id)
-        where request_id=%s and state_code='PAID' and event_ref=payment_ref""",
-        (request_id,),
-    ).fetchone()
-    require(receipt == (currency, amount), "unconfirmed payment")
-    return Paid(request_id, policy_id, amount, currency)
+    )
+    receipts = {src: json.loads(p, parse_float=Decimal, parse_int=Decimal) for src, p in rows}
+    a, b = receipts.get("claim"), receipts.get("finance")
+    require(
+        a and b and (a["amount"], a["currency"]) == (b["amount"], b["currency"]), "unconfirmed payment"
+    )
+    from uuid import UUID
+
+    return Paid(request_id, UUID(a["policy"]), a["amount"], a["currency"])

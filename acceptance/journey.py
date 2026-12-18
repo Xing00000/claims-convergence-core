@@ -8,7 +8,6 @@ from uuid import uuid4
 
 from postgres18 import one, rejects
 from services.lifecycle import (
-    Proposal,
     Renewal,
     Remittance,
     Change,
@@ -23,7 +22,9 @@ from services.lifecycle import (
     coverage_at,
     recover,
 )
-from services.pg_lifecycle import Local, PolicyBook, Released, Federated, paid_basis
+from services.pg_lifecycle import Local, PolicyBook, Released, paid_basis
+from adapters.federation import Federated
+from scenarios import originate
 
 
 @contextmanager
@@ -68,7 +69,7 @@ def joint(offer, owner, mutual, alice, bob):
     return wrapper, first, second
 
 
-def journey(svc, owner, alice, bob, source, sink, send, rule, party, proof):
+def journey(relay, reviewers, svc, owner, alice, bob, source, sink, send, rule, party, proof):
     plain = Released(source.db, rule)
     m = svc["mutual"]
     offer, first, second = joint(plain, owner, m, alice, bob)
@@ -83,20 +84,16 @@ def journey(svc, owner, alice, bob, source, sink, send, rule, party, proof):
     book = PolicyBook(svc["policy_admin"])
     q = apps.save(quote(offer, key, 10000, "USD", start, end, start))
     assert q == quote(plain, key, 10000, "USD", start, end, start)
-    proposal = apps.save(Proposal(key, party, proof, start))
+    insured = party
+    proposal, decision, paid, dependent, rider, building, warehouse, party = originate(
+        svc, relay, reviewers, q, coverage, party, proof
+    )
     with invalid("expired"):
         underwrite(q, proposal, True, proof, day)
     with invalid("underwriting approval"):
         invoice(q, underwrite(q, proposal, False, proof, start))
-    decision = uw.save(underwrite(q, proposal, True, proof, start))
-    due = bill.save(invoice(q, decision))
     with invalid("premium mismatch"):
-        collect(due, uuid4(), 9999, "USD", start)
-    with rejects(bill.db, "Premium mismatch"):
-        bill.db.execute(
-            "insert into billing.collections values(%s,uuidv7(),10000,'EUR',current_date)", (key,)
-        )
-    paid = bill.save(collect(due, uuid4(), 10000, "USD", start))
+        collect(invoice(q, decision), uuid4(), 9999, "USD", start)
     assert bill.save(paid) == paid
     with invalid("conflicting"):
         bill.save(replace(paid, payment_id=uuid4()))
@@ -124,11 +121,29 @@ def journey(svc, owner, alice, bob, source, sink, send, rule, party, proof):
         "  60/40 joint launch, partial mandate, changed consent, decline, wrong premium and issue retry OK"
     )
 
+    def transmit(state):
+        for dest in ("endorsements", "claim", "reinsurance"):
+            relay("policy_admin", dest, "term", state.policy_id, state.revision)
+
+    transmit(issued)
+    send("policy_admin", rider)
+    send("policy_admin", building)
+
     def amend(base, op, effective, terms="b" * 64):
-        command = Change(uuid4(), policy, base.revision, op, effective, terms, proof)
+        command = Change(uuid4(), base.policy_id, base.revision, op, effective, terms, uuid4())
         expected = changed(base, command)
-        approved = changes.save(command)
+        changes.db.execute(
+            "insert into endorsements.requests values(%s,%s,%s,%s,%s,%s,'consent',uuidv7())",
+            (command.change_id, base.policy_id, base.revision, op, effective, terms),
+        )
+        with rejects(changes.db, "Independent matching"):
+            changes.save(command)
+        approved = Local(reviewers["endorsements"]).save(command)
+        with rejects(book.db, "Missing endorsements"):
+            apply(book, approved)
+        relay("endorsements", "policy_admin", "approved", command.change_id)
         assert apply(book, approved) == expected == apply(book, approved)
+        transmit(expected)
         return expected
 
     amended = amend(issued, "AMEND", start + timedelta(days=2))
@@ -141,15 +156,40 @@ def journey(svc, owner, alice, bob, source, sink, send, rule, party, proof):
     assert coverage_at(book, policy, start) == issued
     assert coverage_at(book, policy, day) == active
     with rejects(sink.db, "No active cover"):
-        sink.register(uuid4(), lapsed, lapsed.effective_on)
+        sink.register(uuid4(), lapsed, lapsed.effective_on, party, {})
     with rejects(sink.db, "No active cover"):
-        sink.register(uuid4(), active, end)
-    assert sink.register(case, active, day) == case == sink.register(case, active, day)
+        sink.register(uuid4(), active, end, party, {})
+    assert (
+        sink.register(case, active, day, party, {"employed": True})
+        == case
+        == sink.register(case, active, day, party, {"employed": True})
+    )
     with rejects(sink.db, "Conflicting loss"):
-        sink.register(case, issued, start)
+        sink.register(case, issued, start, party, {"employed": True})
     with rejects(book.db, "Invalid policy history"):
         book.save(replace(active, revision=9, command_id=uuid4()))
-    treaty = ri.save(Cession(policy, first, uuid4(), 250000))
+    for cid, subject, flags in [
+        (building, party, {"fire": True}),
+        (coverage, dependent, {}),
+        (rider, party, {"accident": True}),
+        (rider, party, {"employed": True}),
+    ]:
+        with rejects(sink.db, "Wrong subject"):
+            sink.register(uuid4(), replace(active, coverage_id=cid), day, subject, flags)
+    with rejects(sink.db, "Wrong contract"):
+        sink.register(uuid4(), issued, lapsed.effective_on, party, {"employed": True})
+    sink.register(
+        uuid4(), replace(active, coverage_id=rider), day, party, {"employed": True, "accident": True}
+    )
+    sink.register(uuid4(), replace(active, coverage_id=building), day, warehouse, {"fire": True})
+    treaty_id = uuid4()
+    ri.db.execute(
+        "insert into reinsurance.treaties values(%s,%s,uuidv7(),%s,%s,'TWD',250000,1000)",
+        (treaty_id, first, start, end),
+    )
+    with rejects(ri.db, "Outside treaty"):
+        ri.save(Cession(policy, first, treaty_id, 300000))
+    treaty = ri.save(Cession(policy, first, treaty_id, 250000))
     mature = amend(active, "MATURE", end)
     with invalid("invalid transition"):
         amend(mature, "REINSTATE", end)
@@ -158,27 +198,34 @@ def journey(svc, owner, alice, bob, source, sink, send, rule, party, proof):
     assert coverage_at(book, policy, day) == active
     successor = uuid4()
     next_q = apps.save(quote(offer, uuid4(), 11000, "USD", end, end + timedelta(days=365), end))
-    next_request = apps.save(Proposal(next_q.application_id, party, uuid4(), end))
-    next_decision = uw.save(underwrite(next_q, next_request, True, proof, end))
-    next_payment = bill.save(
-        collect(bill.save(invoice(next_q, next_decision)), uuid4(), 11000, "USD", end)
+    next_coverage = uuid4()
+    _, next_decision, next_payment, *_ = originate(
+        svc, relay, reviewers, next_q, next_coverage, insured, uuid4(), party
     )
-    new_term = issue(book, offer, next_q, next_decision, next_payment, successor, "A-2", uuid4())
+    new_term = issue(book, offer, next_q, next_decision, next_payment, successor, "A-2", next_coverage)
     offer.map_policy(new_term, {first: "A2", second: "B2"})
     with rejects(book.db, "Renewal requires"):
         book.save(Renewal(successor, policy))
     book.save(Renewal(policy, successor))
     assert coverage_at(book, successor, end).policy_id == successor
+    transmit(new_term)
+    surrendered = amend(new_term, "SURRENDER", end + timedelta(days=30), new_term.terms_hash)
+    with invalid("no active"):
+        coverage_at(book, successor, surrendered.effective_on)
+    with invalid("invalid transition"):
+        amend(surrendered, "REINSTATE", surrendered.effective_on, surrendered.terms_hash)
+
     print(
         "  renewal, actual policy to claim, amendment, gap, lapse, reinstatement, maturity and historical cover OK"
     )
-    return (case, coverage, party), treaty, offer
+    return (case, coverage, insured, party), treaty, offer
 
 
-def settle(svc, db, finance, rows, treaty, offer):
+def settle(svc, db, finance, rows, treaty, offer, relay):
     request = rows[0]["request_id"]
+    relay("claim", "reinsurance", "request", request)
     with invalid("unconfirmed payment"):
-        paid_basis(db, finance, request)
+        paid_basis(svc["reinsurance"], request)
     finance.execute(
         """insert into finance.payable_events values
         (%s,2,'approval','APPROVED',clock_timestamp(),'approver'),
@@ -190,7 +237,29 @@ def settle(svc, db, finance, rows, treaty, offer):
         ('bank',%s,'payee','approver',current_date,3)""",
         (request,),
     )
-    paid = paid_basis(db, finance, request)
+    relay("finance", "reinsurance", "paid", request)
+    with rejects(finance, "Unmatched payment posting"):
+        with finance.transaction():
+            wrong = uuid4()
+            finance.execute(
+                "insert into accounting.journal_lines values(%s,1,'CLAIMS_PAYABLE','TWD',4),(%s,2,'BANK','TWD',-4)",
+                (wrong, wrong),
+            )
+            finance.execute(
+                "insert into accounting.journal_entries values(%s,'bank',current_date)", (wrong,)
+            )
+            finance.execute("insert into accounting.payment_postings values(%s,%s)", (request, wrong))
+    with finance.transaction():
+        journal = uuid4()
+        finance.execute(
+            "insert into accounting.journal_lines values(%s,1,'CLAIMS_PAYABLE','TWD',3),(%s,2,'BANK','TWD',-3)",
+            (journal, journal),
+        )
+        finance.execute(
+            "insert into accounting.journal_entries values(%s,'bank',current_date)", (journal,)
+        )
+        finance.execute("insert into accounting.payment_postings values(%s,%s)", (request, journal))
+    paid = paid_basis(svc["reinsurance"], request)
     ri = Local(svc["reinsurance"])
     with invalid("unknown cedent"):
         offer.basis(paid, uuid4())

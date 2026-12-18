@@ -29,7 +29,9 @@ begin
   when 'documents' then required:=array['source','reference','version','type','sha256'];
   when 'policy_admin' then required:=array['policy','number','scope','coverage','component','product'];
   when 'directory' then required:=array['kind','name','effective_on','proof'];
-  when 'clinical' then required:=array['instrument','version','metric'];
+  when 'clinical' then
+   if to_regclass('medical.assessment_metrics') is null then raise exception 'No medical port'; end if;
+   required:=array['instrument','version','metric'];
   when 'registry' then
    if to_regclass('property.catastrophes') is null then raise exception 'No catastrophe port'; end if;
    required:=array[]::text[];
@@ -116,6 +118,8 @@ create table claim.loss_cover (
  claim_id uuid primary key references claim.policy_claims,
  coverage_id uuid not null references policy.policy_coverages,
  loss_on date not null check(isfinite(loss_on)),
+ pool_id uuid not null, maximum numeric not null check(maximum>0 and maximum<'NaN'::numeric),
+ subject_id uuid not null, facts jsonb not null check(jsonb_typeof(facts)='object'),
  contract_revision integer not null check(contract_revision>0),
  rule_version_id uuid not null references product.calculation_rule_versions,
  terms_hash text not null check(terms_hash ~ '^[0-9a-f]{64}$'),
@@ -126,14 +130,76 @@ create table claim.loss_cover (
 );
 create trigger sealed before update or delete or truncate on claim.loss_cover
  for each statement execute function claim.sealed();
+-- Map the contract subject and the external person/property independently.
+-- Only the selected exposure crosses into typed claims storage.
+create function claim.bind_subject_v1(s uuid,c uuid,b jsonb) returns void
+ language plpgsql set search_path=pg_catalog as $$
+declare kind text:=case b->>'subject_kind' when 'PERSON' then 'PARTY' else b->>'subject_kind' end;
+ ext uuid:=(b->>'external_ref')::uuid; change_key uuid;
+begin
+ insert into policy.insured_subjects values(s,kind) on conflict do nothing;
+ if not exists(select from policy.insured_subjects where subject_id=s and subject_type=kind)
+ then raise exception 'Conflicting subject kind'; end if;
+ case kind
+ when 'PARTY' then
+  insert into policy.subject_parties values(s,ext) on conflict do nothing;
+  if not exists(select from policy.subject_parties p join party.persons t using(party_id)
+                where p.subject_id=s and p.party_id=ext)
+  then raise exception 'Unverified person mapping'; end if;
+ when 'PROPERTY' then
+  if not exists(select from policy.risk_objects where object_id=ext) then
+   insert into claim.fact_changes(entity_name,operation,effective_on,recorded_at,actor_ref,reason)
+    values('risk_objects','ASSERT',(b->>'starts')::date,clock_timestamp(),session_user,'policy_admin v1')
+    returning change_id into change_key;
+   insert into claim.h_risk_objects values(change_key,ext,'PROPERTY',ext::text);
+  end if;
+  insert into policy.subject_properties values(s,ext) on conflict do nothing;
+  if not exists(select from policy.subject_properties where subject_id=s and object_id=ext)
+  then raise exception 'Conflicting property mapping'; end if;
+ when 'LIABILITY' then
+  insert into policy.subject_liabilities values(s,ext,s::text) on conflict do nothing;
+  if not exists(select from policy.subject_liabilities where subject_id=s and party_id=ext)
+  then raise exception 'Conflicting liability mapping'; end if;
+ when 'INTEREST' then
+  insert into policy.subject_interests values(s,ext,s::text) on conflict do nothing;
+  if not exists(select from policy.subject_interests where subject_id=s and party_id=ext)
+  then raise exception 'Conflicting interest mapping'; end if;
+ else raise exception 'Unknown insured subject';
+ end case;
+ insert into policy.coverage_subjects values(c,s) on conflict do nothing;
+ set constraints claim.complete22,policy.ck_insured_subjects_kind,policy.ck_subject_parties_kind,
+  policy.ck_subject_properties_kind,policy.ck_subject_liabilities_kind,policy.ck_subject_interests_kind immediate;
+ set constraints claim.complete22,policy.ck_insured_subjects_kind,policy.ck_subject_parties_kind,
+  policy.ck_subject_properties_kind,policy.ck_subject_liabilities_kind,policy.ck_subject_interests_kind deferred;
+end;
+$$;
+revoke all on function claim.bind_subject_v1(uuid,uuid,jsonb) from public;
+
 create function claim.register_v1(k uuid,contract uuid,coverage uuid,ccy text,loss date,
-  revision integer,rule_id uuid,digest text,from_on date,until_on date,standing text) returns uuid
+  revision integer,rule_id uuid,digest text,from_on date,until_on date,standing text,subject uuid,observed jsonb) returns uuid
 language plpgsql security definer set search_path=pg_catalog as $$
+declare term jsonb; part jsonb;
 begin
  if session_user<>'claims_policy_admin_feed' or current_setting('transaction_isolation')<>'serializable'
  then raise exception 'Invalid intake channel'; end if;
  if standing is distinct from 'ACTIVE' or (loss>=from_on and loss<until_on) is not true
  then raise exception 'No active cover on loss date'; end if;
+ term:=claim.fact('policy_admin','term',contract,revision);
+ if ((term->>'effective_on')::date,(term->>'valid_until')::date,term->>'status',
+      (term->>'rule_id')::uuid,term->>'currency',term->>'terms_hash')
+   is distinct from (from_on,until_on,standing,rule_id,ccy,digest)
+   or exists(select from claim.inbox_v1 where origin='policy_admin' and object_id=contract
+       and topic='term' and inbox_v1.revision>register_v1.revision and (body->>'effective_on')::date<=loss)
+ then raise exception 'Wrong contract at loss'; end if;
+ select b into part from jsonb_array_elements(term->'schedule') b
+   where (b->>'coverage_id')::uuid=coverage and (b->>'subject_id')::uuid=subject
+    and (b->>'starts')::date<=loss and loss<(b->>'ends')::date;
+ if not found or exists(
+    select from jsonb_array_elements(term->'schedule') b, jsonb_array_elements(b->'conditions') c
+    where (b->>'subject_id')::uuid=subject and (b->>'starts')::date<=loss and loss<(b->>'ends')::date
+     and (b->>'coverage_id')::uuid in (coverage,(part->>'parent_id')::uuid)
+     and observed->(c->>'fact') is distinct from c->'expected')
+ then raise exception 'Wrong subject, interval or clause'; end if;
  if not exists(select from policy.policy_coverages c join product.benefit_rules b using(product_ref)
    join product.rule_release_events e using(rule_version_id)
    where c.policy_id=contract and c.coverage_id=coverage and b.rule_version_id=rule_id and e.event_kind='PUBLISH')
@@ -142,20 +208,22 @@ begin
  if not found then
   if not exists(select from claim.policy_claims a join claim.loss_cover b using(claim_id)
     where a.claim_id=k and (a.policy_id,a.currency_code,b.coverage_id,b.loss_on,b.contract_revision,
-       b.rule_version_id,b.terms_hash,b.valid_from,b.valid_until)=
-       (contract,ccy,coverage,loss,revision,rule_id,digest,from_on,until_on))
+       b.rule_version_id,b.terms_hash,b.valid_from,b.valid_until,b.subject_id,b.facts)=
+       (contract,ccy,coverage,loss,revision,rule_id,digest,from_on,until_on,subject,observed))
   then raise exception 'Conflicting loss registration'; end if;
  else
-  insert into claim.loss_cover values(k,coverage,loss,revision,rule_id,digest,from_on,until_on);
+  perform claim.bind_subject_v1(subject,coverage,part);
+  insert into claim.loss_cover values(k,coverage,loss,(part->>'pool_id')::uuid,
+     (part->>'maximum_minor')::numeric*power(0.1::numeric,(part->>'minor_digits')::integer),subject,observed,revision,rule_id,digest,from_on,until_on);
  end if;
  return k;
 end;
 $$;
-revoke all on function claim.register_v1(uuid,uuid,uuid,text,date,integer,uuid,text,date,date,text) from public;
+revoke all on function claim.register_v1(uuid,uuid,uuid,text,date,integer,uuid,text,date,date,text,uuid,jsonb) from public;
 do $intake$
 begin
  if to_regrole('claims_policy_admin_feed') is not null then
-  grant execute on function claim.register_v1(uuid,uuid,uuid,text,date,integer,uuid,text,date,date,text)
+  grant execute on function claim.register_v1(uuid,uuid,uuid,text,date,integer,uuid,text,date,date,text,uuid,jsonb)
     to claims_policy_admin_feed;
  end if;
 end;
@@ -170,3 +238,58 @@ create view payment.request_contracts as
  join entitlement.benefit_obligations o using(obligation_id)
  join claim.claim_review_units u using(review_unit_id)
  join claim.policy_claims c using(claim_id);
+
+
+create function payment.recovery_basis_v1() returns trigger language plpgsql security definer set search_path=pg_catalog as $$
+begin
+ insert into claim.outbox(topic,object_id,revision,body)
+ select 'request',new.instruction_id,1,jsonb_build_object('policy',min(policy_id::text),
+         'currency',min(currency_code),'amount',min(requested_amount))
+ from payment.request_contracts where request_id=new.instruction_id having count(*)=1;
+ return new;
+end;
+$$;
+revoke all on function payment.recovery_basis_v1() from public;
+create trigger send after insert on payment.payment_requests for each row execute function payment.recovery_basis_v1();
+
+-- Contract pool limits are an additional ceiling across subjects and sections.
+-- Count only the last sealed replacement in each chain. SERIALIZABLE detects
+-- concurrent consumers even if neither sees the other at decision time.
+create index by_pool on claim.loss_cover(pool_id,claim_id);
+create view adjudication.pool_basis with (security_invoker=true) as
+ select c.policy_id,l.pool_id,l.maximum,c.currency_code,l.claim_id,d.decision_id,d.prior_decision_id,
+        d.cash_entitlement,u.coverage_id=l.coverage_id and u.subject_id=l.subject_id
+        and r.rule_version_id=l.rule_version_id as matches
+ from claim.loss_cover l join claim.policy_claims c using(claim_id)
+ join claim.claim_review_units u using(claim_id)
+ join adjudication.claim_calculations r using(review_unit_id)
+ join adjudication.claim_decisions d using(run_id);
+
+create function adjudication.pool_used(k uuid,p uuid) returns numeric language sql stable set search_path=pg_catalog as $$
+ select coalesce(sum(b.cash_entitlement),0) from adjudication.pool_basis b
+ join adjudication.decision_seals s using(decision_id)
+ where b.policy_id=k and b.pool_id=p and not exists(
+   select from adjudication.claim_decisions newer join adjudication.decision_seals z using(decision_id)
+   where newer.prior_decision_id=b.decision_id)
+$$;
+create function adjudication.guard_pool() returns trigger language plpgsql set search_path=pg_catalog as $$
+declare b record; prior numeric:=0;
+begin
+ select * into b from adjudication.pool_basis where decision_id=new.decision_id;
+ if not found then return new; end if;
+ if current_setting('transaction_isolation')<>'serializable' or b.matches is not true
+ then raise exception 'Mismatched contract subject, section or version'; end if;
+ if b.prior_decision_id is not null then
+   select coalesce(x.cash_entitlement,0) into strict prior from adjudication.pool_basis x
+   join adjudication.decision_seals using(decision_id)
+   where decision_id=b.prior_decision_id and x.claim_id=b.claim_id and x.pool_id=b.pool_id
+    and not exists(select from adjudication.claim_decisions y join adjudication.decision_seals z using(decision_id)
+                    where y.prior_decision_id=x.decision_id);
+ end if;
+ if adjudication.pool_used(b.policy_id,b.pool_id)+coalesce(b.cash_entitlement,0)-prior>b.maximum
+ then raise exception 'Shared contract limit exceeded'; end if;
+ return new;
+end;
+$$;
+create trigger a_contract before insert on adjudication.decision_seals
+ for each row execute function adjudication.guard_pool();

@@ -4,3 +4,66 @@ create table underwriting.decisions (
  evidence_id uuid not null,
  decided_on date not null
 );
+
+create table underwriting.assessments (
+ application_id uuid, coverage_id uuid, subject_id uuid, starts date,
+ evidence_id uuid not null, risk_class text not null check(risk_class in ('STANDARD','REFER','DECLINE')),
+ assessed_on date not null check(isfinite(assessed_on)),
+ primary key(application_id,coverage_id,subject_id,starts)
+);
+create table underwriting.reviews (
+ application_id uuid, coverage_id uuid, subject_id uuid, starts date,
+ accepted boolean not null, reviewed_on date not null check(isfinite(reviewed_on)),
+ rationale text not null check(btrim(rationale)<>''), reviewer name not null default session_user,
+ primary key(application_id,coverage_id,subject_id,starts),
+ foreign key(application_id,coverage_id,subject_id,starts) references underwriting.assessments
+);
+create function underwriting.assess_v1() returns trigger language plpgsql security definer set search_path=pg_catalog as $$
+declare doc jsonb:=underwriting.fact('applications','submitted',new.application_id);
+begin
+ if current_setting('transaction_isolation')<>'serializable'
+   or exists(select from underwriting.decisions where application_id=new.application_id)
+ then raise exception 'Closed or non-serializable assessment'; end if;
+ if tg_table_name='reviews' then
+  if session_user<>'underwriting_reviewer' or not exists(select from underwriting.assessments a
+    where (a.application_id,a.coverage_id,a.subject_id,a.starts)=(new.application_id,new.coverage_id,new.subject_id,new.starts)
+    and a.risk_class='REFER' and a.assessed_on<=new.reviewed_on)
+  then raise exception 'Independent referral required'; end if;
+  new.reviewer:=session_user;
+ elsif new.assessed_on not between (doc#>>'{proposal,applied_on}')::date and (doc#>>'{quote,expires}')::date
+   or not exists(select from jsonb_array_elements(doc->'schedule') b
+       where ((b->>'subject_id')::uuid,(b->>'coverage_id')::uuid,(b->>'starts')::date)=
+       (new.subject_id,new.coverage_id,new.starts))
+ then raise exception 'Unknown exposure or assessment date'; end if;
+ return new;
+end;
+$$;
+create trigger assess before insert on underwriting.assessments for each row execute function underwriting.assess_v1();
+create trigger assess before insert on underwriting.reviews for each row execute function underwriting.assess_v1();
+do $review$
+begin
+ if to_regrole('underwriting_reviewer') is not null then
+  grant usage on schema underwriting to underwriting_reviewer;
+  grant insert on underwriting.reviews to underwriting_reviewer;
+ end if;
+end;
+$review$;
+create function underwriting.decide_v1() returns trigger language plpgsql security definer set search_path=pg_catalog as $$
+declare doc jsonb:=underwriting.fact('applications','submitted',new.application_id);
+begin
+ if current_setting('transaction_isolation')<>'serializable'
+    or new.decided_on not between (doc#>>'{proposal,applied_on}')::date and (doc#>>'{quote,expires}')::date
+    or (select count(*) from underwriting.assessments where application_id=new.application_id)<>jsonb_array_length(doc->'schedule')
+    or exists(select from underwriting.assessments a left join underwriting.reviews r
+     using(application_id,coverage_id,subject_id,starts) where a.application_id=new.application_id and
+        (a.assessed_on>new.decided_on or (a.risk_class='REFER' and (r.accepted is null or r.reviewed_on>new.decided_on))
+        or (new.accepted and (a.risk_class='DECLINE' or r.accepted=false))))
+ then raise exception 'Incomplete, declined or unreviewed exposure'; end if;
+ insert into underwriting.outbox(topic,object_id,revision,body) values('ruling',new.application_id,1,
+   to_jsonb(new)||jsonb_build_object('proposal_hash',encode(sha256(convert_to(doc::text,'UTF8')),'hex'),
+    'premium',doc#>'{quote,premium}','currency',doc#>'{quote,currency}','expires',doc#>'{quote,expires}'));
+ return new;
+end;
+$$;
+revoke all on function underwriting.assess_v1(),underwriting.decide_v1() from public;
+create trigger decide after insert on underwriting.decisions for each row execute function underwriting.decide_v1();
