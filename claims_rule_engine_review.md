@@ -1,10 +1,12 @@
-# 理賠規則引擎 ERD 與資料字典｜v0.1.8 條款反驗修正版
+# 理賠規則引擎 ERD 與資料字典｜v0.1.9 條款反驗修正版
 
-**適用範圍**　這是兩版核心共用的規則來源與重播擴充設計。搭配 v0.1.8 的 [通用版](./insurance_claims_v0_1_8.md)及[壽險精簡版](./life_claims_simple_v0_1_8.md)。規則內容由[規則定義](./claims_rule_definitions.md)管理。文中固定行號連結指向 PR #28 的歷史基線。以下含本次擴充的完整 DDL，須搭配一份基線。本文未部署資料庫或發布規則。
+**適用範圍**　這是兩版核心共用的規則來源與重播擴充設計。搭配 v0.1.9 的 [通用版](./insurance_claims_v0_1_9.md)及[壽險精簡版](./life_claims_simple_v0_1_9.md)。規則內容由[規則定義](./claims_rule_definitions.md)管理。文中固定行號連結指向 PR #28 的歷史基線。以下含本次擴充的完整 DDL，須搭配一份基線。本文未部署資料庫或發布規則。
 
-**通用費用（BR-82）**　[通用版](./insurance_claims_v0_1_8.md#expense82)與[壽險版](./life_claims_simple_v0_1_8.md#expense82)共用憑證、費用行及分攤序號。規則輸入 `self_paid` 表示依證據核實的自付額，不可直接代入原列金額 `line_amount`。需要逐筆就醫的規則在核心 `rule_fact_inputs` 指定 `expense_encounters` 且 `allow_absence=false`。重播使用封存的版本與分攤鍵。
+**BR-83 核對**　實支按申請項目及分攤鍵採用，原幣控額後逐行轉案件幣。受領停領不改變給付權利。壽險版須按判準指定查驗時點。詳見[逐案靜態反證](acceptance/v0_1_9/README.md)。
 
-**受領指定（BR-81）**　規則引擎保留給付認定及理算依據。分配封存後，由理賠端另行核定實際收款人。代領人更換沿用原核賠與分配，依受領明細鍵追查原付款。詳見[通用版](./insurance_claims_v0_1_8.md#recipients)及[壽險版](./life_claims_simple_v0_1_8.md#recipients)。
+**通用費用（BR-82）**　[通用版](./insurance_claims_v0_1_9.md#expense82)與[壽險版](./life_claims_simple_v0_1_9.md#expense82)共用憑證、費用行及分攤序號。規則輸入 `self_paid` 表示依證據核實的自付額，不可直接代入原列金額 `line_amount`。需要逐筆就醫的規則在核心 `rule_fact_inputs` 指定 `expense_encounters` 且 `allow_absence=false`。重播使用封存的版本與分攤鍵。
+
+**受領指定（BR-81）**　規則引擎保留給付認定及理算依據。分配封存後，由理賠端另行核定實際收款人。代領人更換沿用原核賠與分配，依受領明細鍵追查原付款。詳見[通用版](./insurance_claims_v0_1_9.md#recipients)及[壽險版](./life_claims_simple_v0_1_9.md#recipients)。
 
 [設計範圍](#design) · [條款反驗](#cases) · [關聯圖](#diagrams) · [逐欄字典](#dictionary) · [正規化](#normal) · [封存與追查](#review) · [擴充 DDL](#ddl) · [驗證](#checks)
 
@@ -873,7 +875,7 @@ erDiagram
 |退匯與利息重現|決定是否起息、歸責、利率、天數|銀行退回日、系統登錄時刻分開，利息計算須固定採用的退匯行|[payment_returns](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L17149-L17172) 與 [late_interest_calculations](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L15785-L15796) 採本稿計息來源表，舊檢核待整合。|
 |未申請額度占用|判斷哪項權利、何時占用多少|保留轉入過帳的分攤數量、同帳戶及上限，防重複釋放|[check_holds13](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L19426-L19452) 要核對逐筆沖抵。不可僅檢查存在正額過帳。|
 
-### v0.1.8 切換清單
+### v0.1.9 切換清單
 
 |物件|目前行為與改造方向|
 |---|---|
