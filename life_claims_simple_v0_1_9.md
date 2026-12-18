@@ -1,6 +1,6 @@
 # 壽險理賠資料模型精簡版 v0.1.9
 
-PostgreSQL 16 · 312 張表 · 1316 個實體欄位 · 314 個明建索引 · 99 個檢視表
+PostgreSQL 18 · 313 張表 · 1327 個實體欄位 · 314 個明建索引 · 99 個檢視表
 
 以上統計限理賠庫。獨立財務參考庫另有 6 張表。
 
@@ -10,10 +10,27 @@ PostgreSQL 16 · 312 張表 · 1316 個實體欄位 · 314 個明建索引 · 99
 
 [641 筆給付情境](acceptance/claims.feature) · [靜態驗證程式](acceptance/verify.py) · [歷次報告與條款來源](https://github.com/Xing00000/claims-convergence-core/tree/8ccc311a23135f1a666e01eac5b5c225a049d3f2/acceptance/v0_1_9)
 
+## BR-84　計算與資料完整性
+
+完整建庫請使用 [領域邊界與安裝指南](README.md)。核心內的 `claim.approvals84` 以 `(scope_code, subject_id)` 識別一次不可變驗算，保存預期內容 `expected`、資料庫登入身分 `verified_by` 及時間 `verified_at`。每個領域的驗算者與寫入者分離。發布與重播擴充在核心之後、首次發版之前安裝。
+
+本文件是 v0.1.9 的 PostgreSQL 18 修訂草案。下文各項給付公式與金額反例由相應的服務驗收。SQL 比對獨立簽核、鍵、時序、版本及帳務守恆，並從契約或原始行交叉驗算倍率上限、比例、換匯與尾差。對帳加總、未付餘額與修訂差額供一致性檢查，不能當成新核賠的計算結果。參見[服務計算契約與算例](./claims_rule_definitions.md#service84)。
+
+|權責服務|提交結果|資料庫拒絕條件|
+|---|---|---|
+|理算引擎|`claim_calculations.suggested_amount`、`run_award_bases.award_cap`、`run_expenses.converted_amount`、前項扣抵及利息明細|明細和調整不平、採用來源不符、契約倍率或換匯錯誤、超出上限或原幣分攤|
+|權利分配|已通分比例、精度、各受益人權利額、抵押優先額|指定版本不符、分子總和錯誤、分配不平或超過未償額|
+|準備金|`reserve_conversions.target_amount` 逐段目標幣金額|匯率證據缺漏、方向不一致或過帳不符|
+|理賠請款|`payment_request_sources.line_amount` 每筆本金或利息的付款幣金額|漏行、錯誤來源、同幣預占不符或與整單總額不平|
+
+服務先完成計算與覆核，再一次提交結果。每次重新試算使用新批次，調整後不可沿用舊的建議額。`run_archives.output_hash` 涵蓋建議額、費用換算、給付上限與明細。分配、準備金及請款分開保存其證據與原始結果，不得回填進已封存的理算。部署須限制各服務只寫其負責的表。上游報價真實性與條款適用性由獨立驗算者查證。服務無法驗證時不得送核。
+
+新建庫採 PostgreSQL 18 支援中的修補版本。內部獨立 UUID 主鍵使用 `DEFAULT uuidv7()`。例如 `policies.policy_id`、`fact_changes.change_id`、`claim_calculations.run_id` 與 `claim_decisions.decision_id`。省略欄位或傳 DEFAULT 才會產生新鍵。歷程投影、子列先寫、匯入及重送須明確傳入原鍵。服務預先配發的內部識別也採 UUIDv7，既有識別不重編。`payment_instructions.instruction_id` 可由 `uuidv4()` 產生。請款服務送驗前須固定指示鍵及所有 `payment_request_sources.request_line_id`，後者限明示 UUIDv4。財務端的 `payables.request_id` 和 `payable_lines.request_line_id` 必須照收。外鍵、共用主鍵及複合主鍵不另發號。版本排序仍依生效及登錄時間。本次不強制變更歷史識別或建立期間互斥限制。
+
 ## BR-83　憑證、認列與停領的更正規則
 
 1. `external_key` 由受理端依原件命名空間、字軌期別及票號正規化，同一原件跨通路沿用。無號憑證經人工判同後配穩定鍵。相同開立者與原件鍵不得另建憑證，含歷史版本。票面幣別更正須另審原件，禁止直接變更已建鍵的幣別。發票真偽、同業限制、正本資格及不同識別實為同一文件仍需權責服務判讀。
-2. 每次理算以 `expense_item_id` 固定實際採用的申請項目，不得借用同一單元的其他項目。`run_expenses.recognized` 始終為憑證原幣。相同幣別四個換匯欄均空。異幣需完整登錄，證據在本批次且截止前收到。例 USD 100 乘 32 共 TWD 3200。逐行 `round(recognized*expense_rate,rate_scale)` 後加總為純實支核定上限。費用池以原幣核對。條款服務確認匯率日期、報價方向及精度，封存採用 UTC 截止日。付款換匯另計。
+2. 每次理算以 `expense_item_id` 固定實際採用的申請項目，不得借用同一單元的其他項目。`run_expenses.recognized` 始終為憑證原幣。相同幣別四個換匯欄均空。異幣需完整登錄，證據在本批次且截止前收到。例 USD 100 乘 32 共 TWD 3200。由理算服務逐行取整後寫入 `converted_amount`，原幣與案件幣各自對帳。費用池以原幣核對。條款服務確認匯率日期、報價方向及精度，封存採用 UTC 截止日。付款換匯另計。
 3. 分攤更正採同一原行的新序號，指向唯一未被取代的前版。零額僅限撤回。將 8000 調低為 7500 時，先以 7500 取代再改原行。新批次須重綁就醫、損失及證據。舊分攤仍供原批重播。核付前須處理同池仍有效的舊認列，涉及多案時先撤減再重核。服務以原行查找曾採用的批次並排入複查。
 4. 立即撤銷唯一代理時追加 `suspended=true` 的空受領版本，必須有前版及原因。查最新版本表可辨識停領，權利人與未付本息不變。禁止沿用舊版新預占或送件。已送財務的指示須要求撤單並等待回報，停領本身不代表外部已取消。結清在途後再追加完整受領版本。
 5. 壽險以 `benefit_criteria` 的 `check_scope` 配置每個規則版本的必要認定。NONE 仍須正常審查但不要求額外查驗，DECISION 核賠、INSTALLMENT 逐期、BOTH 兩者皆要求。規則發布端須明確選定，首次理算後凍結。核准或部分核准需每個必要準則於基準日恰一份 CURRENT。歷次比較另記 PRIOR。期款依權利日逐期查驗，證據必須先於認定，已有連結後不得追加。規則引擎解釋結果碼、保證期與給付資格，無須再認定的保證期應使用對應的規則版本。團險仍逐項查被保險人、成員、單位、計畫、有效期及已知版本。
@@ -137,7 +154,7 @@ order by submitted_at, request_line_id;
 
 ### 給付依據與死亡採信
 
-- `MULTIPLE` 指定金額種類及最大倍率。封存前由 `run_award_bases` 選取本批次已綁定的給付條件。核定額不得大於同幣別契約基礎乘倍率。100 萬 × 1 不得核定 500 萬，100 萬 × 5 可進一步核對其他條件。規則服務負責驗證選到契約指定的金額層級、進位與給付公式。資料庫不推測倍率。
+- `MULTIPLE` 指定金額種類及最大倍率。封存前由 `run_award_bases` 選取本批次已綁定的給付條件。核定額不得大於同幣別契約基礎乘倍率。100 萬 × 1 不得核定 500 萬，100 萬 × 5 可進一步核對其他條件。規則服務負責驗證選到契約指定的金額層級、進位與給付公式。資料庫以 `cap_scale` 將契約基礎乘最大倍率取整後，比對 `award_cap`、建議額與核定額。
 - `LIMIT` 必須有該項次及幣別的 NET 限額，逐帳戶檢查淨異動。`RULE` 僅用於無上述上限的給付，例如按事故次數議定的給付，需有條款依據。商品審核人員負責分類與覆核，不得以 RULE 作為缺資料的預設。無依據一律不得核定。
 - `death_basis` 為 NONE、DEATH 或 ACCIDENTAL。標準 DEATH 及 ACC_DEATH 給付代碼另有最低檢核。其他商品代碼由商品版明訂。核准或部分核准須採用查證時間不晚於知識截止、同一承保人及本批事故的 CERTIFIED 或 DECLARED，來源須在 `run_evidence`。截至決定時已有後續查證就要重新取證，REPORTED 或 REVOKED 不得採用。
 - 近因 PROXIMATE、促成 CONTRIBUTING、排除 EXCLUDED、不採信 NOT_ADOPTED 按原因逐筆記錄。意外身故須在同一事故至少一個採信近因，其他原因可排除。是否符合保單的意外定義由準則與核賠決定。查證後另有新資料，按人及事故找出既有採信並另案重審，舊決定不變。
@@ -204,7 +221,7 @@ from payment.v_request_export where request_id=$1 order by request_line_id;
 begin isolation level serializable;
 do $test$
 declare
- c uuid:=gen_random_uuid(); p uuid:=gen_random_uuid(); j uuid:=gen_random_uuid(); k uuid;
+ c uuid:=gen_random_uuid(); p uuid:=gen_random_uuid(); j uuid:=uuidv7(); k uuid;
 begin
  foreach k in array array[c,p] loop
   insert into finance.payable_lines values(gen_random_uuid(),k,'DEATH','PRINCIPAL',100);
@@ -278,13 +295,13 @@ flowchart TB
 ### BR-71　核定分配
 
 1. 每筆正額分配建立 `allocation_terms`，只在這筆依據上保存核定順位。有適用指定時必須綁定該版本，包括撤銷版。每位有正額的 `beneficiary_findings` 各有一筆 `beneficiary_shares`，失權、拋棄及純豁免不分正額。指定受益依據用 `DESIGNATED`，法定、自領等依據由權責服務核實。指定受益人、權利人、代領受款人及帳戶持有人各自識別。
-2. 一次核定選一個順位。每順位用全員比例 PROPORTIONAL、全員均分 EQUAL，或固定額 FIXED、優先清償 PRIORITY 及至多一位餘額受領人 RESIDUAL。比例用正整數分子及分母，通分後須恰為 1。均分毋須填比例。以最小幣別單位先向下取整，剩餘單位按餘數遞減、同餘數按受益人 UUID 遞增配置。若產生零額成員，須人工處理，不可默默刪除權利人。
-3. 比例與均分按核定總額核對。固定及優先給付由規則或人工先依證據認定可領金額，資料庫檢查原指定、分配總額、期次及差額。更換順位、成員、方法或偏離原指定須寫 `override_reason`，並將 `allocation_evidence` 中的例外依據逐份連至 `allocation_override_evidence`。授權、失權事由、清償順序及證據真實性由服務驗證。分配封存後只能另立新版。更正受益比例不必重建原核賠。
+2. 一次核定選一個順位。每順位用全員比例 PROPORTIONAL、全員均分 EQUAL，或固定額 FIXED、優先清償 PRIORITY 及至多一位餘額受領人 RESIDUAL。比例用正整數分子及分母，由服務化為最簡共同分母後寫入，分子合計須等於分母。超出整數欄位容量時轉人工，不得近似。均分毋須填比例。以最小幣別單位先向下取整，剩餘單位按餘數遞減、同餘數按受益人 UUID 遞增配置。若產生零額成員，須人工處理，不可默默刪除權利人。
+3. 分配服務計算並驗證各人金額、精度及尾差。固定及優先給付由規則或人工先依證據認定可領金額，資料庫檢查原指定、分配總額、期次及差額。更換順位、成員、方法或偏離原指定須寫 `override_reason`，並將 `allocation_evidence` 中的例外依據逐份連至 `allocation_override_evidence`。授權、失權事由、清償順序及證據真實性由服務驗證。分配封存後只能另立新版。更正受益比例不必重建原核賠。
 4. 受益人資格變動由保單介接服務按 `scope_id`、生效日及 `v_distribution_basis` 清查待重審分配，含原先沒有指定的案件。原分配沿用已綁定版本，禁止用新指定覆寫。
 
 ### BR-72　請款及受款人反查
 
-依 [BR-81](#recipients) 先核定受領。請款時在同一 SERIALIZABLE 交易先建本地指示與逐筆引用受領明細的預占行，補齊適用的聯名及匯率資料，最後寫 `payment_requests`。表頭沿用指示 UUID 作為對外 `request_id`，建立不可變的請款來源鍵並產生 SUBMITTED。每個預占拆成非零本金 PRINCIPAL、遲延利息 INTEREST 各一行。給付項目取封存批次中採用的審理單元，付款用途不從診斷或匯款備註推測。補付另立新單，追回走追收流程，不輸出負的應付款。換匯依固定明細鍵順序做累計換算差額，零額或總額不合須重新組單。
+依 [BR-81](#recipients) 先核定受領。請款時在同一 SERIALIZABLE 交易先建本地指示與逐筆引用受領明細的預占行，補齊適用的聯名及匯率資料，由服務先產生對外 UUIDv4 明細鍵，寫入 `payment_request_sources` 和各行 `line_amount`，最後寫 `payment_requests`。表頭沿用指示 UUID 作為對外 `request_id`，核對已寫入的請款來源鍵並產生 SUBMITTED。每個預占拆成非零本金 PRINCIPAL、遲延利息 INTEREST 各一行。給付項目取封存批次中採用的審理單元，付款用途不從診斷或匯款備註推測。補付另立新單，追回走追收流程，不輸出負的應付款。請款服務依 FX-POSITIVE-1 分攤尾差，同餘數按封存 allocation_id 升序、同一分配本金優先。沒有符合正額條件的解時轉人工，不可重抽鍵。
 
 |角色|直接查詢入口|取得內容|
 |---|---|---|
@@ -864,7 +881,7 @@ assert downstream22({'A'}, [('A','B'),('B','C'),('A','C'),('E','F')]) == {'A','B
 
 **BR-53　[準備金送核](#fig-13b)。** 參照 [Guidewire 多幣別案例](https://docs.guidewire.com/cloud/cc/202411/cloudapibf/cloudAPI/topics/112-CCFin/06-multicurrency/c_POSTing-multicurrency-information.html) 與[共同送核](https://docs.guidewire.com/cloud/cc/202411/cloudapibf/cloudAPI/topics/112-CCFin/01-reserves/c_overview-of-reserves-in-ClaimCenter.html)。以下為本模型的實作約定。
 
-1. 同一審理單元及類別固定一種準備金幣。以 SERIALIZABLE 交易寫批次、全部提案與逐段匯率。外部筆數必須吻合，每一異幣段恰一筆有來源的匯率，同幣段不得輸入匯率。claim.v_reserve_amounts21 逐段用 numeric 四捨五入，中點遠離零。例以 10,000 JPY 乘 0.00625 得 62.50 EUR，再乘 1.10 得 68.75 USD。過帳 delta_amount 以案件幣記帳。嚴禁無來源回填等值匯率。
+1. 同一審理單元及類別固定一種準備金幣。以 SERIALIZABLE 交易寫批次、全部提案與逐段匯率。外部筆數必須吻合，每一異幣段恰一筆有來源的匯率，同幣段不得輸入匯率。準備金服務逐段以十進位四捨五入，中點遠離零，填入 target_amount。claim.v_reserve_amounts21 僅讀取已提交金額。例以 10,000 JPY 乘 0.00625 得 62.50 EUR，再乘 1.10 得 68.75 USD。過帳 delta_amount 以案件幣記帳。嚴禁無來源回填等值匯率。
 2. 核定人須與送核人不同。使用決議時有效的單案授權版本，核准上限按案件幣各行絕對值合計。增加 100 且釋放 90 需 190 的權限。退回不過帳，修改後另送。來源服務負責授權撤銷、身分驗證及外部批次內容比對。
 3. 取得成功回執後，同一交易先寫回執，再依過帳鍵寫全部異動。所有行同一入帳日且不早於回執 UTC 日。漏行、錯行、金額不合或重複回執均拒絕。失敗重試由外部傳輸紀錄追蹤。此處保證本庫整批一致，跨系統仍須冪等傳送及對帳。
 4. 兩種餘額按日不得負數且須同步歸零。沖正須反向匹配三幣，釋放採帳面成本。匯兌損益另由會計處理。歷史資料無送核、匯率或回執證明時保留於來源待核，不虛構核准人。
@@ -1010,7 +1027,7 @@ def build_profile(ddl, disabled=(), approved_rules=()):
         sql=re.sub(r'(?ms)^-- BEGIN MED22.*?^-- END MED22\n','',sql)
     def adapter(m):
         if m[1] not in gone: return m[0]
-        fields=re.findall(r'^ +(\w+) +(uuid|text|integer|bigint|boolean|timestamptz|date|time|numeric\(\d+, *\d+\))(?= |,|\n|$)',gone[m[1]],re.M)
+        fields=re.findall(r'^ +(\w+) +(uuid|text|integer|bigint|boolean|timestamptz|date|time|numeric(?:\(\d+, *\d+\))?)(?= |,|\n|$)',gone[m[1]],re.M)
         if not fields: raise ValueError(m[1])
         return 'create view opt_api.'+m[1]+' with (security_invoker=true) as select '+', '.join(
             'null::'+ty+' as '+col for col,ty in fields)+' where false;'
@@ -1645,7 +1662,7 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 |檢視表|輸出與用途|
 |---|---|
 |v_incident_history|revision_id 定位版本，incident_id 定位事件，effective_on 保存當時認定日期，recorded_at 與 known_until 界定認知區間|
-|v_calculation_totals|run_id 定位試算，line_total 為步驟合計，manual_total 為人工調整，suggested_amount 為合併結果。步驟與調整全空時建議額為空|
+|v_calculation_totals|run_id 定位試算，line_total 為步驟合計，manual_total 為人工調整，suggested_amount 直接讀取服務結果，明細合計只供對帳|
 |v_allocation_balance|allocation_id 定位分配，payable 為含加減款應付，paid 為扣除整筆沖正及逐次退回後的已付，outstanding 為本金及利息未付合計，溢息另記 interest_receivable，in_transit 為在途預占，available 為可再支付。只顯示各筆分配，重審時不得將不同版次直接加總|
 
 ### 歷史資料整理
@@ -2545,6 +2562,7 @@ erDiagram
     text amount_mode "上限形式"
     text amount_type "契約金額種類"
     numeric maximum_factor "允許的最大倍率"
+    integer cap_scale "上限取整位數"
     text basis_ref "條款段落或準則識別"
   }
   benefit_rules ||--o| award_requirements : "規則版鍵"
@@ -3468,6 +3486,7 @@ erDiagram
     numeric tx_amount  "原幣增減額"
   }
   reserve_conversions["reserve_conversions　準備金換算步驟"] {
+    numeric target_amount "準備金服務逐段換算的有號目標幣金額，保留沖銷方向"
     text posting_ref PK,FK "辨認提案"
     integer leg PK "第一段原幣至準備金幣第二段至案件幣"
     numeric rate  "每單位來源幣兌目標幣"
@@ -4219,6 +4238,7 @@ erDiagram
 erDiagram
   direction TB
   run_award_bases["run_award_bases　核定金額基礎"] {
+    numeric award_cap "規則引擎依本次契約金額與倍率輸出的案件幣上限"
     uuid run_id PK, FK "理算批次鍵"
     uuid coverage_term_id FK "本次已採用的承保條件鍵"
   }
@@ -4261,6 +4281,7 @@ erDiagram
   party_assignments["party_assignments　任職及成員歸屬"]
   policy_coverages["policy_coverages　承保項目"]
   claim_calculations["claim_calculations　理賠理算"] {
+    numeric suggested_amount "理算服務含核准調整的案件幣建議額，無金額時留空"
     uuid run_id PK "理算版本鍵"
     uuid review_unit_id FK "審理單元鍵"
     uuid rule_version_id FK "規則版本鍵"
@@ -4536,6 +4557,7 @@ erDiagram
     text actor_ref "經辦人"
   }
   run_expenses["run_expenses　理算認列費用"] {
+    numeric converted_amount "異幣必填，理算服務逐分攤換算的案件幣金額，同幣留空"
     uuid expense_item_id FK "本次採認的申請項目"
     numeric expense_rate "異幣必填，每單位原幣可換案件幣金額"
     date rate_on "異幣匯率適用日"
@@ -5594,6 +5616,7 @@ erDiagram
     timestamptz submitted_at "請款提交時點"
   }
   payment_request_sources["payment_request_sources　請款明細來源"] {
+    numeric line_amount "請款服務已分攤尾差的付款幣金額，逐行對應預占來源"
     uuid request_line_id PK "跨系統明細鍵"
     uuid instruction_id FK "本地指示鍵"
     uuid allocation_id FK "來源分配鍵"
@@ -7328,7 +7351,8 @@ BR-61　跨保單的續保或替代關係有方向及效期。
 |`death_basis` |`text`|是|死亡採信要求，決定應附事實|
 |`amount_mode` |`text`|是|上限形式，決定金額核對路徑|
 |`amount_type` |`text`|否|契約金額種類，倍率模式必填|
-|`maximum_factor` |`numeric(16,6)`|否|允許的最大倍率，倍率模式必填|
+|`maximum_factor` |`numeric`|否|倍率模式必填，限小數 6 位|
+|`cap_scale`|`integer`|是|契約上限取整位數 0 至 4，預設 4|
 |`basis_ref` |`text`|是|條款段落或準則識別，追溯上限依據|
 
 - `(rule_version_id)` → `benefit_rules(rule_version_id)`
@@ -8595,9 +8619,10 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 |欄位|型別|必填|用途與必要性|參照|
 |---|---|---|---|---|
+|`target_amount`|`numeric(22,4)`|是|準備金服務逐段換算的有號目標幣金額|保留沖銷方向|
 |`posting_ref`|`text`|是|辨認提案|reserve_proposals.posting_ref|
 |`leg`|`integer`|是|第一段原幣至準備金幣第二段至案件幣|—|
-|`rate`|`numeric(28,14)`|是|每單位來源幣兌目標幣|—|
+|`rate`|`numeric`（限小數 14 位）|是|每單位來源幣兌目標幣|—|
 |`rounding_scale`|`integer`|是|目標幣入帳精度|—|
 |`quoted_at`|`timestamptz`|是|還原取價時點|—|
 |`evidence_id`|`uuid`|是|追溯匯率版本|evidence_records.evidence_id|
@@ -9569,6 +9594,7 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 
 |欄位與鍵|型別|必填|說明與必要性|
 |---|---|---|---|
+|`award_cap`|`numeric(22,4)`|是|規則引擎依本次契約金額與倍率輸出的案件幣上限|
 |`run_id` PK, FK|`uuid`|是|理算批次鍵，固定原判基礎|
 |`coverage_term_id` FK|`uuid`|是|本次已採用的承保條件鍵，定位金額版本|
 
@@ -9619,6 +9645,7 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 
 |欄位|型別|必填|用途|移除風險|
 |---|---|---|---|---|
+|`suggested_amount`|`numeric(22,4)`|否|理算服務含核准調整的案件幣建議額|無金額時留空|
 | `run_id` PK | `uuid` | 是 | 理算版本鍵 | 重算另建並保留舊結果 |
 | `review_unit_id` FK | `uuid` | 是 | 審理單元鍵 | 核對適用保障及理賠幣別 |
 | `rule_version_id` FK | `uuid` | 是 | 規則版本鍵 | 定位此次使用的規則包 |
@@ -10030,8 +10057,9 @@ BR-57　核對採用數量、缺件或排除理由並凍結執行依據。
 
 |欄位與鍵|型別|必填|說明與必要性|
 |---|---|---|---|
+|`converted_amount`|`numeric(22,4)`|否|異幣必填，理算服務逐分攤換算的案件幣金額，同幣留空|
 |`expense_item_id` FK|`uuid`|是|本次認列採用的申請項目，避免同單元錯接|
-|`expense_rate`|`numeric(30,14)`|否|異幣必填，每單位原幣可換案件幣金額|
+|`expense_rate`|`numeric`（限小數 14 位）|否|異幣必填，每單位原幣可換案件幣金額|
 |`rate_on`|`date`|否|異幣匯率適用日|
 |`rate_scale`|`integer`|否|異幣換算後保留零至四位小數|
 |`rate_evidence_id`|`uuid`|否|異幣匯率來源，須由同批次採用|
@@ -11348,6 +11376,7 @@ BR-60　逐次記錄通道及實際發送時刻。
 
 |欄位及鍵|型別|必填|說明及必要性|
 |---|---|---|---|
+|`line_amount`|`numeric`（限小數 4 位）|是|請款服務已分攤尾差的付款幣金額，逐行對應預占來源|
 |`request_line_id` PK|`uuid`|是|跨系統明細鍵，定位退匯與原給付|
 |`instruction_id` FK|`uuid`|是|本地指示鍵，沿用為請款識別|
 |`allocation_id` FK|`uuid`|是|來源分配鍵，限定理賠端反查|
@@ -11929,7 +11958,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |實體|候選鍵|非主屬性|3NF|
 |---|---|---|---|
-|[award_requirements　條款給付約束](#tbl-award_requirements)|(rule_version_id)|death_basis, amount_mode, amount_type, maximum_factor, basis_ref|BR-75 所列相依下通過|
+|[award_requirements　條款給付約束](#tbl-award_requirements)|(rule_version_id)|death_basis, amount_mode, amount_type, maximum_factor, basis_ref, cap_scale|BR-75 所列相依下通過|
 
 <a id="nf-6"></a>
 
@@ -12152,7 +12181,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |`reserve_denominations`　準備金計價|(reserve_line_id)|currency_code|符合 3NF|
 |`reserve_batches`　準備金送核批次|(batch_id)|claim_id, submitted_at, submitted_by, line_count|符合 3NF|
 |`reserve_proposals`　準備金提案行|(posting_ref)|batch_id, reserve_line_id, tx_currency, tx_amount|符合 3NF|
-|`reserve_conversions`　準備金換算步驟|(posting_ref, leg)|rate, rounding_scale, quoted_at, evidence_id|符合 3NF|
+|`reserve_conversions`　準備金換算步驟|(posting_ref, leg)|rate, rounding_scale, quoted_at, evidence_id, target_amount|符合 3NF|
 |`reserve_authorities`　準備金審批授權|(authority_id)|claim_id, approver_id, valid_from, valid_until, ceiling, evidence_id|符合 3NF|
 |`reserve_rulings`　準備金批次決議|(batch_id)|authority_id, decided_at, approved|符合 3NF|
 |`reserve_receipts`　準備金批次回執|(batch_id)、(receipt_ref)|received_at|符合 3NF|
@@ -12299,7 +12328,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |實體|候選鍵|非主屬性|3NF|
 |---|---|---|---|
-|[run_award_bases　核定金額基礎](#tbl-run_award_bases)|(run_id)|coverage_term_id|BR-75 所列相依下通過|
+|[run_award_bases　核定金額基礎](#tbl-run_award_bases)|(run_id)|coverage_term_id, award_cap|BR-75 所列相依下通過|
 |[run_memberships　理算採用成員資格](#tbl-run_memberships)|(run_id, program_ref, basis_on)|membership_id|BR-78 所列相依下通過|
 |[run_visibility　理算交易快照](#tbl-run_visibility)|(run_id)|reader_xid, read_snapshot|BR-79 所列相依下通過|
 
@@ -12309,7 +12338,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `claim_calculations`　理賠理算 | (run_id) | review_unit_id, rule_version_id, basis_on, knowledge_at, calculated_at, snapshot_id, prepared_by | BR-11 依約通過 |
+| `claim_calculations`　理賠理算 | (run_id) | review_unit_id, rule_version_id, basis_on, knowledge_at, calculated_at, snapshot_id, prepared_by, suggested_amount| BR-11 依約通過 |
 | `run_basis_dates`　理算基準日 | (run_id, purpose, basis_on) | evidence_id | BR-20 依約通過 |
 | `run_coverage_terms`　理算採用承保條件 | (run_id, coverage_term_id) | 全為主屬性 | BR-31 依約通過 |
 | `run_clauses`　理算採用條款 | (run_id, coverage_clause_id) | 全為主屬性 | BR-31 依約通過 |
@@ -12365,7 +12394,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 | `calculation_items`　理算明細 | (run_id, line_no) | component_code, amount | BR-11 依約通過 |
 | `calculation_prior_awards`　理算引用的其他項目核定 | (run_id,source_decision_id) | line_no | BR-30 依約通過 |
 | `calculation_adjustments`　理算調整 | (run_id, adjustment_no) | delta_amount, reason, actor_ref | BR-11 依約通過 |
-|[`run_expenses`　理算認列費用](#tbl-run_expenses)|(run_id, receipt_ref, line_no, split_no)|recognized, expense_item_id, expense_rate, rate_on, rate_scale, rate_evidence_id|BR-82 各非鍵欄位依賴全鍵|
+|[`run_expenses`　理算認列費用](#tbl-run_expenses)|(run_id, receipt_ref, line_no, split_no)|recognized, expense_item_id, expense_rate, rate_on, rate_scale, rate_evidence_id, converted_amount|BR-82 各非鍵欄位依賴全鍵|
 | `benefit_eligibility_periods`　持續給付資格期間 | (run_id, valid_from) | valid_until, state_code | BR-11 依約通過 |
 | `run_limits`　理算限額用量 | (run_id, account_ref) | target_usage, basis_ref | BR-19 依約通過 |
 | `limit_bases`　限額分攤依據 |(run_id,program_ref,evidence_id,source_line)|basis_on, usage_qty|通過¹|
@@ -12585,7 +12614,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |實體|全部候選鍵|非主屬性|3NF 判定|
 |---|---|---|---|
 |[payment_requests　理賠請款單](#tbl-payment_requests)|(instruction_id)|payee_ref, submitted_at|BR-72、73 所列相依下通過|
-|[payment_request_sources　請款明細來源](#tbl-payment_request_sources)|(request_line_id)、(instruction_id, allocation_id, component_code)|全為主屬性|BR-72、73 所列相依下通過|
+|[payment_request_sources　請款明細來源](#tbl-payment_request_sources)|(request_line_id)、(instruction_id, allocation_id, component_code)|line_amount|BR-72、73 所列相依下通過|
 |[payment_result_events　財務回報識別](#tbl-payment_result_events)|(result_ref)、(instruction_id, event_no)|全為主屬性|BR-72、73 所列相依下通過|
 
 <a id="nf-26a"></a>
@@ -13204,7 +13233,7 @@ create view finance.v_response_events with (security_invoker=true) as
 
 set local search_path = accounting, finance, pg_temp;
 create table accounting.journal_entries (
- journal_id uuid not null,
+ journal_id uuid not null default uuidv7(),
  source_ref text not null,
  posted_on date not null,
  primary key (journal_id),
@@ -13269,9 +13298,9 @@ commit;
 
 <a id="ddl"></a>
 
-## 6. 完整 PostgreSQL 16 建置 DDL
+## 6. 完整 PostgreSQL 18 建置 DDL
 
-兩版擇一，使用獨立空白資料庫、受信任的搜尋路徑與 PL/pgSQL。交易一律採 SERIALIZABLE。本次採 PostgreSQL 16 語法及結構靜態檢查，未在資料庫執行修訂後 SQL，未渲染 Mermaid。
+兩版擇一，使用獨立空白資料庫、受信任的搜尋路徑與 PL/pgSQL。交易一律採 SERIALIZABLE。本次採 PostgreSQL 18 語法及結構靜態檢查，未在資料庫執行修訂後 SQL，未渲染 Mermaid。
 
 ```sql
 begin;
@@ -13290,7 +13319,7 @@ create schema opt_api;
 set local search_path = claim, adjudication, entitlement, evidence, medical, party, payment, policy, product, recovery, settlement, pg_temp;
 
 create table party.parties (
- party_id uuid not null,
+ party_id uuid not null default uuidv7(),
  party_kind text not null,
  display_name text not null,
  lock_version bigint not null default 1,
@@ -13329,7 +13358,7 @@ create table party.organizations (
 );
 
 create table party.organization_units (
- unit_id uuid not null,
+ unit_id uuid not null default uuidv7(),
  organization_id uuid not null,
  unit_code text not null,
  primary key (unit_id),
@@ -13374,7 +13403,7 @@ create table party.party_roles (
 );
 
 create table party.party_assignments (
- assignment_id uuid not null,
+ assignment_id uuid not null default uuidv7(),
  party_id uuid not null,
  unit_id uuid not null,
  assignment_code text not null,
@@ -13410,7 +13439,7 @@ create table evidence.evidence_types (
 );
 
 create table evidence.evidence_records (
- evidence_id uuid not null,
+ evidence_id uuid not null default uuidv7(),
  source_code text not null,
  source_ref text not null,
  version_ref text not null,
@@ -13429,7 +13458,7 @@ create table evidence.evidence_records (
 );
 
 create table claim.identity_evidence (
- identity_entry_id uuid not null,
+ identity_entry_id uuid not null default uuidv7(),
  evidence_id uuid not null,
  entry_no integer not null,
  party_kind text not null,
@@ -13472,7 +13501,7 @@ create table claim.identity_review_evidence (
 );
 
 create table policy.policies (
- policy_id uuid not null,
+ policy_id uuid not null default uuidv7(),
  policy_no text not null check (policy_no=btrim(policy_no) and policy_no<>''),
  lock_version bigint not null default 1 check (lock_version>=1),
  primary key (policy_id),
@@ -13492,7 +13521,7 @@ create table policy.policy_roles (
 );
 
 create table policy.policy_coverages (
- coverage_id uuid not null,
+ coverage_id uuid not null default uuidv7(),
  policy_id uuid not null,
  coverage_scope text not null,
  coverage_no text not null,
@@ -13550,7 +13579,7 @@ create table product.benefit_types (
 );
 
 create table product.clauses (
- clause_id uuid not null,
+ clause_id uuid not null default uuidv7(),
  clause_code text not null check (btrim(clause_code)<>''),
  clause_name text not null check (btrim(clause_name)<>''),
  primary key (clause_id),
@@ -13594,7 +13623,7 @@ create table policy.benefit_subjects (
 );
 
 create table product.clause_versions (
- clause_version_id uuid not null,
+ clause_version_id uuid not null default uuidv7(),
  clause_id uuid not null,
  version_code text not null check (btrim(version_code)<>''),
  document_id uuid not null,
@@ -13613,7 +13642,7 @@ create table product.clause_benefits (
 );
 
 create table policy.coverage_clauses (
- coverage_clause_id uuid not null,
+ coverage_clause_id uuid not null default uuidv7(),
  coverage_id uuid not null,
  clause_version_id uuid not null,
  valid_from date not null,
@@ -13629,7 +13658,7 @@ create table policy.coverage_clauses (
 );
 
 create table policy.coverage_terms (
- coverage_term_id uuid not null,
+ coverage_term_id uuid not null default uuidv7(),
  coverage_id uuid not null,
  clause_id uuid,
  party_id uuid,
@@ -13658,7 +13687,7 @@ create table policy.coverage_amounts (
 );
 
 create table policy.policy_periods (
- period_id uuid not null,
+ period_id uuid not null default uuidv7(),
  policy_id uuid not null,
  anniversary_on date not null,
  valid_from date not null,
@@ -13672,7 +13701,7 @@ create table policy.policy_periods (
 );
 
 create table policy.coverage_periods (
- span_id uuid not null,
+ span_id uuid not null default uuidv7(),
  coverage_id uuid not null,
  period_id uuid not null,
  span_kind text not null check (btrim(span_kind)<>''),
@@ -13688,7 +13717,7 @@ create table policy.coverage_periods (
 );
 
 create table policy.premium_payment_terms (
- schedule_id uuid not null,
+ schedule_id uuid not null default uuidv7(),
  coverage_id uuid not null,
  payment_until date,
  payment_mode text not null check (btrim(payment_mode)<>''),
@@ -13703,7 +13732,7 @@ create table policy.premium_payment_terms (
 );
 
 create table policy.contract_value_records (
- value_id uuid not null,
+ value_id uuid not null default uuidv7(),
  coverage_id uuid not null,
  value_kind text not null check (btrim(value_kind)<>''),
  as_of_on date not null,
@@ -13731,14 +13760,14 @@ create table policy.coverage_subject_effectivity (
 );
 
 create table product.benefit_plans (
- plan_id uuid not null,
+ plan_id uuid not null default uuidv7(),
  plan_code text not null check (btrim(plan_code)<>''),
  primary key (plan_id),
  unique (plan_code)
 );
 
 create table product.benefit_plan_versions (
- plan_version_id uuid not null,
+ plan_version_id uuid not null default uuidv7(),
  plan_id uuid not null,
  version_code text not null check (btrim(version_code)<>''),
  evidence_id uuid not null,
@@ -13780,7 +13809,7 @@ create table policy.group_coverage_units (
 );
 
 create table policy.group_enrollments (
- enrollment_id uuid not null,
+ enrollment_id uuid not null default uuidv7(),
  coverage_id uuid not null,
  insured_id uuid not null,
  member_id uuid not null,
@@ -13814,7 +13843,7 @@ create table policy.plan_benefits (
 );
 
 create table product.calculation_rule_versions (
- rule_version_id uuid not null,
+ rule_version_id uuid not null default uuidv7(),
  rule_code text not null,
  version_code text not null,
  valid_from date not null,
@@ -13927,7 +13956,7 @@ create table policy.coverage_limits (
 );
 
 create table claim.claim_submissions (
- submission_id uuid not null,
+ submission_id uuid not null default uuidv7(),
  received_at timestamptz not null,
  lock_version bigint not null default 1,
  primary key (submission_id),
@@ -13935,7 +13964,7 @@ create table claim.claim_submissions (
 );
 
 create table claim.submission_items (
- item_id uuid not null,
+ item_id uuid not null default uuidv7(),
  submission_id uuid not null,
  request_code text,
  lock_version bigint not null default 1,
@@ -13964,7 +13993,7 @@ create table claim.item_evidence (
 );
 
 create table claim.policy_claims (
- claim_id uuid not null,
+ claim_id uuid not null default uuidv7(),
  policy_id uuid not null,
  currency_code text not null,
  lock_version bigint not null default 1,
@@ -14027,7 +14056,7 @@ create table claim.claim_events (
 );
 
 create table claim.incidents (
- incident_id uuid not null,
+ incident_id uuid not null default uuidv7(),
  party_id uuid not null,
  reported_on_date date not null,
  lock_version bigint not null default 1,
@@ -14099,7 +14128,7 @@ create table claim.incident_links (
 );
 
 create table claim.incident_revisions (
- revision_id uuid not null,
+ revision_id uuid not null default uuidv7(),
  incident_id uuid not null,
  effective_on date not null,
  recorded_at timestamptz not null,
@@ -14140,7 +14169,7 @@ create table claim.benefit_occurrences (
 );
 
 create table claim.claim_review_units (
- review_unit_id uuid not null,
+ review_unit_id uuid not null default uuidv7(),
  claim_id uuid not null,
  coverage_id uuid not null,
  party_id uuid not null,
@@ -14249,7 +14278,7 @@ create table claim.coverage_assessments (
 );
 
 create table claim.document_requirements (
- requirement_id uuid not null,
+ requirement_id uuid not null default uuidv7(),
  review_unit_id uuid not null,
  requirement_ref text not null check (btrim(requirement_ref)<>''),
  requested_at timestamptz not null,
@@ -14261,7 +14290,7 @@ create table claim.document_requirements (
 );
 
 create table claim.requirement_assessments (
- finding_id uuid not null,
+ finding_id uuid not null default uuidv7(),
  requirement_id uuid not null,
  assessed_at timestamptz not null,
  result_code text not null check (result_code in ('MISSING','MET','SUBSTITUTE','WAIVED')),
@@ -14280,7 +14309,7 @@ create table claim.requirement_evidence (
 );
 
 create table claim.completeness_assessments (
- completeness_id uuid not null,
+ completeness_id uuid not null default uuidv7(),
  review_unit_id uuid not null,
  assessed_at timestamptz not null,
  complete_on date,
@@ -14293,7 +14322,7 @@ create table claim.completeness_assessments (
 );
 
 create table claim.claim_deadlines (
- deadline_id uuid not null,
+ deadline_id uuid not null default uuidv7(),
  completeness_id uuid not null,
  rule_ref text not null check (btrim(rule_ref) <> ''),
  purpose text not null check (purpose in ('REVIEW','PAYMENT')),
@@ -14327,7 +14356,7 @@ create table claim.reserve_categories (
 
 -- @module reserves
 create table claim.claim_reserve_lines (
- reserve_line_id uuid not null,
+ reserve_line_id uuid not null default uuidv7(),
  review_unit_id uuid not null,
  category_code text not null,
  primary key (reserve_line_id),
@@ -14365,7 +14394,7 @@ create table claim.reserve_reversals (
 
 create table claim.benefit_checks (
  foreign key (criterion_ref,result_code) references criterion_outcomes (criterion_ref,result_code),
- check_id uuid not null,
+ check_id uuid not null default uuidv7(),
  party_id uuid not null,
  criterion_ref text not null,
  as_of_date date not null,
@@ -14395,7 +14424,7 @@ create table claim.check_evidence (
 
 -- @module medical
 create table medical.medical_encounters (
- encounter_id uuid not null,
+ encounter_id uuid not null default uuidv7(),
  incident_id uuid not null,
  encounter_type text not null,
  facility_ref text,
@@ -14458,7 +14487,7 @@ create table medical.diagnosis_evidence (
 
 -- @module medical
 create table medical.diagnosis_versions (
- fact_version_id uuid not null,
+ fact_version_id uuid not null default uuidv7(),
  fact_ref text not null check (btrim(fact_ref)<>''),
  incident_id uuid not null,
  diagnosis_code text not null,
@@ -14481,7 +14510,7 @@ create table medical.diagnosis_sources (
 
 -- @module medical
 create table medical.procedures (
- procedure_id uuid not null,
+ procedure_id uuid not null default uuidv7(),
  incident_id uuid not null,
  procedure_code text not null,
  performed_on date not null,
@@ -14494,7 +14523,7 @@ create table medical.procedures (
 
 -- @module medical
 create table medical.assessments (
- assessment_id uuid not null,
+ assessment_id uuid not null default uuidv7(),
  incident_id uuid not null,
  assessed_on date not null,
  lock_version bigint not null default 1,
@@ -14545,7 +14574,7 @@ create table claim.incident_windows (
 
 -- @module medical
 create table medical.procedure_sessions (
- session_id uuid not null,
+ session_id uuid not null default uuidv7(),
  encounter_id uuid not null,
  session_no integer not null,
  primary key (session_id),
@@ -14629,7 +14658,7 @@ create table evidence.item_expenses (
 
 
 create table adjudication.assessment_cases (
- assessment_case_id uuid not null,
+ assessment_case_id uuid not null default uuidv7(),
  review_unit_id uuid not null,
  criterion_ref text not null check (btrim(criterion_ref)<>''),
  assessment_ref text not null check (btrim(assessment_ref)<>''),
@@ -14639,7 +14668,7 @@ create table adjudication.assessment_cases (
 );
 
 create table adjudication.benefit_eligibility_assessments (
- determination_id uuid not null,
+ determination_id uuid not null default uuidv7(),
  assessment_case_id uuid not null,
  effective_on date not null,
  result_code text not null check (btrim(result_code)<>''),
@@ -14699,7 +14728,7 @@ create table adjudication.assessment_observations (
 );
 
 create table adjudication.benefit_event_groups (
- event_group_id uuid not null,
+ event_group_id uuid not null default uuidv7(),
  clause_version_id uuid not null,
  purpose text not null check (btrim(purpose)<>''),
  window_start timestamptz,
@@ -14739,7 +14768,7 @@ create table adjudication.benefit_event_procedures (
 );
 
 create table adjudication.qualification_intervals (
- interval_id uuid not null,
+ interval_id uuid not null default uuidv7(),
  determination_id uuid not null,
  purpose text not null check (btrim(purpose)<>''),
  threshold_on date,
@@ -14756,7 +14785,7 @@ create table adjudication.qualification_intervals (
 
 -- @module coordination
 create table adjudication.election_scopes (
- scope_id uuid not null,
+ scope_id uuid not null default uuidv7(),
  scope_ref text not null check (btrim(scope_ref)<>''),
  evidence_id uuid not null,
  primary key (scope_id),
@@ -14776,7 +14805,7 @@ create table adjudication.benefit_election_items (
 
 -- @module coordination
 create table adjudication.benefit_elections (
- election_id uuid not null,
+ election_id uuid not null default uuidv7(),
  scope_id uuid not null,
  actor_id uuid not null,
  principal_id uuid,
@@ -14793,7 +14822,7 @@ create table adjudication.benefit_elections (
 
 -- @module coordination
 create table adjudication.other_insurance_coverages (
- other_id uuid not null,
+ other_id uuid not null default uuidv7(),
  insurer_id uuid not null,
  contract_ref text not null check (btrim(contract_ref)<>''),
  local_coverage_id uuid,
@@ -14813,7 +14842,7 @@ create table adjudication.other_insurance_coverages (
 
 -- @module coordination
 create table adjudication.external_payment_events (
- external_event_id uuid not null,
+ external_event_id uuid not null default uuidv7(),
  issuer_ref text not null check (btrim(issuer_ref)<>''),
  source_ref text not null check (btrim(source_ref)<>''),
  primary key (external_event_id),
@@ -14822,7 +14851,7 @@ create table adjudication.external_payment_events (
 
 -- @module coordination
 create table adjudication.other_insurance_payments (
- payment_id uuid not null,
+ payment_id uuid not null default uuidv7(),
  other_id uuid not null,
  external_event_id uuid not null,
  paid_amount numeric(22,4) not null check (paid_amount<>'NaN'::numeric),
@@ -14854,7 +14883,7 @@ create table adjudication.other_payment_expenses (
 );
 
 create table adjudication.claim_calculations (
- run_id uuid not null,
+ run_id uuid not null default uuidv7(),
  review_unit_id uuid not null,
  rule_version_id uuid not null,
  basis_on date not null,
@@ -14867,7 +14896,8 @@ create table adjudication.claim_calculations (
  foreign key (rule_version_id) references calculation_rule_versions (rule_version_id) on delete restrict,
  foreign key (snapshot_id) references evidence_records (evidence_id) on delete restrict,
  check (knowledge_at <= calculated_at),
- check (btrim(prepared_by) <> '')
+ check (btrim(prepared_by) <> ''),
+ suggested_amount numeric(22,4) check (suggested_amount>=0 and suggested_amount<'NaN'::numeric)
 );
 
 
@@ -15066,7 +15096,7 @@ create table adjudication.calculation_adjustments (
 
 create table adjudication.run_expenses (
  expense_item_id uuid not null references submission_items (item_id),
- expense_rate numeric(30,14),
+ expense_rate numeric check(expense_rate=trunc(expense_rate,14) and expense_rate<1e16),
  rate_on date,
  rate_scale integer,
  rate_evidence_id uuid,
@@ -15085,7 +15115,8 @@ create table adjudication.run_expenses (
  foreign key (receipt_ref, line_no, split_no) references expense_allocations (receipt_ref, line_no, split_no) on delete restrict,
  check (btrim(receipt_ref) <> ''),
  check (recognized <> 'NaN'::numeric),
- check (recognized > 0)
+ check (recognized > 0),
+ converted_amount numeric(22,4) check ((expense_rate is null)=(converted_amount is null) and converted_amount>0 and converted_amount<'NaN'::numeric)
 );
 
 create table adjudication.benefit_eligibility_periods (
@@ -15276,7 +15307,7 @@ create table adjudication.decision_exceptions (
 );
 
 create table adjudication.claim_decisions (
- decision_id uuid not null,
+ decision_id uuid not null default uuidv7(),
  cash_entitlement numeric(22,4),
  prior_decision_id uuid,
  run_id uuid not null,
@@ -15404,7 +15435,7 @@ create table adjudication.limit_movements (
 
 -- @module extensions
 create table adjudication.limit_holds (
- hold_id uuid not null,
+ hold_id uuid not null default uuidv7(),
  account_ref text not null check (btrim(account_ref)<>''),
  entitlement_ref text not null check (btrim(entitlement_ref)<>''),
  evidence_id uuid not null,
@@ -15430,7 +15461,7 @@ create table adjudication.limit_hold_events (
 );
 
 create table adjudication.coverage_amount_movements (
- movement_id uuid not null,
+ movement_id uuid not null default uuidv7(),
  coverage_term_id uuid not null,
  amount_type text not null check (btrim(amount_type)<>''),
  movement_kind text not null check (btrim(movement_kind)<>''),
@@ -15459,7 +15490,7 @@ create table adjudication.decision_effects (
 );
 
 create table entitlement.allocation_decisions (
- allocation_decision_id uuid not null,
+ allocation_decision_id uuid not null default uuidv7(),
  claim_decision_id uuid not null,
  prior_allocation_decision_id uuid,
  decided_at timestamptz not null,
@@ -15512,7 +15543,7 @@ create table entitlement.beneficiary_finding_evidence (
 );
 
 create table entitlement.benefit_obligations (
- obligation_id uuid not null,
+ obligation_id uuid not null default uuidv7(),
  review_unit_id uuid not null,
  obligation_ref text not null check (btrim(obligation_ref)<>''),
  primary key (obligation_id),
@@ -15532,7 +15563,7 @@ create table entitlement.period_rights (
 );
 
 create table entitlement.awarded_benefits (
- benefit_id uuid not null,
+ benefit_id uuid not null default uuidv7(),
  allocation_decision_id uuid not null,
  benefit_kind text not null,
  primary key (benefit_id),
@@ -15588,7 +15619,7 @@ create table entitlement.fund_redemptions (
 );
 
 create table entitlement.benefit_installments (
- installment_id uuid not null,
+ installment_id uuid not null default uuidv7(),
  benefit_id uuid not null,
  installment_no integer not null,
  due_on date not null,
@@ -15624,7 +15655,7 @@ create table entitlement.installment_events (
 );
 
 create table entitlement.benefit_allocations (
- allocation_id uuid not null,
+ allocation_id uuid not null default uuidv7(),
  installment_id uuid not null,
  beneficiary_id uuid not null,
  principal numeric(22,4) not null,
@@ -15651,7 +15682,7 @@ create table settlement.settlement_adjustments (
 );
 
 create table settlement.late_interest_calculations (
- calculation_id uuid not null,
+ calculation_id uuid not null default uuidv7(),
  deadline_id uuid not null,
  allocation_id uuid not null,
  foreign key (allocation_id) references benefit_allocations (allocation_id) on delete restrict,
@@ -15690,7 +15721,7 @@ create table settlement.interest_segments (
 
 -- @module finance
 create table settlement.offset_debts (
- debt_id uuid not null,
+ debt_id uuid not null default uuidv7(),
  debtor_id uuid not null,
  debt_ref text not null check (btrim(debt_ref)<>''),
  debt_kind text not null check (btrim(debt_kind)<>''),
@@ -15715,7 +15746,7 @@ create table settlement.offset_applications (
 );
 
 create table settlement.settlements (
- settlement_id uuid not null,
+ settlement_id uuid not null default uuidv7(),
  approved_at timestamptz not null,
  approver_ref text not null check (btrim(approver_ref)<>''),
  primary key (settlement_id)
@@ -15766,7 +15797,7 @@ create table settlement.late_interest_decisions (
 );
 
 create table payment.payment_instructions (
- instruction_id uuid not null,
+ instruction_id uuid not null default uuidv4(),
  idempotency_key text not null,
  payee_id uuid not null,
  currency_code text not null,
@@ -15783,7 +15814,7 @@ create table payment.payment_instructions (
 -- @module finance
 create table payment.fx_confirmations (
  instruction_id uuid not null,
- rate numeric(16,6) not null,
+ rate numeric not null check(rate=trunc(rate,6) and rate<10000000000),
  rounding_scale integer not null,
  evidence_id uuid not null,
  primary key (instruction_id),
@@ -15797,7 +15828,7 @@ create table payment.fx_confirmations (
 create table entitlement.benefit_recipient_assignments (
  suspended boolean not null default false,
  check (not suspended or (prior_assignment_id is not null and reason is not null and btrim(reason)<>'')),
- assignment_id uuid not null,
+ assignment_id uuid not null default uuidv7(),
  allocation_id uuid not null references benefit_allocations (allocation_id),
  prior_assignment_id uuid references benefit_recipient_assignments (assignment_id),
  determined_at timestamptz not null default clock_timestamp() check (isfinite(determined_at)),
@@ -15811,7 +15842,7 @@ create table entitlement.benefit_recipient_assignments (
 create unique index ix_recipient_first81 on benefit_recipient_assignments (allocation_id) where prior_assignment_id is null;
 
 create table entitlement.benefit_recipients (
- benefit_recipient_id uuid not null,
+ benefit_recipient_id uuid not null default uuidv7(),
  assignment_id uuid not null references benefit_recipient_assignments (assignment_id) deferrable initially deferred,
  party_id uuid not null references parties (party_id),
  recipient_role text not null check (recipient_role in ('SELF','GUARDIAN','AGENT','CREDITOR','OTHER')),
@@ -15929,7 +15960,7 @@ create table payment.payout_effects (
 );
 
 create table recovery.claim_recoveries (
- recovery_id uuid not null,
+ recovery_id uuid not null default uuidv7(),
  review_unit_id uuid not null,
  recovery_kind text not null,
  counterparty_id uuid not null,
@@ -16031,7 +16062,7 @@ create table entitlement.entitlement_transfers (
 );
 
 create table claim.review_cases (
- review_id uuid not null,
+ review_id uuid not null default uuidv7(),
  review_unit_id uuid not null,
  review_kind text not null,
  opened_at timestamptz not null,
@@ -16068,7 +16099,7 @@ create table claim.review_outcomes (
 );
 
 create table adjudication.deductible_accounts (
- deductible_id uuid not null,
+ deductible_id uuid not null default uuidv7(),
  policy_id uuid not null,
  scope_key text not null check (btrim(scope_key)<>''),
  basis_code text not null check (btrim(basis_code)<>''),
@@ -16123,7 +16154,7 @@ create table claim.reserve_denominations (
 
 -- @module reserves
 create table claim.reserve_batches (
- batch_id uuid not null,
+ batch_id uuid not null default uuidv7(),
  claim_id uuid not null,
  submitted_at timestamptz not null,
  submitted_by uuid not null,
@@ -16152,7 +16183,7 @@ create table claim.reserve_proposals (
 create table claim.reserve_conversions (
  posting_ref text not null check (btrim(posting_ref)<>''),
  leg integer not null,
- rate numeric(28,14) not null,
+ rate numeric not null check(rate=trunc(rate,14) and rate<1e14),
  rounding_scale integer not null,
  quoted_at timestamptz not null,
  evidence_id uuid not null,
@@ -16161,12 +16192,13 @@ create table claim.reserve_conversions (
  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
  check (leg in (1,2)),
  check (rate>0 and rate<'NaN'::numeric),
- check (rounding_scale between 0 and 4)
+ check (rounding_scale between 0 and 4),
+ target_amount numeric(22,4) not null check (target_amount<>0 and target_amount<'NaN'::numeric)
 );
 
 -- @module reserves
 create table claim.reserve_authorities (
- authority_id uuid not null,
+ authority_id uuid not null default uuidv7(),
  claim_id uuid not null,
  approver_id uuid not null,
  valid_from timestamptz not null,
@@ -16671,8 +16703,7 @@ for each row execute function validate_claim_chain();
 
 create view v_calculation_totals with (security_invoker=true) as
 select r.run_id, x.line_total, coalesce(y.manual_total,0) as manual_total,
-       case when x.line_total is not null or y.manual_total is not null
-            then coalesce(x.line_total,0) + coalesce(y.manual_total,0) end as suggested_amount
+       r.suggested_amount
 from claim_calculations r
 left join (select run_id, sum(amount) as line_total from calculation_items group by run_id) x using (run_id)
 left join (select run_id, sum(delta_amount) as manual_total from calculation_adjustments group by run_id) y using (run_id);
@@ -16684,7 +16715,7 @@ from incident_revisions;
 
 -- 26r 銀行逐次退匯 · payment_returns　銀行退匯憑證
 create table payment.payment_returns (
-  return_id uuid not null,
+  return_id uuid not null default uuidv7(),
   payment_ref text not null check (btrim(payment_ref)<>''),
   return_ref text not null check (btrim(return_ref)<>''),
   returned_on date not null,
@@ -17321,6 +17352,9 @@ begin
         raise exception 'Invalid final authority';
     end if;
     select suggested_amount into calculated from v_calculation_totals v where v.run_id=r.run_id;
+  if exists(select 1 from v_calculation_totals v where v.run_id=r.run_id
+   and coalesce(v.suggested_amount,0)<>coalesce(v.line_total,0)+v.manual_total)
+  then raise exception 'BR84: service result differs from ledger'; end if;
     if new.cash_entitlement is not null and (calculated is null or calculated<>new.cash_entitlement)
        or new.cash_entitlement is null and coalesce(calculated,0)<>0 then
         raise exception 'Reconcile full award with calculated total and documented calculation changes';
@@ -17594,7 +17628,7 @@ begin
  select 1 from run_incidents z join incident_revisions f using(revision_id) where z.run_id=r.run_id and f.incident_id=p.incident_id)))
  then raise exception 'Medical fact outside covered occurrence'; end if;
  if exists(select 1 from benefit_rules where rule_version_id=r.rule_version_id and expense_limited)
- and coalesce(new.cash_entitlement,0)>coalesce((select sum(case when expense_rate is null then recognized else round(recognized*expense_rate,rate_scale) end) from opt_api.run_expenses where run_id=r.run_id),0)
+ and coalesce(new.cash_entitlement,0)>coalesce((select sum(coalesce(converted_amount,recognized)) from opt_api.run_expenses where run_id=r.run_id),0)
  then raise exception 'Indemnity exceeds accepted expenses'; end if;
  if exists(select 1 from v_contract_units a join v_contract_units b using(policy_id,coverage_no,benefit_ref,party_id,occurrence_ref)
  join claim_calculations z on z.review_unit_id=b.review_unit_id join claim_decisions d on d.run_id=z.run_id
@@ -18419,8 +18453,7 @@ begin
           where q.instruction_id=new.instruction_id
           group by c.currency_code,q.currency_code,q.requested_amount,f.rate,f.rounding_scale
           having (c.currency_code=q.currency_code and f.rate is not null)
-             or (c.currency_code<>q.currency_code and (f.rate is null
-                 or round(sum(l.reserved_amount)*f.rate,f.rounding_scale)<>q.requested_amount))) then
+             or (c.currency_code<>q.currency_code and f.rate is null)) then
             raise exception 'Invalid FX confirmation';
         end if;
     end if;
@@ -19482,11 +19515,11 @@ create view claim.v_reserve_amounts21 with (security_invoker=true) as
  with amounts as (
  select p.posting_ref,p.batch_id,p.reserve_line_id,p.tx_currency,p.tx_amount,d.currency_code as reserve_currency,
  c.currency_code as claim_currency,u.claim_id as owner_claim,
- case when p.tx_currency=d.currency_code then p.tx_amount else round(p.tx_amount*x.rate,x.rounding_scale) end as reserve_amount
+ case when p.tx_currency=d.currency_code then p.tx_amount else x.target_amount end as reserve_amount
  from reserve_proposals p join reserve_denominations d using(reserve_line_id)
  join claim_reserve_lines l using(reserve_line_id) join claim_review_units u using(review_unit_id)
  join policy_claims c using(claim_id) left join reserve_conversions x on x.posting_ref=p.posting_ref and x.leg=1)
- select a.*,case when a.reserve_currency=a.claim_currency then a.reserve_amount else round(a.reserve_amount*y.rate,y.rounding_scale) end as claim_amount
+ select a.*,case when a.reserve_currency=a.claim_currency then a.reserve_amount else y.target_amount end as claim_amount
  from amounts a left join reserve_conversions y on y.posting_ref=a.posting_ref and y.leg=2;
 create function reserve21() returns trigger language plpgsql set search_path from current as $$
 declare b uuid; s record;
@@ -19505,9 +19538,13 @@ begin
   if exists(select 1 from reserve_rulings where batch_id=b) then raise exception 'Frozen proposal'; end if;
   return new;
  end if;
+ if exists(select from v_reserve_amounts21 a join reserve_conversions x using(posting_ref)
+   where a.batch_id=b and x.target_amount is distinct from
+     round((case x.leg when 1 then a.tx_amount else a.reserve_amount end)*x.rate,x.rounding_scale))
+ then raise exception 'BR84: reserve FX mismatch'; end if;
  if s.line_count<>(select count(*) from reserve_proposals where batch_id=b)
  or exists(select 1 from v_reserve_amounts21 a where a.batch_id=b and (
-  a.owner_claim<>s.claim_id or a.reserve_amount=0 or a.claim_amount=0
+  a.owner_claim<>s.claim_id or a.reserve_amount is null or a.claim_amount is null or (a.tx_amount>0)<>(a.reserve_amount>0) or (a.reserve_amount>0)<>(a.claim_amount>0)
   or (a.tx_currency<>a.reserve_currency)<>exists(select 1 from reserve_conversions x where x.posting_ref=a.posting_ref and x.leg=1)
   or (a.reserve_currency<>a.claim_currency)<>exists(select 1 from reserve_conversions x where x.posting_ref=a.posting_ref and x.leg=2)))
  or exists(select 1 from reserve_proposals p join reserve_conversions x using(posting_ref)
@@ -19560,7 +19597,7 @@ create constraint trigger history21 after insert on reserve_reversals deferrable
 -- END RES21
 
 create table claim.fact_changes (
- change_id uuid not null,
+ change_id uuid not null default uuidv7(),
  entity_name text not null check (btrim(entity_name)<>''),
  prior_id uuid,
  operation text not null check (btrim(operation)<>''),
@@ -20207,7 +20244,7 @@ create table adjudication.run_archives (
 
 -- 27r 重算比對 · replay_attempts　核賠重算驗證
 create table claim.replay_attempts (
-  attempt_id uuid not null,
+  attempt_id uuid not null default uuidv7(),
   decision_id uuid not null,
   checked_at timestamptz not null,
   output_hash text check (btrim(output_hash)<>''),
@@ -20283,7 +20320,7 @@ create view claim.v_replay23 with (security_invoker=true) as
 
 -- 2c 聯絡點與送達偏好 · contact_points　聯絡點
 create table party.contact_points (
-  contact_id uuid not null,
+  contact_id uuid not null default uuidv7(),
   channel text not null check (btrim(channel)<>''),
   endpoint_ref text not null check (btrim(endpoint_ref)<>''),
   primary key (contact_id),
@@ -20742,6 +20779,9 @@ $$;
 create trigger related15 before insert on other_payment_reviews for each row execute function other_review15();
 create function check_expenses15() returns trigger language plpgsql set search_path from current as $$
 begin
+ if exists(select from opt_api.run_expenses e where e.run_id=new.run_id and e.expense_rate is not null
+    and e.converted_amount is distinct from round(e.recognized*e.expense_rate,e.rate_scale))
+ then raise exception 'BR84: invalid expense conversion'; end if;
  if exists(select 1 from opt_api.run_other_payments x where x.run_id=new.run_id
   and (exists(select 1 from opt_api.run_expenses e where e.run_id=x.run_id)
        or exists(select 1 from opt_api.other_payment_expenses m where m.payment_id=x.payment_id))
@@ -20750,7 +20790,7 @@ begin
  or exists(select 1 from opt_api.run_payment_expenses s join opt_api.other_payment_expenses m using(payment_id,receipt_ref,line_no)
   where s.run_id=new.run_id group by s.payment_id,s.receipt_ref,s.line_no,m.amount having sum(s.original_amount)>m.amount)
  or exists(select 1 from opt_api.run_payment_expenses s join opt_api.run_expenses e using(run_id,receipt_ref,line_no,split_no)
-  where s.run_id=new.run_id group by s.receipt_ref,s.line_no,s.split_no,e.recognized having sum(s.receipt_amount)>e.recognized)
+  where s.run_id=new.run_id group by s.receipt_ref,s.line_no,s.split_no,e.recognized,e.converted_amount having sum(s.receipt_amount)>e.recognized or sum(s.recognized)>coalesce(e.converted_amount,e.recognized))
  or exists(select 1 from opt_api.run_payment_expenses s join opt_api.other_insurance_payments p using(payment_id)
   join opt_api.other_insurance_coverages o using(other_id) join claim_calculations r using(run_id)
   join claim_review_units u using(review_unit_id) join policy_claims c using(claim_id)
@@ -20759,7 +20799,7 @@ begin
   or (z.currency_code=c.currency_code and s.receipt_amount<>s.recognized)
   or (z.currency_code<>c.currency_code and not exists(select 1 from run_expenses q
     where q.run_id=s.run_id and q.receipt_ref=s.receipt_ref and q.line_no=s.line_no and q.split_no=s.split_no
-      and round(s.receipt_amount*q.expense_rate,q.rate_scale)=s.recognized))
+      and s.recognized<=q.converted_amount and s.recognized=round(s.receipt_amount*q.expense_rate,q.rate_scale)))
   or (z.currency_code=o.currency_code and s.receipt_amount<>s.original_amount)))
  then raise exception 'Inconsistent itemized external payment'; end if;
  return new;
@@ -20787,7 +20827,7 @@ begin
   join run_fact_changes v on v.change_id=u.change_id and v.run_id=a.run_id and v.used_on=a.used_on
   where a.run_id=e.run_id and l.receipt_ref=e.receipt_ref and l.line_no=e.line_no
    and ((z.currency_code=claim_ccy and e.expense_rate is null)
-    or (z.currency_code<>claim_ccy and e.expense_rate is not null and round(e.recognized*e.expense_rate,e.rate_scale)>0
+    or (z.currency_code<>claim_ccy and e.expense_rate is not null and e.converted_amount>0
      and exists(select 1 from evidence_records fx join claim_calculations rr on rr.run_id=e.run_id
       where fx.evidence_id=e.rate_evidence_id and fx.received_at<=rr.knowledge_at and e.rate_on<=(rr.knowledge_at at time zone 'UTC')::date)))
    and e.recognized<=l.line_amount
@@ -20850,7 +20890,7 @@ create trigger session15 before insert on run_archives for each row execute func
 
 -- BR-70 指定以給付及承保對象為範圍。先送子列，最後寫入完整版本。
 create table policy.beneficiary_designation_scopes (
- scope_id uuid not null,
+ scope_id uuid not null default uuidv7(),
  coverage_id uuid not null,
  benefit_ref text not null,
  party_id uuid not null,
@@ -20860,7 +20900,7 @@ create table policy.beneficiary_designation_scopes (
 );
 
 create table policy.beneficiary_designations (
- designation_id uuid not null,
+ designation_id uuid not null default uuidv7(),
  scope_id uuid not null references beneficiary_designation_scopes (scope_id),
  effective_on date not null check (isfinite(effective_on)),
  recorded_at timestamptz not null default clock_timestamp(),
@@ -20920,10 +20960,12 @@ create index ix_designated_party on beneficiary_designation_members (beneficiary
 create index ix_designation_proof on beneficiary_designation_evidence (evidence_id);
 create index ix_adopted_designation on allocation_terms (designation_id);
 
--- 不做有限小數近似。跨分母以 numeric 整數通分，每輪約分。
+-- 分配服務負責通分，保留原始指定文件。
+create aggregate entitlement.group_gcd84(integer) (sfunc=pg_catalog.gcd,stype=integer,initcond='0');
+
 create function entitlement.check_split70(k uuid, contract boolean) returns void
 language plpgsql set search_path from current as $$
-declare g record; m record; n numeric; d numeric; factor numeric;
+declare g record;
 begin
  for g in
   select priority_no,count(*) cnt,count(*) filter(where allocation_method='PROPORTIONAL') ratios,
@@ -20938,21 +20980,15 @@ begin
   if g.ratios not in (0,g.cnt) or g.equals_n not in (0,g.cnt) or g.residuals>1 then
    raise exception 'Incompatible share methods in tier %',g.priority_no;
   end if;
-  if g.ratios>0 then
-   n:=0; d:=1;
-   for m in
-    select share_numerator,share_denominator from beneficiary_designation_members
-     where contract and designation_id=k and priority_no=g.priority_no
-    union all
-    select share_numerator,share_denominator from beneficiary_shares join allocation_terms using(allocation_decision_id)
-     where not contract and allocation_decision_id=k and priority_no=g.priority_no
-   loop
-    n:=n*m.share_denominator+d*m.share_numerator;
-    d:=d*m.share_denominator;
-    factor:=gcd(n,d); n:=div(n,factor); d:=div(d,factor);
-   end loop;
-   if n<>d then raise exception 'Shares must total one per tier'; end if;
-  end if;
+  -- 本順位分子總和等於共同分母，故全組分子最大公因數必須為一。
+  if g.ratios>0 and exists(select 1 from (
+   select share_numerator,share_denominator from beneficiary_designation_members
+    where contract and designation_id=k and priority_no=g.priority_no
+   union all select share_numerator,share_denominator from beneficiary_shares join allocation_terms using(allocation_decision_id)
+    where not contract and allocation_decision_id=k and priority_no=g.priority_no
+   ) m having min(share_denominator)<>max(share_denominator) or sum(share_numerator)<>max(share_denominator)
+      or entitlement.group_gcd84(share_numerator)<>1)
+  then raise exception 'Shares must use a common denominator and total one'; end if;
  end loop;
 end;
 $$;
@@ -20989,7 +21025,7 @@ create view entitlement.v_distribution_basis with (security_invoker=true) as
 
 create function entitlement.shares71() returns trigger language plpgsql set search_path from current as $$
 declare k uuid:=new.allocation_decision_id; a record; t record; b record;
- chosen uuid; units numeric; mult numeric; members numeric;
+ chosen uuid; members numeric; mult numeric; units numeric;
 begin
  if tg_table_name<>'allocation_seals' then
   if exists(select 1 from allocation_seals where allocation_decision_id=k) then raise exception 'Shares frozen'; end if;
@@ -21042,7 +21078,7 @@ begin
    where s.allocation_decision_id=k)
   select 1 from original o full join adopted x using(beneficiary_id,priority_no,allocation_method)
   where o.beneficiary_id is null or x.beneficiary_id is null
-   or o.share_numerator::numeric*x.share_denominator<>o.share_denominator::numeric*x.share_numerator
+   or o.share_numerator is distinct from x.share_numerator or o.share_denominator is distinct from x.share_denominator
    or (o.fixed_amount is not null and o.fixed_amount<>x.right_amount)
  ) then raise exception 'Changed tier, member, method or amount needs documented override'; end if;
  mult:=power(10::numeric,t.rounding_scale); units:=a.cash_entitlement*mult;
@@ -21077,14 +21113,15 @@ create table payment.payment_requests (
 );
 
 create table payment.payment_request_sources (
- request_line_id uuid not null default gen_random_uuid(),
+ request_line_id uuid not null check(uuid_extract_version(request_line_id) is not distinct from 4),
  instruction_id uuid not null,
  allocation_id uuid not null,
  component_code text not null check (component_code in ('PRINCIPAL','INTEREST')),
  primary key (request_line_id),
  unique (instruction_id,allocation_id,component_code),
  foreign key (instruction_id,allocation_id) references instruction_lines (instruction_id,allocation_id),
- foreign key (instruction_id) references payment_requests (instruction_id) deferrable initially deferred
+ foreign key (instruction_id) references payment_requests (instruction_id) deferrable initially deferred,
+ line_amount numeric not null check (line_amount>0 and line_amount<1e18 and line_amount=trunc(line_amount,4))
 );
 
 create table payment.payment_result_events (
@@ -21098,24 +21135,13 @@ create table payment.payment_result_events (
 
 create index ix_request_payee on payment_requests (payee_ref,submitted_at);
 
--- 當次請款的給付項目及款項性質。以累計金額換匯後相減，整單只承擔一次尾差。
+-- BR-84 逐行輸出服務已核定的付款幣金額。
 create view payment.payment_request_lines with (security_invoker=true) as
- with items as (
-  select s.instruction_id,s.request_line_id,s.component_code,b.benefit_code,
-   case when s.component_code='INTEREST' then l.interest_amount else l.reserved_amount-l.interest_amount end src,
-   f.rate,f.rounding_scale
-  from payment_request_sources s join instruction_lines l using(instruction_id,allocation_id)
-  join benefit_allocations x on x.allocation_id=s.allocation_id
-  join benefit_installments i on i.installment_id=x.installment_id
-  join awarded_benefits w on w.benefit_id=i.benefit_id
-  join entitlement.v_distribution_basis b on b.allocation_decision_id=w.allocation_decision_id
-  left join opt_api.fx_confirmations f on f.instruction_id=s.instruction_id
- ), totals as (
-  select *,sum(src) over(partition by instruction_id order by request_line_id rows unbounded preceding) running from items
- )
- select instruction_id as request_id,request_line_id,benefit_code,component_code,
-  case when rate is null then src else round(running*rate,rounding_scale)-round((running-src)*rate,rounding_scale) end amount
- from totals;
+ select s.instruction_id as request_id,s.request_line_id,b.benefit_code,s.component_code,s.line_amount as amount
+ from payment_request_sources s join benefit_allocations x on x.allocation_id=s.allocation_id
+ join benefit_installments i on i.installment_id=x.installment_id
+ join awarded_benefits w on w.benefit_id=i.benefit_id
+ join entitlement.v_distribution_basis b on b.allocation_decision_id=w.allocation_decision_id;
 
 -- 僅整合服務讀這個投影。財務收到白名單欄位，不需要理賠資料庫帳號。
 create view payment.v_request_export with (security_invoker=true) as
@@ -21123,6 +21149,13 @@ create view payment.v_request_export with (security_invoker=true) as
   l.request_line_id,l.benefit_code,l.component_code,l.amount
  from payment_requests r join payment_instructions q using(instruction_id)
  join payment_request_lines l on l.request_id=r.instruction_id;
+
+-- Export a single committed request. The bridge needs no base-table grants.
+create function payment.export84(k uuid) returns setof payment.v_request_export
+language sql stable security definer set search_path=pg_catalog as $$
+ select * from payment.v_request_export where request_id=k order by request_line_id
+$$;
+revoke all on function payment.export84(uuid) from public;
 
 create view payment.payment_request_events with (security_invoker=true) as
  select e.instruction_id request_id,e.event_no,e.state_code,e.occurred_at,e.reason,x.result_ref
@@ -21270,10 +21303,16 @@ begin
    where l.instruction_id=new.instruction_id and (not b.is_current or not b.reconciled or b.principal_left<0 or b.interest_left<0
     or new.submitted_at<b.determined_at or b.valid_until<=new.submitted_at))
  then raise exception 'PAY81: recheck authority, recipient version and amounts before submission'; end if;
- insert into payment_request_sources(instruction_id,allocation_id,component_code)
- select l.instruction_id,l.allocation_id,c.kind from instruction_lines l
- cross join lateral (values ('PRINCIPAL',l.reserved_amount-l.interest_amount),('INTEREST',l.interest_amount)) c(kind,qty)
- where l.instruction_id=new.instruction_id and c.qty>0;
+ if exists(select 1 from instruction_lines l
+  left join payment_request_sources p on p.instruction_id=l.instruction_id and p.allocation_id=l.allocation_id and p.component_code='PRINCIPAL'
+  left join payment_request_sources i on i.instruction_id=l.instruction_id and i.allocation_id=l.allocation_id and i.component_code='INTEREST'
+  left join opt_api.fx_confirmations f on f.instruction_id=l.instruction_id
+  where l.instruction_id=new.instruction_id and (
+   (l.reserved_amount>l.interest_amount)<>(p.request_line_id is not null)
+   or (l.interest_amount>0)<>(i.request_line_id is not null)
+   or (f.instruction_id is null and (coalesce(i.line_amount,0)<>l.interest_amount
+     or coalesce(p.line_amount,0)+coalesce(i.line_amount,0)<>l.reserved_amount))))
+ then raise exception 'BR84: missing, unexpected or mismatched service lines'; end if;
  if not exists(select 1 from payment_request_lines p join payment_instructions q on q.instruction_id=p.request_id
     where p.request_id=new.instruction_id group by q.requested_amount
     having sum(p.amount)=q.requested_amount and min(p.amount)>0
@@ -21356,8 +21395,9 @@ create table product.award_requirements (
  death_basis text not null check (death_basis in ('NONE','DEATH','ACCIDENTAL')),
  amount_mode text not null check (amount_mode in ('MULTIPLE','RULE','LIMIT')),
  amount_type text check (btrim(amount_type)<>''),
- maximum_factor numeric(16,6) check (maximum_factor>0 and maximum_factor<'NaN'::numeric),
+ maximum_factor numeric check (maximum_factor>0 and maximum_factor<1e10 and maximum_factor=trunc(maximum_factor,6)),
  basis_ref text not null check (btrim(basis_ref)<>''),
+ cap_scale integer not null default 4 check (cap_scale between 0 and 4),
  primary key (rule_version_id),
  check ((amount_mode='MULTIPLE')=(amount_type is not null) and (amount_mode='MULTIPLE')=(maximum_factor is not null))
 );
@@ -21366,7 +21406,8 @@ create table adjudication.run_award_bases (
  run_id uuid not null,
  coverage_term_id uuid not null,
  primary key (run_id),
- foreign key (run_id,coverage_term_id) references run_coverage_terms (run_id,coverage_term_id)
+ foreign key (run_id,coverage_term_id) references run_coverage_terms (run_id,coverage_term_id),
+ award_cap numeric(22,4) not null check (award_cap>=0 and award_cap<'NaN'::numeric)
 );
 
 create function claim.award75() returns trigger language plpgsql set search_path from current as $$
@@ -21383,13 +21424,14 @@ begin
   or (r.benefit_code='ACC_DEATH' and r.death_basis<>'ACCIDENTAL')
  then raise exception 'CLM75: death benefit classification required'; end if;
  if r.amount_mode='MULTIPLE' then
-  select m.amount*r.maximum_factor into cap from run_award_bases x
+  select x.award_cap into cap from run_award_bases x
    join coverage_terms t using(coverage_term_id) join coverage_amounts m using(coverage_term_id)
    where x.run_id=new.run_id and t.coverage_id=r.coverage_id
    and (t.benefit_ref is null or t.benefit_ref=r.benefit_ref)
    and (t.clause_id is null or t.clause_id=r.clause_id)
-   and m.currency_code=r.currency_code and m.amount_type=r.amount_type;
-  if cap is null or award>cap then raise exception 'CLM75: missing contract amount or benefit exceeds contractual multiple'; end if;
+   and m.currency_code=r.currency_code and m.amount_type=r.amount_type
+   and claim.check_cap84(m.amount,r.maximum_factor,r.cap_scale,x.award_cap);
+  if cap is null or award>cap or exists(select 1 from claim_calculations cc where cc.run_id=new.run_id and cc.suggested_amount>cap) then raise exception 'CLM75: missing contract amount or benefit exceeds supplied cap'; end if;
  elsif exists(select 1 from run_award_bases where run_id=new.run_id) then
   raise exception 'CLM75: unexpected amount basis';
  elsif r.amount_mode='LIMIT' and not exists(
@@ -21494,7 +21536,7 @@ create trigger open77 before insert on allocation_decisions for each row execute
 
 -- BR-78 共用限額成員資格，按每個採計日固定當時可見的版本。
 create table adjudication.limit_memberships (
- membership_id uuid not null,
+ membership_id uuid not null default uuidv7(),
  scope_ref text not null references limit_scopes (scope_ref),
  party_id uuid not null references parties (party_id),
  effective_on date not null check (isfinite(effective_on)),
@@ -22094,6 +22136,191 @@ begin
  end loop;
 end;
 $guards$;
+
+-- BR-84. Independent arithmetic checks. No function here writes service amounts.
+create function claim.check_cap84(base numeric, factor numeric, places integer, proposed numeric)
+returns boolean language sql immutable set search_path=pg_catalog as $$
+ select (base>=0 and base<'NaN'::numeric and factor>0 and factor<'NaN'::numeric
+     and places between 0 and 4 and proposed=round(base*factor,places)
+     and (base=0 or proposed>0)) is true
+$$;
+
+-- All arithmetic is decimal. Integer ranking never depends on transport UUIDs.
+-- Empty result means no positive floor/ceiling solution.
+create function payment.expected84(sources jsonb, rate numeric, places integer)
+returns table(allocation_id uuid,component_code text,amount numeric)
+language sql immutable set search_path=pg_catalog as $$
+ with exact as (
+   select t.allocation_id,t.component_code,t.source_amount*rate*power(10::numeric,places) units
+   from jsonb_to_recordset(sources) t(allocation_id uuid, component_code text, source_amount numeric)
+   where rate>0 and rate<10000000000 and rate=trunc(rate,6) and places between 0 and 4
+ ), bounds as (
+   select *,greatest(1,floor(units)) lo from exact
+ ), ranked as (
+   select *,round(sum(units) over())-sum(lo) over() extras,
+     count(*) filter(where units>lo) over() available,
+     row_number() over(order by units-lo desc,allocation_id,component_code='INTEREST') pos
+   from bounds
+ )
+ select allocation_id,component_code,
+   (lo+case when pos<=extras then 1 else 0 end)*power(0.1::numeric,places)
+ from ranked where extras between 0 and available
+$$;
+
+create function payment.check_fx84(k uuid) returns void language plpgsql set search_path from current as $$
+declare f record; src jsonb;
+begin
+ select * into f from opt_api.fx_confirmations where instruction_id=k;
+ if not found then return; end if;
+ select jsonb_agg(jsonb_build_object('allocation_id',l.allocation_id,'component_code',p.code,'source_amount',p.amount))
+ into src from instruction_lines l cross join lateral
+   (values ('PRINCIPAL',l.reserved_amount-l.interest_amount),('INTEREST',l.interest_amount)) p(code,amount)
+ where l.instruction_id=k and p.amount>0;
+ if src is null or exists(
+   select from payment.expected84(src,f.rate,f.rounding_scale) e
+   full join (select * from payment_request_sources where instruction_id=k) s using(allocation_id,component_code)
+   where e.amount is distinct from s.line_amount
+ ) then raise exception 'BR84: invalid FX apportionment'; end if;
+end;
+$$;
+
+create function payment.freeze_fx84() returns trigger language plpgsql set search_path from current as $$
+begin
+ if exists(select from payment_requests where instruction_id=new.instruction_id)
+ then raise exception 'BR84: submitted FX frozen'; end if;
+ return new;
+end;
+$$;
+create trigger freeze_fx84 before insert on fx_confirmations for each row execute function payment.freeze_fx84();
+
+-- Dedicated verifier identity. Pre-approve before the writer transaction begins.
+-- No distributed FK or grant on a partner system is required.
+create table claim.approvals84 (
+ scope_code text not null check(scope_code in ('RELEASE','RUN','SPLIT','RESERVE','PAYMENT')),
+ subject_id uuid not null,
+ expected jsonb not null check(jsonb_typeof(expected)='object'),
+ verified_by name not null,
+ verified_at timestamptz not null,
+ primary key (scope_code,subject_id)
+);
+create function claim.protect_approval84() returns trigger language plpgsql set search_path=pg_catalog as $$
+begin
+ if tg_op<>'INSERT' or session_user::text is distinct from
+    'claims_'||lower(new.scope_code collate "C")||'_verifier'
+ then raise exception 'BR84: independent verifier only'; end if;
+ new.verified_by:=session_user;
+ new.verified_at:=clock_timestamp();
+ return new;
+end;
+$$;
+create trigger verify84 before insert or update or delete on claim.approvals84
+ for each row execute function claim.protect_approval84();
+create trigger no_truncate84 before truncate on claim.approvals84
+ for each statement execute function claim.deny_truncate80();
+
+-- The verifier can retry the exact same envelope. Conflicting content fails closed.
+create function claim.approve84(scope_name text, subject uuid, payload jsonb) returns void
+language plpgsql security definer set search_path=pg_catalog as $$
+begin
+ insert into claim.approvals84(scope_code,subject_id,expected) values(scope_name,subject,payload)
+ on conflict(scope_code,subject_id) do nothing;
+ if not found and not exists(select from claim.approvals84 where scope_code=scope_name
+     and subject_id=subject and expected=payload)
+ then raise exception 'BR84: conflicting approval'; end if;
+end;
+$$;
+revoke all on function claim.approve84(text,uuid,jsonb) from public;
+
+-- Only a boolean match crosses the verifier/writer permission boundary.
+create function claim.require_approval84(scope_name text,subject uuid,actual jsonb) returns void
+language plpgsql security definer set search_path=pg_catalog as $$
+begin
+ if not exists(select from claim.approvals84 where scope_code=scope_name and subject_id=subject
+   and verified_by<>session_user and expected=actual)
+ then raise exception 'BR84: missing or mismatched % approval',scope_name; end if;
+end;
+$$;
+
+-- Reconstruct the local projection, including the version of the calculation
+-- contract. Clocks assigned at submission are deliberately outside the proposal.
+create function claim.envelope84(kind text,k uuid,header jsonb) returns jsonb
+language plpgsql set search_path from current set timezone='UTC' set datestyle='ISO, YMD' as $$
+declare result jsonb;
+begin
+ case kind
+ when 'RUN' then
+   select jsonb_build_object(
+    'algorithm','NET-CAP-1','archive',header,'run',to_jsonb(c),'rule',v.artifact_ref,
+    'requirements',to_jsonb(r),'basis',to_jsonb(b),'amount',to_jsonb(m),
+    'items',(select jsonb_agg(i order by line_no) from calculation_items i where run_id=k),
+    'adjustments',(select jsonb_agg(a order by adjustment_no) from calculation_adjustments a where run_id=k),
+    'facts',(select jsonb_agg(f order by change_id,used_on) from run_fact_changes f where run_id=k),
+    'evidence',(select jsonb_agg(evidence_id order by evidence_id) from run_evidence where run_id=k),
+    'expenses',(select jsonb_agg(e order by receipt_ref collate "C",line_no,split_no) from opt_api.run_expenses e where run_id=k),
+    'other',(select jsonb_agg(o order by payment_id,receipt_ref collate "C",line_no,split_no)
+             from opt_api.run_payment_expenses o where run_id=k),
+    'other_totals',(select jsonb_agg(t order by payment_id) from opt_api.run_other_payments t where run_id=k),
+    'priors',(select jsonb_agg(p order by source_decision_id) from calculation_prior_awards p where run_id=k)
+   ) into strict result from claim_calculations c join calculation_rule_versions v using(rule_version_id)
+    join award_requirements r using(rule_version_id) left join run_award_bases b using(run_id)
+    left join coverage_amounts m on m.coverage_term_id=b.coverage_term_id and m.amount_type=r.amount_type
+   where c.run_id=k;
+ when 'PAYMENT' then
+   select jsonb_build_object(
+    'algorithm','FX-POSITIVE-1','payee_ref',header->'payee_ref','instruction',to_jsonb(q),'fx',to_jsonb(f),
+    'lines',(select jsonb_agg(l order by allocation_id) from instruction_lines l where instruction_id=k),
+    'sources',(select jsonb_agg(s order by allocation_id,component_code='INTEREST')
+               from payment_request_sources s where instruction_id=k)
+   ) into strict result from payment_instructions q left join opt_api.fx_confirmations f using(instruction_id)
+    where instruction_id=k;
+ when 'SPLIT' then
+   select jsonb_build_object(
+    'algorithm','SHARE-1','decision',to_jsonb(d),'terms',to_jsonb(t),
+    'members',(select jsonb_agg(s order by beneficiary_id) from beneficiary_shares s where allocation_decision_id=k),
+    'periods',(select jsonb_agg(p order by beneficiary_id,obligation_id) from period_rights p where allocation_decision_id=k),
+    'findings',(select jsonb_agg(f order by beneficiary_id) from beneficiary_findings f where allocation_decision_id=k),
+    'evidence',(select jsonb_agg(evidence_id order by evidence_id) from allocation_evidence where allocation_decision_id=k)
+   ) into strict result from allocation_decisions d left join allocation_terms t using(allocation_decision_id)
+    where allocation_decision_id=k;
+-- BEGIN RES21
+ when 'RESERVE' then
+   select jsonb_build_object('algorithm','RESERVE-FX-1','batch',to_jsonb(b),
+    'amounts',(select jsonb_agg(a order by posting_ref collate "C") from claim.v_reserve_amounts21 a where batch_id=k),
+    'quotes',(select jsonb_agg(x order by posting_ref collate "C",leg)
+      from reserve_proposals p join reserve_conversions x using(posting_ref) where batch_id=k)
+   ) into strict result from reserve_batches b where batch_id=k;
+-- END RES21
+ else raise exception 'BR84: unknown verification scope';
+ end case;
+ return result;
+end;
+$$;
+
+create function claim.authorize84() returns trigger language plpgsql set search_path from current as $$
+declare kind text:=tg_argv[0]; k uuid:=(to_jsonb(new)->>tg_argv[1])::uuid;
+begin
+ if current_setting('transaction_isolation')<>'serializable'
+ then raise exception 'BR84: serializable submission required'; end if;
+ if kind='RUN' then
+   if not exists(select from claim_calculations c join calculation_rule_versions v using(rule_version_id)
+      where c.run_id=k and v.artifact_ref='sha256:'||new.rule_hash)
+   then raise exception 'BR84: wrong rule artifact'; end if;
+   if exists(select from v_calculation_totals t where t.run_id=k and
+     coalesce(t.suggested_amount,0)<>coalesce(t.line_total,0)+t.manual_total)
+   then raise exception 'BR84: proposed ledger mismatch'; end if;
+ elsif kind='PAYMENT' then
+   perform payment.check_fx84(k);
+ end if;
+ perform claim.require_approval84(kind,k,claim.envelope84(kind,k,to_jsonb(new)));
+ return new;
+end;
+$$;
+create trigger verify84 before insert on run_archives for each row execute function claim.authorize84('RUN','run_id');
+create trigger verify84 before insert on allocation_seals for each row execute function claim.authorize84('SPLIT','allocation_decision_id');
+create trigger verify84 before insert on payment_requests for each row execute function claim.authorize84('PAYMENT','instruction_id');
+-- BEGIN RES21
+create trigger verify84 before insert on reserve_rulings for each row when (new.approved) execute function claim.authorize84('RESERVE','batch_id');
+-- END RES21
 
 commit;
 ```

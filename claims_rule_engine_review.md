@@ -2,6 +2,10 @@
 
 **適用範圍**　這是兩版核心共用的規則來源與重播擴充設計。搭配 v0.1.9 的 [通用版](./insurance_claims_v0_1_9.md)及[壽險精簡版](./life_claims_simple_v0_1_9.md)。規則內容由[規則定義](./claims_rule_definitions.md)管理。文中固定行號連結指向 PR #28 的歷史基線。以下含本次擴充的完整 DDL，須搭配一份基線。本文未部署資料庫或發布規則。
 
+**識別鍵**　`receipt_version_id` 由 PostgreSQL 18 預設 `uuidv7()`。服務預配或匯入時傳原值，版本依業務欄位判斷。
+
+**BR-84 計算責任**　規則引擎輸出金額、上限與採用版本。分配、準備金、請款各由權責服務計算並獨立保存原始輸入、結果和演算法版本。資料庫核對關聯、版本、金額守恆與授權。詳見[服務計算契約](./claims_rule_definitions.md#service84)。
+
 **BR-83 核對**　實支按申請項目及分攤鍵採用，原幣控額後逐行轉案件幣。受領停領不改變給付權利。壽險版須按判準指定查驗時點。詳見[逐案靜態反證](acceptance/claims.feature)。
 
 **通用費用（BR-82）**　[通用版](./insurance_claims_v0_1_9.md#expense82)與[壽險版](./life_claims_simple_v0_1_9.md#expense82)共用憑證、費用行及分攤序號。規則輸入 `self_paid` 表示依證據核實的自付額，不可直接代入原列金額 `line_amount`。需要逐筆就醫的規則在核心 `rule_fact_inputs` 指定 `expense_encounters` 且 `allow_absence=false`。重播使用封存的版本與分攤鍵。
@@ -9,6 +13,8 @@
 **受領指定（BR-81）**　規則引擎保留給付認定及理算依據。分配封存後，由理賠端另行核定實際收款人。代領人更換沿用原核賠與分配，依受領明細鍵追查原付款。詳見[通用版](./insurance_claims_v0_1_9.md#recipients)及[壽險版](./life_claims_simple_v0_1_9.md#recipients)。
 
 [設計範圍](#design) · [條款反驗](#cases) · [關聯圖](#diagrams) · [逐欄字典](#dictionary) · [正規化](#normal) · [封存與追查](#review) · [擴充 DDL](#ddl) · [驗證](#checks)
+
+**BR-85**　完整建置依序套用核心、本擴充及規則定義。商品規則從發布起禁止追加協調條件、覆核要求、條款修飾及輸入宣告。詳見 [領域與驗算契約](README.md)。
 
 **核心修訂 BR-75、79、80**　給付規則發布前須建立核心的 `product.award_requirements`，純計息規則不要求給付約束。核心與擴充需同時更新。一般發布以資料庫時鐘為準，受控移轉依核心的 `claim.record_time79` 保留原始登錄時刻。不存在的批次使用明確的業務錯誤。
 
@@ -889,13 +895,13 @@ erDiagram
 **同版對照。** 壽險版也有 [規則定義](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/life_claims_simple_v0_1_5.md#L12112-L12180)、[發布保護](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/life_claims_simple_v0_1_5.md#L15733-L15755)、[跨項目協調](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/life_claims_simple_v0_1_5.md#L16952-L17005)、[來源封存](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/life_claims_simple_v0_1_5.md#L18231-L18330) 與 [影響圖](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/life_claims_simple_v0_1_5.md#L18487-L18506)。寵物與商火抵押情境只適用通用版。
 
 <a id="ddl"></a>
-## 7　PostgreSQL 16 擴充 DDL
+## 7　PostgreSQL 18 擴充 DDL
 
 **只適用空白基線的設計整合。** 基線需啟用完整相依模組。先選一份核心完整 DDL，再選下列對應版本的一段標的檢視表，最後使用共用段。規則擴充並非可對既有資料直接執行的遷移檔。既有金流不能用部署時間充當歷史登錄時間。原件不足、時點未知或尚無來源關係的舊案保留原樣並列為無法完整重播。
 
 原 `policy.benefit_dependencies` 的五欄對應可於確認角色後，遷至 `policy.benefit_input_bindings`，新鍵再含 input_code。舊 `calculation_prior_awards.line_no` 是結果行，不能直接當成輸入行。只有取得來源證明後，才能轉入新採用明細。舊結構保留讀取至歷史重播驗收完成。舊五表草案的 `run_benefit_checks` 在本稿改由同名檢視表推導，不可先套用舊草案。
 
-參照 [PostgreSQL 16 約束](https://www.postgresql.org/docs/16/ddl-constraints.html)、[部分索引](https://www.postgresql.org/docs/16/indexes-partial.html)及 [Mermaid ER 圖語法](https://mermaid.js.org/syntax/entityRelationshipDiagram.html)。
+參照 [PostgreSQL 18 約束](https://www.postgresql.org/docs/18/ddl-constraints.html)、[部分索引](https://www.postgresql.org/docs/18/indexes-partial.html)及 [Mermaid ER 圖語法](https://mermaid.js.org/syntax/entityRelationshipDiagram.html)。
 
 ### 二擇一　通用版，以承保標的為鍵
 
@@ -983,7 +989,7 @@ create table adjudication.other_coverage_versions (
 );
 
 create table payment.receipt_versions (
-  receipt_version_id uuid not null,
+  receipt_version_id uuid not null default uuidv7(),
   transfer_ref text not null check (btrim(transfer_ref) <> ''),
   receipt_kind text not null check (btrim(receipt_kind) <> ''),
   recorded_at timestamptz not null check (isfinite(recorded_at)),
@@ -1564,6 +1570,46 @@ with events(kind,event_id) as (
 )
 select distinct e.kind,e.event_id from events e where not exists
  (select from claim.v_rule_impacts i where (i.kind,i.event_id)=(e.kind,e.event_id));
+
+
+-- BR-85. The publication boundary is the release event, including the interval
+-- before the first calculation. Concurrent edits and releases must both use SSI.
+create function product.freeze_package85() returns trigger
+language plpgsql set search_path = pg_catalog as $$
+begin
+ if current_setting('transaction_isolation') <> 'serializable' then
+   raise exception 'BR85: serializable rule write required';
+ end if;
+ if tg_table_name='rule_release_events' then return new; end if;
+ if tg_table_name='criterion_outcomes' then
+   if exists(select from product.benefit_criteria b join product.rule_release_events e using(rule_version_id)
+             where b.criterion_ref=new.criterion_ref) then
+     raise exception 'BR85: released criterion';
+   end if;
+ elsif exists(select from product.rule_release_events where rule_version_id=new.rule_version_id) then
+   raise exception 'BR85: released product package';
+ end if;
+ return new;
+end;
+$$;
+
+do $package$
+declare rel regclass;
+begin
+ foreach rel in array array[
+   'product.rule_release_events'::regclass,'product.benefit_rules'::regclass,
+   'product.award_requirements'::regclass,'product.rule_benefit_inputs'::regclass,
+   'product.benefit_criteria'::regclass,'product.criterion_outcomes'::regclass,
+   'product.rule_modifiers'::regclass,'product.benefit_coordination_rules'::regclass,
+   'product.required_reviews'::regclass,'product.rule_fact_inputs'::regclass,
+   to_regclass('product.pc_rule_requirements'),to_regclass('liability.mortgage_rules')]
+ loop
+   if rel is not null then
+     execute format('create trigger package85 before insert on %s for each row execute function product.freeze_package85()',rel);
+   end if;
+ end loop;
+end;
+$package$;
 
 create function adjudication.guard_trace() returns trigger
 language plpgsql set search_path = pg_catalog as $$
