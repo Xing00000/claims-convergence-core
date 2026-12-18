@@ -8,7 +8,7 @@ PostgreSQL 16 · 312 張表 · 1316 個實體欄位 · 314 個明建索引 · 99
 
 本版適用個人壽險、團體壽險及人身保險附約。相較[通用版](./insurance_claims_v0_1_9.md)，省去財物標的、責任分攤、查勘定損及跨險種標的子型。兩份文件各自包含建表定義，請擇一在空白資料庫 建置。同名表的欄位及鍵可能不同，不能直接疊加。
 
-[641 筆逐案靜態反證](acceptance/v0_1_9/README.md)
+[641 筆給付情境](acceptance/claims.feature) · [靜態驗證程式](acceptance/verify.py) · [歷次報告與條款來源](https://github.com/Xing00000/claims-convergence-core/tree/8ccc311a23135f1a666e01eac5b5c225a049d3f2/acceptance/v0_1_9)
 
 ## BR-83　憑證、認列與停領的更正規則
 
