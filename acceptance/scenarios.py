@@ -204,6 +204,10 @@ def shared_limit(connect, name, db, registered, refs):
             (run, unit, rule, proof),
         )
         seed.execute(
+            "insert into claim.run_cover select %s,claim_id,contract_revision from claim.loss_cover where claim_id=%s",
+            (run, other),
+        )
+        seed.execute(
             """insert into adjudication.claim_decisions values(
                %s,4901,null,%s,now(),'APPROVED',null,'reviewer')""",
             (decision, run),

@@ -18,13 +18,23 @@ create table endorsements.requests (
  check((program is null)=(option_code is null)),
  check(program is null or operation='AMEND')
 );
+-- The base revision is an optimistic concurrency token. A retroactive
+-- endorsement reads the most recent effective segment at that token.
+create function endorsements.basis(k uuid,v integer,day date) returns jsonb
+ language plpgsql stable set search_path=pg_catalog as $$
+begin
+ return (select body from endorsements.inbox_v1 where origin='policy_admin' and topic='term'
+   and object_id=k and revision<=v and (body->>'effective_on')::date<=day
+ order by (body->>'effective_on')::date desc,revision desc limit 1);
+end;
+$$;
 -- A change of selection is bound to the prior terms and the exact signed option.
 create function endorsements.selection_hash(k uuid,v integer,day date,prog text,choice text)
  returns text language plpgsql stable security definer set search_path=pg_catalog set datestyle='ISO,YMD' as $$
 begin
  return (select encode(sha256(convert_to(jsonb_build_array('deductible-v1',k,v,day,
        b->>'terms_hash',o)::text,'UTF8')),'hex')
- from (select endorsements.fact('policy_admin','term',k,v) b) t,
+ from (select endorsements.basis(k,v,day) b) t,
  jsonb_array_elements(b->'options') o
  where o->>'program'=prog and o->>'option_code'=choice and b->'choices'->>prog<>choice);
 end;
@@ -38,11 +48,15 @@ begin
 end;
 $hash$;
 create function endorsements.change_v1() returns trigger language plpgsql security definer set search_path=pg_catalog as $$
-declare k uuid:=new.policy_id; old_doc jsonb:=endorsements.fact('policy_admin','term',k,new.base_revision);
+declare k uuid:=new.policy_id; old_doc jsonb:=endorsements.basis(k,new.base_revision,new.effective_on);
  previous text:=old_doc->>'status';
 begin
  if current_setting('transaction_isolation')<>'serializable'
-  or exists(select from endorsements.inbox_v1 where origin='policy_admin' and object_id=k and revision>new.base_revision)
+  or old_doc is null or new.base_revision is distinct from
+      (select max(revision) from endorsements.inbox_v1 where origin='policy_admin' and topic='term' and object_id=k)
+  or exists(select from endorsements.gaps where origin='policy_admin' and object_id=k)
+  or (new.operation<>'AMEND' and exists(select from endorsements.inbox_v1 where origin='policy_admin'
+      and object_id=k and (body->>'effective_on')::date>new.effective_on))
   or (new.operation='AMEND')<>(old_doc->>'terms_hash'<>new.terms_hash)
   or new.effective_on not between (old_doc->>'effective_on')::date and (old_doc->>'valid_until')::date
   or (new.operation='MATURE')<>(new.effective_on=(old_doc->>'valid_until')::date)
@@ -68,7 +82,7 @@ create function endorsements.propose() returns trigger language plpgsql security
  set datestyle='ISO,YMD' as $$
 declare prior jsonb; opt jsonb;
 begin
- prior:=endorsements.fact('policy_admin','term',new.policy_id,new.base_revision);
+ prior:=endorsements.basis(new.policy_id,new.base_revision,new.effective_on);
  select o into strict opt from jsonb_array_elements(prior->'options') o
  where o->>'program'=new.program and o->>'option_code'=new.option_code;
  insert into endorsements.outbox(topic,object_id,revision,body)

@@ -4,6 +4,7 @@ import argparse
 import re
 from pathlib import Path
 from ports_pg18 import ports
+from history_pg18 import history
 
 ROOT = Path(__file__).resolve().parent
 CORE = "insurance_claims_v0_1_9.md"
@@ -275,6 +276,7 @@ def build(profile, capabilities=None):
             + "\n"
             + ports("finance")
             + sql("ledger")
+            + history("finance")
             + "\ncommit;"
         )
     replay = blocks("claims_rule_engine_review.md")
@@ -287,6 +289,7 @@ def build(profile, capabilities=None):
             + body
             + "\n"
             + (ports(profile) if profile != "policy_admin" else "")
+            + history(profile)
             + "\ncommit;"
         )
     if profile != "claims":
@@ -309,6 +312,7 @@ def build(profile, capabilities=None):
             sql("receive"),
             sql("deductible_claims"),
             sql("release"),
+            history("claim"),
             (ROOT / "acceptance/verifier_grants.sql").read_text(),
             "commit;",
         ]

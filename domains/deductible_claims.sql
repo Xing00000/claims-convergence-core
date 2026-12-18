@@ -14,9 +14,19 @@ create function adjudication.anniversary(start_on date, day_on date) returns dat
  lateral (select (start_on+make_interval(years=>n))::date d) b
 $$;
 
+create view adjudication.deductible_inputs with (security_invoker=true) as
+ select r.run_id,r.review_unit_id,r.rule_version_id,r.basis_on,r.knowledge_at,h.claim_id,h.contract_revision
+ from adjudication.claim_calculations r join claim.run_cover h using(run_id)
+ union all
+ select null,u.review_unit_id,l.rule_version_id,l.loss_on,null,u.claim_id,l.contract_revision
+ from claim.claim_review_units u join claim.loss_cover l using(claim_id);
+
 create view adjudication.deductible_context with (security_invoker=true) as
  select r.run_id,c.policy_id,c.currency_code,u.review_unit_id,l.claim_id,l.coverage_id,l.subject_id,
-    l.loss_on,l.contract_revision,l.terms_hash,(initial.body->>'effective_on')::date inception,
+    l.loss_on,l.contract_revision,l.terms_hash,
+    l.recorded_at as adopted_at,m.received_at as term_received_at,
+    case o.priority when 'SECTION_FIRST' then s.section_rank else 0 end as first_rank,
+    s.section_rank,u.occurrence_ref,u.benefit_ref,(initial.body->>'effective_on')::date inception,
     l.valid_until,o as option_row,
     coalesce((m.body->'epochs'->>o.program)::int,1) epoch,
     case o.rate_basis when 'SUM_INSURED' then (b->>'sum_insured_minor')::bigint
@@ -27,16 +37,19 @@ create view adjudication.deductible_context with (security_invoker=true) as
       when 'TERM' then 'TERM' when 'UNIT' then u.review_unit_id::text
       when 'POLICY_YEAR' then (adjudication.anniversary((initial.body->>'effective_on')::date,l.loss_on)
                                    - date '2000-01-01')::text
-      when 'EVENT' then (
+      when 'EVENT' then case when r.run_id is null then (
+        select min(incident_id::text) from claim.review_unit_incidents where review_unit_id=u.review_unit_id
+         having count(*)=1) else (
        select min(v.incident_id::text) from adjudication.run_incidents i
          join claim.incident_revisions v using(revision_id)
          join claim.review_unit_incidents a on a.review_unit_id=r.review_unit_id and a.incident_id=v.incident_id
        where i.run_id=r.run_id and v.recorded_at<=r.knowledge_at
        having count(*)=1 and (select count(*) from adjudication.run_incidents where run_id=r.run_id)=1
         and (select count(*) from claim.review_unit_incidents where review_unit_id=r.review_unit_id)=1)
+      end
     end period_key
- from adjudication.claim_calculations r join claim.claim_review_units u using(review_unit_id)
- join claim.policy_claims c using(claim_id) join claim.loss_cover l using(claim_id)
+ from adjudication.deductible_inputs r join claim.claim_review_units u using(review_unit_id,claim_id)
+ join claim.policy_claims c using(claim_id) join claim.cover_adoptions l using(claim_id,contract_revision)
  join claim.inbox_v1 m on (m.origin,m.topic,m.object_id,m.revision)=('policy_admin','term',c.policy_id,l.contract_revision)
  join claim.inbox_v1 initial on (initial.origin,initial.topic,initial.object_id,initial.revision)=('policy_admin','term',c.policy_id,1)
  cross join lateral jsonb_array_elements(m.body->'schedule') b
@@ -112,7 +125,8 @@ create or replace view claim.v_deductible_units23 with (security_invoker=true) a
  join adjudication.deductible_runs d using(run_id);
 
 create view adjudication.deductible_results with (security_invoker=true) as
- select x.*,d.option_row,d.epoch,d.period_key,d.scope_id,d.base_minor,d.contract_revision,d.terms_hash,
+ select x.*,d.option_row,d.epoch,d.period_key,d.scope_id,d.base_minor,d.contract_revision,d.terms_hash,d.adopted_at,d.term_received_at,
+   d.first_rank,d.loss_on,d.section_rank,d.subject_id,d.occurrence_ref,d.claim_id,d.benefit_ref,
    power(0.1::numeric,(d.option_row).minor_digits::int) unit,
    b.withheld-a.withheld as withheld,b.share_reduction-a.share_reduction as share_reduction,
    b.limit_reduction-a.limit_reduction as limit_reduction,b.payable-a.payable as payable
@@ -183,13 +197,16 @@ end;
 $$;
 
 -- Include the actual adopted rule, evidence and ordering in independent RUN
--- approval. Existing contracts keep their exact envelope when no D1 is used.
+-- approval. Include the pinned adoption for every registered policy claim.
 alter function claim.envelope84(text,uuid,jsonb) rename to base_envelope84;
 create function claim.envelope84(kind text,k uuid,header jsonb) returns jsonb language plpgsql
- set search_path=pg_catalog set datestyle='ISO,YMD' as $$
+ set search_path=pg_catalog set datestyle='ISO,YMD' set timezone='UTC' as $$
 declare packet jsonb:=claim.base_envelope84(kind,k,header); extra jsonb;
 begin
  if kind='RUN' then
+  select to_jsonb(l) into extra from claim.run_cover h join claim.cover_adoptions l using(claim_id,contract_revision)
+    where h.run_id=k;
+  if found then packet:=packet||jsonb_build_object('adoption',extra); end if;
   select to_jsonb(x) into extra from adjudication.deductible_results x where x.run_id=k;
   if found then packet:=packet||jsonb_build_object('deductible',extra); end if;
  end if;
@@ -213,11 +230,11 @@ begin
   return;
  end if;
  if current_setting('transaction_isolation')<>'serializable' then raise exception 'Serializable deductible required'; end if;
- if not exists(select from claim.claim_review_units u join claim.loss_cover l using(claim_id)
-   join claim.policy_claims c using(claim_id) where u.review_unit_id=r.review_unit_id
+ if not exists(select from claim.claim_review_units u join claim.run_cover h using(claim_id) join claim.cover_adoptions l using(claim_id,contract_revision)
+   join claim.policy_claims c using(claim_id) where u.review_unit_id=r.review_unit_id and h.run_id=k
     and (u.subject_id,u.coverage_id,l.rule_version_id,l.loss_on)=(l.subject_id,l.coverage_id,r.rule_version_id,r.basis_on)
-    and not exists(select from claim.inbox_v1 m where m.origin='policy_admin' and m.topic='term'
-      and m.object_id=c.policy_id and m.revision>l.contract_revision and (m.body->>'effective_on')::date<=l.loss_on))
+    and l.contract_revision=(select m.revision from claim.as_of('policy_admin','term',c.policy_id,l.loss_on,'infinity') m)
+    and not exists(select from claim.gaps where origin='policy_admin' and topic='term' and object_id=c.policy_id))
  then raise exception 'Missing or stale deductible coverage'; end if;
  if denied then
   if exists(select from adjudication.deductible_runs where run_id=k)
@@ -242,7 +259,7 @@ end;
 $$;
 
 create function adjudication.guard_deductible_run() returns trigger language plpgsql set search_path=pg_catalog,product,adjudication,pg_temp as $$
-declare d claim_decisions; a uuid; prior_account uuid; pos bigint; last_pos bigint; latest timestamptz;
+declare d claim_decisions; a uuid; prior_account uuid; latest timestamptz;
 begin
  if tg_table_name='run_archives' then
   -- An empty zero run may still be denied. Sealing ANY non-denial requires D1.
@@ -253,7 +270,7 @@ begin
  end if;
  select * into strict d from adjudication.claim_decisions where decision_id=new.decision_id;
  perform adjudication.verify_deductible(d.run_id,d.decision_code='DENIED');
- select x.deductible_id,x.position_no into a,pos from adjudication.deductible_runs x where x.run_id=d.run_id;
+ select x.deductible_id into a from adjudication.deductible_runs x where x.run_id=d.run_id;
  select x.deductible_id into prior_account from adjudication.claim_decisions p
     join adjudication.deductible_runs x using(run_id) where p.decision_id=d.prior_decision_id;
  if a is not null then
@@ -280,16 +297,12 @@ begin
   if not exists(select from adjudication.run_archives h join adjudication.deductible_results x using(run_id)
     where h.run_id=d.run_id and d.cash_entitlement=x.payable*x.unit)
   then raise exception 'Deductible award differs from archive'; end if;
-  if prior_account is not null and a<>prior_account then raise exception 'Deductible scope changed'; end if;
  end if;
- a:=coalesce(a,prior_account);
- if a is null then return new; end if;
- select max(x.position_no),max(s.sealed_at) into last_pos,latest
+ if a is null and prior_account is null then return new; end if;
+ select max(s.sealed_at) into latest
  from adjudication.deductible_runs x join adjudication.claim_decisions p using(run_id)
- join adjudication.decision_seals s using(decision_id) where x.deductible_id=a;
- if not isfinite(new.sealed_at) or new.sealed_at<latest or pos is not null and pos<>coalesce(
-      (select position_no from adjudication.claim_decisions p join adjudication.deductible_runs x using(run_id)
-       where p.decision_id=d.prior_decision_id),coalesce(last_pos,0)+1)
+ join adjudication.decision_seals s using(decision_id) where x.deductible_id in (a,prior_account);
+ if not isfinite(new.sealed_at) or new.sealed_at<latest or new.sealed_at>clock_timestamp()
  then raise exception 'Invalid deductible posting order'; end if;
  return new;
 end;
@@ -305,25 +318,114 @@ create view adjudication.active_deductibles with (security_invoker=true) as
  where not exists(select from adjudication.claim_decisions newer join adjudication.decision_seals z using(decision_id)
     where newer.prior_decision_id=p.decision_id);
 
--- Replacements retain the original position. Later decisions that used the old
--- prefix must be replaced atomically, even if the current balance looks legal.
+-- Retain work after a new adoption until a replacement is actually sealed.
+create view adjudication.pending_reassessments with (security_invoker=true) as
+ select p.policy_id,h.claim_id,r.review_unit_id,x.decision_id,x.gross_minor,x.deductible_id,
+        h.contract_revision as sealed_revision,l.contract_revision as adopted_revision,
+        coalesce(g.required,l.contract_revision) as required_revision
+ from adjudication.active_deductibles x join claim.run_cover h using(run_id)
+ join adjudication.claim_calculations r using(run_id)
+ join claim.policy_claims p using(claim_id) join claim.loss_cover l using(claim_id)
+ left join claim.pending_adoptions g using(claim_id)
+ where h.contract_revision<>l.contract_revision or g.required is not null;
+
+-- One ordering relation for planning and the commit-time proof. Business
+-- identifiers break ties, never calculation UUIDs or local receipt order.
+create function adjudication.priority_key(d adjudication.deductible_context) returns text[]
+ language sql immutable strict set search_path=pg_catalog as $$
+ select array[lpad(d.first_rank::text,10,'0'),lpad((d.loss_on-date '4713-01-01 BC')::text,10,'0'),
+   lpad(d.section_rank::text,10,'0'),d.subject_id::text,d.occurrence_ref,d.claim_id::text,d.benefit_ref]
+$$;
+create view adjudication.ordered_deductibles with (security_invoker=true) as
+ select x.*,d.review_unit_id,adjudication.account_key(d) as account_key,
+   adjudication.priority_key(d) collate "C" as priority_key
+ from adjudication.active_deductibles x join adjudication.deductible_context d using(run_id);
+
 create function adjudication.check_deductible_prefix() returns trigger language plpgsql set search_path=pg_catalog as $$
 declare a uuid;
 begin
- select x.deductible_id into a from adjudication.claim_decisions d
- join adjudication.claim_decisions p on p.decision_id in (d.decision_id,d.prior_decision_id)
- join adjudication.deductible_runs x on x.run_id=p.run_id where d.decision_id=new.decision_id;
- if a is null then return null; end if;
- if exists(select from (
-     select prior_minor,position_no,lag(position_no) over w prev,
+ for a in select distinct x.deductible_id from adjudication.claim_decisions d
+  join adjudication.claim_decisions p on p.decision_id in (d.decision_id,d.prior_decision_id)
+  join adjudication.deductible_runs x on x.run_id=p.run_id where d.decision_id=new.decision_id
+ loop
+  if exists(select from (
+     select prior_minor,position_no,row_number() over w expected_pos,
       sum(gross_minor) over (w rows between unbounded preceding and 1 preceding) expected
-     from adjudication.active_deductibles where deductible_id=a window w as (order by position_no)
-   ) totals where prior_minor<>coalesce(expected,0) or position_no=prev)
- then raise exception 'Stale deductible prefix, replay affected decisions'; end if;
+     from adjudication.ordered_deductibles where deductible_id=a window w as (order by priority_key)
+   ) totals where prior_minor<>coalesce(expected,0) or position_no<>expected_pos)
+    or exists(select from adjudication.pending_reassessments where deductible_id=a)
+  then raise exception 'Stale deductible prefix, replay affected decisions'; end if;
+ end loop;
  return null;
 end;
 $$;
-create constraint trigger deductible_prefix after insert on adjudication.decision_seals
+create constraint trigger a_deductible_prefix after insert on adjudication.decision_seals
  deferrable initially deferred for each row execute function adjudication.check_deductible_prefix();
 
 set local search_path=public,pg_temp;
+
+-- Reconcile after the entire replacement set, including moves between scopes.
+create function adjudication.check_replay_pool() returns trigger language plpgsql set search_path=pg_catalog as $$
+begin
+ if exists(select from adjudication.pool_basis b join adjudication.claim_decisions d using(decision_id)
+    join adjudication.deductible_runs x using(run_id)
+    where b.decision_id=new.decision_id and adjudication.pool_used(b.policy_id,b.pool_id)>b.maximum)
+ then raise exception 'Shared contract limit exceeded'; end if;
+ return null;
+end;
+$$;
+create constraint trigger replay_pool after insert on adjudication.decision_seals
+ deferrable initially deferred for each row execute function adjudication.check_replay_pool();
+
+-- A replacement retires the entire previous award. Emit the net obligation
+-- change, even for a zero award. No bank transfer is implied by a seal.
+create function adjudication.publish_adjustment() returns trigger language plpgsql
+ security definer set search_path=pg_catalog set datestyle='ISO,YMD' set timezone='UTC' as $$
+declare v record; prior jsonb; n integer:=1; old_amount numeric:=0;
+begin
+ select c.review_unit_id,c.basis_on,l.contract_revision,p.currency_code,d.prior_decision_id,
+    coalesce(d.cash_entitlement,0) as amount into v
+ from adjudication.claim_decisions d join adjudication.claim_calculations c using(run_id)
+ join claim.run_cover l using(run_id) join claim.policy_claims p using(claim_id)
+ where d.decision_id=new.decision_id
+   and exists(select from product.deductible_options where rule_version_id=c.rule_version_id);
+ if not found then return new; end if;
+ select revision+1,body into n,prior from claim.outbox
+  where topic='adjustment' and object_id=v.review_unit_id order by revision desc limit 1;
+ if (prior->>'decision')::uuid is distinct from v.prior_decision_id
+ then raise exception 'Broken adjustment chain'; end if;
+ old_amount:=coalesce((prior->>'amount')::numeric,0);
+ insert into claim.outbox(topic,object_id,revision,body)
+ values('adjustment',v.review_unit_id,coalesce(n,1),jsonb_build_object(
+   'decision',new.decision_id,'previous',v.prior_decision_id,'loss_on',v.basis_on,
+   'contract_revision',v.contract_revision,'currency',v.currency_code,
+   'reversal',-old_amount,'amount',v.amount,'delta',v.amount-old_amount,'sealed_at',new.sealed_at));
+ return new;
+end;
+$$;
+revoke all on function adjudication.publish_adjustment() from public;
+create trigger send_adjustment after insert on adjudication.decision_seals
+ for each row execute function adjudication.publish_adjustment();
+
+-- Point-in-time audit of the three different heads: acknowledged, adopted,
+-- and actually adjudicated. Never join an old cutoff to today's latest run.
+create function claim.case_at(k uuid,day_on date,known_by timestamptz)
+ returns table(known_revision integer,adopted_revision integer,review_unit_id uuid,
+               sealed_revision integer,decision_id uuid,awarded numeric)
+ language sql stable strict set search_path=pg_catalog as $$
+ with adoption as (
+  select c.policy_id,l.claim_id,l.contract_revision from claim.cover_adoptions l
+    join claim.policy_claims c using(claim_id) where l.claim_id=k and l.loss_on=day_on
+    and l.recorded_at<=known_by order by l.contract_revision desc limit 1
+ ), awards as (
+  select distinct on (e.object_id) e.object_id,e.body
+  from claim.run_cover h join adjudication.claim_calculations r using(run_id)
+  join claim.outbox e on e.object_id=r.review_unit_id and e.topic='adjustment'
+  where h.claim_id=k and e.recorded_at<=known_by and (e.body->>'loss_on')::date=day_on
+  order by e.object_id,e.revision desc
+ )
+ select m.revision,a.contract_revision,w.object_id,(w.body->>'contract_revision')::int,
+    (w.body->>'decision')::uuid,(w.body->>'amount')::numeric
+ from adoption a cross join lateral claim.as_of('policy_admin','term',a.policy_id,day_on,known_by) m
+ left join awards w on true
+$$;

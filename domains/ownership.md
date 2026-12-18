@@ -52,7 +52,7 @@
 |本地|案件與事實沿革|claim|claim_deadlines claim_events claim_identities claim_item_assignments claim_links claim_numbers claim_reserve_lines claim_review_units claim_submissions claim_targets|
 |本地|案件與事實沿革|claim|claim_unit_assignments completeness_assessments coverage_assessments deadline_evidence death_finding_evidence death_findings document_requirements fact_changes fact_transactions functional_finding_evidence|
 |本地|案件與事實沿革|claim|functional_findings identity_evidence identity_review_evidence identity_reviews inbox incident_categories incident_links incident_parties incident_revisions incident_roles|
-|本地|案件與事實沿革|claim|incident_windows incidents item_evidence item_incidents item_parties item_review_units loss_cover member_eligibility member_eligibility_evidence policy_claims|
+|本地|案件與事實沿革|claim|incident_windows incidents item_evidence item_incidents item_parties item_review_units cover_adoptions run_cover member_eligibility member_eligibility_evidence policy_claims|
 |本地|案件與事實沿革|claim|replay_attempts requirement_assessments requirement_evidence reserve_authorities reserve_batches reserve_categories reserve_conversions reserve_denominations reserve_movements reserve_proposals|
 |本地|案件與事實沿革|claim|reserve_reversals reserve_rulings review_cases review_decisions review_evidence review_outcomes review_unit_claimants review_unit_events review_unit_incidents review_unit_scopes|
 |本地|案件與事實沿革|claim|revision_causes revision_evidence submission_items survival_check_evidence survival_checks|
@@ -71,8 +71,8 @@
 |本地|試算輸入與重播|adjudication|run_visibility|
 |本地|責任認定|liability|affected_parties claims_made_terms liability_demands liability_shares matter_claims mortgage_findings mortgage_proofs priority_settlements unit_demands|
 |本地|追償決定|recovery|claim_recoveries decision_recoveries recovery_applications recovery_releases recovery_sources|
-|本地|跨域投遞|claim|outbox inbox_v1|
-|外置|跨域投遞|finance|outbox inbox_v1|
+|本地|跨域投遞|claim|outbox inbox_v1 deliveries_v2 fact_times|
+|外置|跨域投遞|finance|outbox inbox_v1 deliveries_v2 fact_times|
 |外置|銀行撥款對帳|accounting|payment_postings|
 |投影|自負額商品選項及區段|product|deductible_options deductible_sections|
 |本地|核損與自負額累計順序|adjudication|deductible_runs|

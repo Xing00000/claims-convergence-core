@@ -9,14 +9,14 @@
 ```sql
 begin isolation level serializable;
 insert into catalog.deductible_sections values
- (:'rule','FIRE','CAT'),(:'rule','FLOOD','CAT');
+ (:'rule','FIRE','CAT',1),(:'rule','FLOOD','CAT',2);
 insert into catalog.deductible_options
- (rule_version_id,program,option_code,method,fixed_minor,rate_ppm,rate_basis,scope_kind,period_kind,minor_digits)
+ (rule_version_id,program,option_code,method,fixed_minor,rate_ppm,rate_basis,scope_kind,period_kind,minor_digits,priority)
 values
- (:'rule','CAT','FIX','FIXED',100000,null,null,'POLICY','POLICY_YEAR',0),
- (:'rule','CAT','RATE','RATE',null,100000,'LOSS','SUBJECT','EVENT',0),
- (:'rule','CAT','MAX','MAX',50000,100000,'LOSS','POLICY','EVENT',0),
- (:'rule','CAT','SITE','MAX',50000,100000,'LOSS','LOCATION','EVENT',0);
+ (:'rule','CAT','FIX','FIXED',100000,null,null,'POLICY','POLICY_YEAR',0,'LOSS_FIRST'),
+ (:'rule','CAT','RATE','RATE',null,100000,'LOSS','SUBJECT','EVENT',0,'LOSS_FIRST'),
+ (:'rule','CAT','MAX','MAX',50000,100000,'LOSS','POLICY','EVENT',0,'SECTION_FIRST'),
+ (:'rule','CAT','SITE','MAX',50000,100000,'LOSS','LOCATION','EVENT',0,'LOSS_FIRST');
 commit;
 ```
 
@@ -32,7 +32,8 @@ commit;
 |---|---|
 |共用範圍|POLICY 跨該組的區段與標的，SECTION 依保障區段，SUBJECT 依標的，LOCATION 依處所|
 |重算期間|EVENT 同一事故，POLICY_YEAR 以原始起保日為週年，CALENDAR_YEAR 曆年，TERM 本次契約期間，UNIT 單一審理單元|
-|順序|S 乘承保分攤比例 `share_ppm`，D 扣自負額，L 套該組給付上限 `limit_minor`。三步各一次，共六種排列。預設 SDL、分攤 100%、無組內上限|
+|跨案扣抵順位|選項的 priority 與區段的 section_rank 都要進入商品核准包。LOSS_FIRST 先事故日、再區段順位。SECTION_FIRST 先區段順位、再事故日。數字小者優先。同順位同日依標的識別、事故參照、案號、給付參照升序決勝。須保存穩定的業務識別，字串採 UTF-8 和 C 排序。|
+|單次理算順序|S 乘承保分攤比例 `share_ppm`，D 扣自負額，L 套該組給付上限 `limit_minor`。三步各一次，共六種排列。預設 SDL、分攤 100%、無組內上限|
 
 例子為核損 200 萬、分攤 60%、自負額 20 萬。SDL 給付 100 萬，DSL 給付 108 萬。同一份約定只接受其中一種。L 只限本組累計給付。保單跨組的共用限額及原有給付上限仍在外層獨立檢核，超額須重新理算。
 
@@ -58,12 +59,12 @@ EVENT 要求每個單元採用一筆已核對的事故版本，多單元可以�
 1. 完成事故日保障登錄、審理單元、核損證據、理算所採條件與事故版本。以最小單位整數傳入核損。理算建議金額、給付與帳戶扣抵沿用原本幣別的十進位主單位。
 2. 在 SERIALIZABLE 交易中，以 `Deductibles(db).adjust(run_id, coverage_term_id, evidence_id, gross_minor)` 寫入。資料庫推導帳戶，鍵包含保單、規則版本、組別、選項、該組起始版、共用範圍及期間。計算每筆前後的累計差額，由正核損扣除自負、分攤及限額減項。只有正扣抵建立 BR-37 的 SHARED_DEDUCTIBLE 負數行。零元核給仍可累計，拒賠不得消耗。相同 run 及相同輸入可重送。
 3. 以 `adjudication.deductible_results` 查閱公式、採用版本、證據、順位、前額和各項差額。驗算方獨立核對 RUN 封存包，再依原有流程審批。開啟 loss 能力的財產標的，另須逐筆附 decision_losses 和 loss_assessment_evidence。核損合計、事故、物件和證據必須一致。
-4. 新案按首次封存順位分配扣抵。過期順位或前額須重讀，修改已核准內容要使用新的 run 及核准。遇 40001 或 40P01 重試完整交易，回覆遺失時先查是否已封存。不得覆寫舊核定或直接更新餘額。
-5. 重審沿用原順位。從 `adjudication.active_deductibles` 按帳戶、順位重建後續各筆的前額，用轉接器的 `record` 傳入計畫中的新前額，逐筆核准後在同一交易封存替代決定。提交時再驗整組。原核損 30 萬改為 20 萬後，第二筆要從賠 47 萬改為 48 萬，合計賠 63 萬。只換第一筆會回滾。可由 `claim.v_deductible_history` 查歷史扣抵及取代時間。
+4. 新案與重審都依已核准的商品順位重建累計。使用 [replay](services/convergence.py) 計畫每案金額及前額，審核後使用 [post](services/pg_deductibles.py) 整批封存。反向送入 FLOOD、FIRE 依然核給 47 萬、25 萬。按事故日優先的年度定額 10 萬，早案損失 8 萬、晚案 7 萬，早案賠 0、晚案賠 5 萬。
+5. 原核損 30 萬改為 20 萬後，第二案要從賠 47 萬改為 48 萬，合計賠 63 萬。只換第一案會回滾。可由 `claim.v_deductible_history` 查扣抵和取代時間，另見[同案再採信、舊新帳戶沖回及差額](TEMPORAL.md)。
 6. [驗收腳本](acceptance/deductibles.py) 用實際查核、估損、理算、核准與封存命令執行上述流程。執行 `python acceptance/boundaries.py` 可在同庫與分庫重現，另核對 17,568 組金額與順序。使用合成證據與測試商品，無外部銀行及真實保戶資料。
 
 ## 導入前需要確認的約定
 
-本版的契變只允許改選原商品已核准且既有估值足夠的選項。改選從生效版另開該組累計，往後改回原方案也另開。其他組及一般契變沿用原帳。範例費率不因改選而改變。跨方案結轉、補退費、追溯批改、跨幣別、依時間長度免賠、累進事故次數及多層自負額疊加尚需各自的契約與測試。
+本版的契變只允許改選原商品已核准且既有估值足夠的選項。改選從生效版另開該組累計，往後改回原方案也另開。其他組及一般契變沿用原帳。範例費率不因改選而改變。跨方案結轉、補退費、跨幣別、依時間長度免賠、累進事故次數及多層自負額疊加尚需各自的契約與測試。
 
 理賠依已收到的契約判斷。新增更早生效的版本會阻擋尚未封存的過期計算，已封存案件須走重審。事故真實性、估損憑證及商品適法性仍由授權人員或外部服務確認。此建庫器針對空庫。舊資料切換前要核對累計範圍、既有扣抵、起始順位、歷史規則及封存包。

@@ -22,6 +22,7 @@ create table reinsurance.receipts (
  remittance_id uuid not null unique,
  amount numeric not null,
  currency text not null,
+ received_on date not null check(isfinite(received_on)),
  primary key(request_id,cedent_id),
  foreign key(request_id,cedent_id) references reinsurance.recoverables
 );
@@ -29,6 +30,7 @@ create function reinsurance.reconcile() returns trigger language plpgsql set sea
 begin
  if not exists(select from reinsurance.recoverables where request_id=new.request_id
      and cedent_id=new.cedent_id and amount=new.amount and currency=new.currency)
+   or new.received_on<(reinsurance.fact('finance','paid',new.request_id)->>'paid_on')::date
  then raise exception 'Reinsurance remittance mismatch'; end if;
  return new;
 end;

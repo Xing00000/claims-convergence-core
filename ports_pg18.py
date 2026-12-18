@@ -16,6 +16,7 @@ ROUTES = {
     ),
     "endorsements": ("policy_admin.term", "underwriting.amended"),
     "claim": ("policy_admin.term",),
+    "finance": ("claim.adjustment", "claim.principal"),
     "reinsurance": ("policy_admin.term", "finance.paid", "claim.request"),
 }
 OWNERS = set(ROUTES) | {item.split(".")[0] for links in ROUTES.values() for item in links}

@@ -66,7 +66,7 @@ begin
   then raise exception 'Invalid collection, sequence or reversal'; end if;
   if exists(select from billing.collections where application_id=k) then
     insert into billing.outbox(topic,object_id,revision,body)
-     select 'premium',k,1+count(*),jsonb_build_object('balance',collected+new.amount,'movement',new.movement_id,
+     select 'premium',k,1+count(*),jsonb_build_object('balance',collected+new.amount,'movement',new.movement_id,'paid_on',new.value_on,
        'status',case when collected+new.amount=total then 'RESTORED' else 'SHORTFALL' end)
       from billing.outbox where object_id=k and topic='premium';
   end if;

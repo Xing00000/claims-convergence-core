@@ -5,7 +5,7 @@ The sample uses a single prepaid term, integer premium minor units and [start,en
 
 from dataclasses import dataclass, replace
 from datetime import date
-from decimal import Decimal, ROUND_HALF_UP, localcontext
+from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import Protocol
 from uuid import UUID
 
@@ -230,7 +230,13 @@ def changed(prior: Version, cmd: Change) -> Version:
 def apply(book: Contracts, cmd: Change) -> Version:
     states = book.history(cmd.policy_id)
     require(1 <= cmd.base_revision <= len(states), "missing policy revision")
-    state = changed(states[cmd.base_revision - 1], cmd)
+    history = states[: cmd.base_revision]
+    eligible = [v for v in history if v.effective_on <= cmd.effective_on]
+    require(
+        eligible and (len(eligible) == len(history) or cmd.operation == "AMEND"), "invalid transition"
+    )
+    basis = max(eligible, key=lambda v: (v.effective_on, v.revision))
+    state = changed(replace(basis, revision=cmd.base_revision), cmd)
     if len(states) > cmd.base_revision:
         require(states[cmd.base_revision] == state, "conflicting amendment")
     else:
@@ -239,7 +245,10 @@ def apply(book: Contracts, cmd: Change) -> Version:
 
 
 def coverage_at(book: Contracts, policy_id, loss_on) -> Version:
-    versions = [v for v in book.history(policy_id) if v.effective_on <= loss_on]
+    versions = sorted(
+        (v for v in book.history(policy_id) if v.effective_on <= loss_on),
+        key=lambda v: (v.effective_on, v.revision),
+    )
     require(
         versions and versions[-1].status == "ACTIVE" and loss_on < versions[-1].valid_until,
         "no active coverage at loss",
@@ -279,6 +288,7 @@ class Remittance:
     remittance_id: UUID
     amount: Decimal
     currency: str
+    received_on: date
 
 
 @dataclass(frozen=True)

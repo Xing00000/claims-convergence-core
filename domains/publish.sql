@@ -84,7 +84,7 @@ begin
  insert into catalog.outbox(topic,object_id,revision,body)
  values('offer',new.object_id,new.revision,jsonb_build_object(
  'state',new.payload->>'event','product',new.payload#>>'{package,catalog.benefit_rules,0,product_ref}',
- 'from',contract->'valid_from','until',contract->'valid_until',
+ 'from',coalesce(contract->'valid_from',to_jsonb((clock_timestamp() at time zone 'UTC')::date)),'until',contract->'valid_until',
  'options',coalesce(nullif(new.payload#>'{package,catalog.deductible_options}','null'),'[]'::jsonb),
  'programs',coalesce(nullif(new.payload#>'{package,catalog.deductible_sections}','null'),'[]'::jsonb),
  'unit_price',contract->'unit_price','currency',contract->'price_currency',

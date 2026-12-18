@@ -26,8 +26,12 @@ begin
  if new.revision=1 then
   if new.status<>'ACTIVE' or new.command_id<>new.application_id then raise exception 'Invalid issue'; end if;
  else
-  select * into prev from policy_admin.versions where policy_id=new.policy_id and revision=new.revision-1;
-  if not found or prev.status not in ('ACTIVE','LAPSED') or prev.effective_on>new.effective_on
+  select * into prev from policy_admin.versions where policy_id=new.policy_id
+    and effective_on<=new.effective_on order by effective_on desc,revision desc limit 1;
+  if not found or prev.status not in ('ACTIVE','LAPSED') or
+    new.revision<>(select max(revision)+1 from policy_admin.versions where policy_id=new.policy_id)
+    or (not (new.status='ACTIVE' and prev.status='ACTIVE') and exists(
+       select from policy_admin.versions where policy_id=new.policy_id and effective_on>new.effective_on))
     or (prev.application_id,prev.coverage_id,prev.rule_id,prev.currency,prev.valid_until)
         is distinct from (new.application_id,new.coverage_id,new.rule_id,new.currency,new.valid_until)
     or (new.status='MATURED')<>(new.effective_on=new.valid_until)
@@ -90,6 +94,7 @@ begin
     or (new.effective_on,new.valid_until,new.currency,new.terms_hash,new.rule_id)
        is distinct from ((q->>'valid_from')::date,(q->>'valid_until')::date,q->>'currency',q->>'terms_hash',(q->>'rule_id')::uuid)
     or offer->>'terms_hash' is distinct from new.terms_hash
+    or exists(select from policy_admin.gaps where origin='billing' and object_id=k)
     or exists(select from policy_admin.inbox_v1 where (origin='catalog' and object_id=new.rule_id
                or origin='billing' and object_id=k) and revision>1)
     or not exists(select from jsonb_array_elements(doc->'schedule') b where (b->>'coverage_id')::uuid=new.coverage_id and b->>'kind'='BASE')
@@ -108,7 +113,8 @@ begin
        is distinct from (new.policy_id,new.revision-1,new.effective_on,new.terms_hash,new.status)
   then raise exception 'Unapproved policy transition'; end if;
   select body into strict prev from policy_admin.outbox where topic='term' and object_id=new.policy_id
-      and revision=new.revision-1;
+      and revision<new.revision and (body->>'effective_on')::date<=new.effective_on
+      order by (body->>'effective_on')::date desc,revision desc limit 1;
   choices:=prev->'choices';
   epochs:=prev->'epochs';
   options:=prev->'options';
