@@ -6,7 +6,7 @@ PostgreSQL 16 · 373 張表 · 1534 個實體欄位 · 386 個明建索引 · 11
 
 [通用費用及分攤](#expense82) · [給付受領與反查](#recipients) · [實測後修訂](#retest) · [受益比例與請款](#rights-requests) · [本版修正與反證](#pc18) · [領域與選配](#domains17) · [最小化推導](#minimal16) · [收斂與反證](#audit15) · [理算、分配與付款](#money14) · [實際條款反推](#corpus13) · [保單、條款與保額](#contract12) · [多次認定與差額給付](#history11) · [保險專業詞彙](#terms) · [通用更新鎖](#locking) · [憑據串接](#evidence) · [保險標的](#subjects) · [給付範圍](#rules) · [組織與團險](#org) · [中英表名對照](#table-index) · [關係圖](#erd) · [逐欄字典](#fields) · [正規化](#fd) · [驗收案例](#checks) · [完整 DDL](#ddl)
 
-[641 筆逐案靜態反證](acceptance/v0_1_9/README.md)
+[641 筆給付情境](acceptance/claims.feature) · [靜態驗證程式](acceptance/verify.py) · [歷次報告與條款來源](https://github.com/Xing00000/claims-convergence-core/tree/8ccc311a23135f1a666e01eac5b5c225a049d3f2/acceptance/v0_1_9)
 
 ## BR-83　憑證、認列與停領的更正規則
 

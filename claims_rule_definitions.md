@@ -2,7 +2,7 @@
 
 本版擴充集合運算、共用子規則及批註覆寫。相容於 v0.1.9 [通用核心](./insurance_claims_v0_1_9.md)及[壽險精簡核心](./life_claims_simple_v0_1_9.md)。範例模型的內容版次獨立管理。執行紀錄另見[執行來源及重播](./claims_rule_engine_review.md)。
 
-**BR-83 核對**　實支按申請項目及分攤鍵採用，原幣控額後逐行轉案件幣。受領停領不改變給付權利。壽險版須按判準指定查驗時點。詳見[逐案靜態反證](acceptance/v0_1_9/README.md)。
+**BR-83 核對**　實支按申請項目及分攤鍵採用，原幣控額後逐行轉案件幣。受領停領不改變給付權利。壽險版須按判準指定查驗時點。詳見[逐案靜態反證](acceptance/claims.feature)。
 
 **通用費用（BR-82）**　[通用版](./insurance_claims_v0_1_9.md#expense82)與[壽險版](./life_claims_simple_v0_1_9.md#expense82)共用憑證、費用行及分攤序號。規則輸入 `self_paid` 表示依證據核實的自付額，不可直接代入原列金額 `line_amount`。需要逐筆就醫的規則在核心 `rule_fact_inputs` 指定 `expense_encounters` 且 `allow_absence=false`。重播使用封存的版本與分攤鍵。
 
