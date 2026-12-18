@@ -1,6 +1,8 @@
-# 理賠規則定義 ERD｜v0.1.7
+# 理賠規則定義 ERD｜v0.1.8
 
-本版擴充集合運算、共用子規則及批註覆寫。相容於 v0.1.7 [通用核心](./insurance_claims_v0_1_7.md)及[壽險精簡核心](./life_claims_simple_v0_1_7.md)。範例模型的內容版次獨立管理。執行紀錄另見[執行來源及重播](./claims_rule_engine_review.md)。
+本版擴充集合運算、共用子規則及批註覆寫。相容於 v0.1.8 [通用核心](./insurance_claims_v0_1_8.md)及[壽險精簡核心](./life_claims_simple_v0_1_8.md)。範例模型的內容版次獨立管理。執行紀錄另見[執行來源及重播](./claims_rule_engine_review.md)。
+
+**受領指定（BR-81）**　規則引擎保留給付認定及理算依據。分配封存後，由理賠端另行核定實際收款人。代領人更換沿用原核賠與分配，依受領明細鍵追查原付款。詳見[通用版](./insurance_claims_v0_1_8.md#recipients)及[壽險版](./life_claims_simple_v0_1_8.md#recipients)。
 
 本版採 CORE-2 規則語言。共 15 張規則定義表，4 張為集合、呼叫與覆寫擴充。
 
@@ -491,7 +493,7 @@ erDiagram
 <a id="sql"></a>
 ## 5　PostgreSQL 16 完整定義及範例資料
 
-搭配 v0.1.7 通用或壽險精簡版任一核心。依賴既有 product.benefit_types、product.benefit_rules 和 product.clause_versions。下列第一段建立定義表。第二段是可讀回的完整範例模型，假設已存在 INPATIENT 給付類別，批註範例的 modifier_id 亦須先對應實際批註版本。外部鍵不存在時請將展示鍵改為測試目錄中的對應鍵。第三段示範綁定，目標核心規則版本須已建妥。
+搭配 v0.1.8 通用或壽險精簡版任一核心。依賴既有 product.benefit_types、product.benefit_rules 和 product.clause_versions。下列第一段建立定義表。第二段是可讀回的完整範例模型，假設已存在 INPATIENT 給付類別，批註範例的 modifier_id 亦須先對應實際批註版本。外部鍵不存在時請將展示鍵改為測試目錄中的對應鍵。第三段示範綁定，目標核心規則版本須已建妥。
 
 ```sql
 create schema rules;

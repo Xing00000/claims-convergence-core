@@ -1,8 +1,12 @@
-# 理賠規則引擎 ERD 與資料字典｜v0.1.7 條款反驗修正版
+# 理賠規則引擎 ERD 與資料字典｜v0.1.8 條款反驗修正版
 
-**適用範圍**　這是兩版核心共用的規則來源與重播擴充設計。搭配 v0.1.7 的 [通用版](./insurance_claims_v0_1_7.md)及[壽險精簡版](./life_claims_simple_v0_1_7.md)。規則內容由[規則定義](./claims_rule_definitions.md)管理。文中固定行號連結指向 PR #28 的歷史基線。以下含本次擴充的完整 DDL，須搭配一份基線。本文未部署資料庫或發布規則。
+**適用範圍**　這是兩版核心共用的規則來源與重播擴充設計。搭配 v0.1.8 的 [通用版](./insurance_claims_v0_1_8.md)及[壽險精簡版](./life_claims_simple_v0_1_8.md)。規則內容由[規則定義](./claims_rule_definitions.md)管理。文中固定行號連結指向 PR #28 的歷史基線。以下含本次擴充的完整 DDL，須搭配一份基線。本文未部署資料庫或發布規則。
+
+**受領指定（BR-81）**　規則引擎保留給付認定及理算依據。分配封存後，由理賠端另行核定實際收款人。代領人更換沿用原核賠與分配，依受領明細鍵追查原付款。詳見[通用版](./insurance_claims_v0_1_8.md#recipients)及[壽險版](./life_claims_simple_v0_1_8.md#recipients)。
 
 [設計範圍](#design) · [條款反驗](#cases) · [關聯圖](#diagrams) · [逐欄字典](#dictionary) · [正規化](#normal) · [封存與追查](#review) · [擴充 DDL](#ddl) · [驗證](#checks)
+
+**核心修訂 BR-75、79、80**　給付規則發布前須建立核心的 `product.award_requirements`，純計息規則不要求給付約束。核心與擴充需同時更新。一般發布以資料庫時鐘為準，受控移轉依核心的 `claim.record_time79` 保留原始登錄時刻。不存在的批次使用明確的業務錯誤。
 
 <a id="design"></a>
 ## 1　設計範圍與決策
@@ -867,7 +871,7 @@ erDiagram
 |退匯與利息重現|決定是否起息、歸責、利率、天數|銀行退回日、系統登錄時刻分開，利息計算須固定採用的退匯行|[payment_returns](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L17149-L17172) 與 [late_interest_calculations](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L15785-L15796) 採本稿計息來源表，舊檢核待整合。|
 |未申請額度占用|判斷哪項權利、何時占用多少|保留轉入過帳的分攤數量、同帳戶及上限，防重複釋放|[check_holds13](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L19426-L19452) 要核對逐筆沖抵。不可僅檢查存在正額過帳。|
 
-### v0.1.7 切換清單
+### v0.1.8 切換清單
 
 |物件|目前行為與改造方向|
 |---|---|
@@ -1565,13 +1569,19 @@ begin
  if tg_op <> 'INSERT' then raise exception 'Append only: %',tg_table_name; end if;
  if tg_table_name='rule_release_events' then
    perform 1 from product.calculation_rule_versions where rule_version_id=new.rule_version_id for update;
-   new.recorded_at:=clock_timestamp();
+   new.recorded_at:=claim.record_time79(new.recorded_at);
+   if new.event_kind='PUBLISH' and (
+     not exists(select 1 from product.calculation_rule_versions v
+       where v.rule_version_id=new.rule_version_id and v.recorded_at<=new.recorded_at)
+     or (exists(select 1 from product.benefit_rules b where b.rule_version_id=new.rule_version_id)
+       and not exists(select 1 from product.award_requirements a where a.rule_version_id=new.rule_version_id)))
+   then raise exception 'RULE75: register award requirements and rule version before release'; end if;
    if not exists(select from evidence.evidence_records e where e.evidence_id=new.evidence_id
      and e.received_at<=new.recorded_at)
     or (new.event_kind='WITHDRAW' and not exists(select from product.rule_release_events e
        where e.rule_version_id=new.rule_version_id and e.event_kind='PUBLISH' and e.recorded_at<new.recorded_at))
    then raise exception 'Invalid release evidence or sequence'; end if;
- elsif tg_table_name='rule_benefit_inputs' then
+ elsif tg_table_name in ('rule_benefit_inputs','benefit_rules','award_requirements') then
    perform 1 from product.calculation_rule_versions where rule_version_id=new.rule_version_id for update;
    if exists(select from product.rule_release_events where rule_version_id=new.rule_version_id)
    then raise exception 'Published inputs are immutable'; end if;
@@ -1599,7 +1609,8 @@ begin
    if exists(select from settlement.late_interest_decisions where calculation_id=new.calculation_id)
    then raise exception 'Interest already decided'; end if;
  elsif tg_table_name='run_archives' then
-   select * into strict r from adjudication.claim_calculations where run_id=new.run_id for update;
+   select * into r from adjudication.claim_calculations where run_id=new.run_id for update;
+   if not found then raise exception 'RULE79: unknown calculation run %',new.run_id; end if;
    if not exists(select from product.calculation_rule_versions g where g.rule_version_id=r.rule_version_id
        and g.recorded_at<=r.knowledge_at and g.valid_from<=r.basis_on and (g.valid_until is null or r.basis_on<g.valid_until))
     or not exists(select from product.rule_release_events e where e.rule_version_id=r.rule_version_id
@@ -1612,6 +1623,7 @@ begin
    then raise exception 'Invalid release or input archive'; end if;
  elsif tg_table_name like 'run_%' then
    perform 1 from adjudication.claim_calculations where run_id=new.run_id for update;
+   if not found then raise exception 'RULE79: unknown calculation run %',new.run_id; end if;
    if exists(select from adjudication.run_archives where run_id=new.run_id)
    then raise exception 'Run already archived'; end if;
  end if;
@@ -1619,6 +1631,8 @@ begin
 end;
 $$;
 
+create trigger trace_guard before insert on product.benefit_rules for each row execute function adjudication.guard_trace();
+create trigger trace_guard before insert on product.award_requirements for each row execute function adjudication.guard_trace();
 create trigger trace_guard before insert or update or delete on product.rule_release_events for each row execute function adjudication.guard_trace();
 
 create trigger trace_guard before insert or update or delete on product.rule_benefit_inputs for each row execute function adjudication.guard_trace();
@@ -1681,6 +1695,27 @@ end;
 $$;
 create constraint trigger trace_holds after insert on adjudication.limit_hold_events
  deferrable initially deferred for each row execute function adjudication.guard_hold_totals();
+
+create trigger deny_truncate before truncate on product.rule_release_events for each statement execute function claim.deny_truncate80();
+create trigger deny_truncate before truncate on product.rule_benefit_inputs for each statement execute function claim.deny_truncate80();
+create trigger deny_truncate before truncate on policy.benefit_input_bindings for each statement execute function claim.deny_truncate80();
+create trigger deny_truncate before truncate on adjudication.decision_covered_items for each statement execute function claim.deny_truncate80();
+create trigger deny_truncate before truncate on adjudication.other_coverage_versions for each statement execute function claim.deny_truncate80();
+create trigger deny_truncate before truncate on payment.receipt_versions for each statement execute function claim.deny_truncate80();
+create trigger deny_truncate before truncate on payment.receipt_payout_lines for each statement execute function claim.deny_truncate80();
+create trigger deny_truncate before truncate on payment.receipt_evidence for each statement execute function claim.deny_truncate80();
+create trigger deny_truncate before truncate on adjudication.run_check_scopes for each statement execute function claim.deny_truncate80();
+create trigger deny_truncate before truncate on adjudication.run_benefit_sources for each statement execute function claim.deny_truncate80();
+create trigger deny_truncate before truncate on adjudication.run_covered_items for each statement execute function claim.deny_truncate80();
+create trigger deny_truncate before truncate on adjudication.run_received_amounts for each statement execute function claim.deny_truncate80();
+create trigger deny_truncate before truncate on adjudication.run_other_coverages for each statement execute function claim.deny_truncate80();
+create trigger deny_truncate before truncate on adjudication.run_amount_movements for each statement execute function claim.deny_truncate80();
+create trigger deny_truncate before truncate on adjudication.run_scope_facts for each statement execute function claim.deny_truncate80();
+create trigger deny_truncate before truncate on adjudication.run_hold_inputs for each statement execute function claim.deny_truncate80();
+create trigger deny_truncate before truncate on adjudication.run_posting_inputs for each statement execute function claim.deny_truncate80();
+create trigger deny_truncate before truncate on settlement.interest_archives for each statement execute function claim.deny_truncate80();
+create trigger deny_truncate before truncate on settlement.interest_payment_sources for each statement execute function claim.deny_truncate80();
+create trigger deny_truncate before truncate on settlement.interest_return_sources for each statement execute function claim.deny_truncate80();
 ```
 
 
