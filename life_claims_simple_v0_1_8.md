@@ -1,12 +1,47 @@
 # 壽險理賠資料模型精簡版 v0.1.8
 
-PostgreSQL 16 · 312 張表 · 1303 個實體欄位 · 312 個明建索引 · 98 個檢視表
+PostgreSQL 16 · 312 張表 · 1305 個實體欄位 · 312 個明建索引 · 99 個檢視表
 
 以上統計限理賠庫。獨立財務參考庫另有 6 張表。
 
-[給付受領與反查](#recipients) · [實測後修訂](#retest) · [受益比例與請款](#rights-requests) · [本版修正與反證](#pc18) · [領域與選配](#domains17) · [最小化推導](#minimal16) · [收斂與反證](#audit15) · [理算、分配與付款](#money14) · [實際條款反推](#corpus13) · [保單、條款與保額](#contract12) · [多次認定與差額給付](#history11) · [保險專業詞彙](#terms) · [給付流程](#flow) · [組織與團險](#org) · [中英表名對照](#table-index) · [關係圖](#erd) · [逐欄字典](#dictionary) · [正規化](#normal) · [驗收案例](#cases) · [完整建置 DDL](#ddl)
+[通用費用及分攤](#expense82) · [給付受領與反查](#recipients) · [實測後修訂](#retest) · [受益比例與請款](#rights-requests) · [本版修正與反證](#pc18) · [領域與選配](#domains17) · [最小化推導](#minimal16) · [收斂與反證](#audit15) · [理算、分配與付款](#money14) · [實際條款反推](#corpus13) · [保單、條款與保額](#contract12) · [多次認定與差額給付](#history11) · [保險專業詞彙](#terms) · [給付流程](#flow) · [組織與團險](#org) · [中英表名對照](#table-index) · [關係圖](#erd) · [逐欄字典](#dictionary) · [正規化](#normal) · [驗收案例](#cases) · [完整建置 DDL](#ddl)
 
 本版適用個人壽險、團體壽險及人身保險附約。相較[通用版](./insurance_claims_v0_1_8.md)，省去財物標的、責任分攤、查勘定損及跨險種標的子型。兩份文件各自包含建表定義，請擇一在空白資料庫 建置。同名表的欄位及鍵可能不同，不能直接疊加。
+
+<a id="expense82"></a>
+
+## BR-82　通用費用憑證與逐項認列
+
+收據、發票、付款證明及明細清單的種類由共用的 `evidence_types` 管理。開立者可以是自然人或組織。車輛拖吊、喪葬、住宿和住院費共用同一套憑證與費用行。就醫類別由就醫事實提供。
+
+[關係圖](#fig-16) · [欄位字典](#dict-16) · [鍵與相依](#nf-16) · [理算認列](#tbl-run_expenses) · [完整 DDL](#ddl)
+
+```mermaid
+flowchart TD
+ E["多份原件與證據"] --> V["憑證版本與來源"]
+ V --> D["費用憑證 expense_documents"]
+ D --> L["原件費用行 expense_lines"]
+ I["申請項目"] --> J["申請費用 item_expenses"]
+ J --> L
+ L --> S["原幣分攤 expense_allocations"]
+ S -. "適用時" .-> M["就醫或其他專屬事實"]
+ S --> R["各審理單元逐次認列 run_expenses"]
+ R --> C["核賠決定"]
+```
+
+1. **建檔**　使用穩定的內部 `receipt_ref`，相同原件跨申請沿用原鍵。外部票號由來源系統與版本辨識，不能單獨作全域鍵。先登 `fact_changes` 和一至多筆 `change_sources`，再寫 `h_expense_documents`。同一來源可以佐證不同費用。`evidence.v_expense_evidence` 逐版逐份列出來源，用 `change_id` 取回理算時採用的版本。加總費用前先按費用行去重。原件真偽及跨來源重複由受理服務查證。
+2. **分攤**　原件每行只登一次 `line_amount`。申請項目透過 `item_expenses` 共用原行。按實際用途給行內序號 `split_no`，未拆分也登一筆。分攤總和不可超出原行。估價、已發生費用、已支付金額及條款認列額各有不同意義。證明實付的原件另連來源，不能用票面金額推定實付。
+3. **就醫**　每筆分攤最多連一次就醫。同一行跨兩次住院時分兩筆，按各自金額連結。醫療商品要求逐筆就醫時，在 `rule_fact_inputs` 將 `expense_encounters` 設為不可缺。原件註記可保留供核對，未配對的行不能據此推定住院。一般費用無須建立就醫。停用 medical 保留通用費用、純實支及同池檢查。其他保險逐筆扣抵由 coordination 控制。
+4. **理算**　以 `receipt_ref, line_no, split_no` 定位分攤。封存前在同一採用日綁定憑證、原行、申請行關聯與審理單元關聯的版本，同步保存採用證據。分攤金額是當次認列上限，同一契約費用池合併核對最新有效認列。不同池是否互抵由條款協調規則決定。直接認列限憑證與案件同幣，外幣憑證可以登錄，缺乏可核驗的逐筆換匯資料時停止自動認列。
+5. **更正與移轉**　新增異動保留舊版，依 `run_fact_changes` 回放，透過 `v_impacted_units23` 清查已採用與關聯申請。分攤僅追加，原行改低至不足以涵蓋既有分攤時，須換發新行並先清理原認列及重複給付風險。舊資料逐筆核實開立者、日期、原列金額、分攤和對應就醫。不得直接把舊自付額當作票面金額。這份 DDL 適用新建庫。
+
+|反證案例|預期|
+|---|---|
+|停用醫療，喪葬費一行 30,000，兩項申請共用|可以逐項認列。同池 20,000 加 15,000 超額，應拒絕|
+|一行 8,000 分兩段住院 5,000 與 3,000|各段獨立。第二段認列 3,001 應拒絕。就醫關聯未齊時禁止核付要求該關聯的商品|
+|一張單附發票和付款證明|來源兩列、費用一行。憑證版本缺採用證據時拒絕封存|
+|非醫療費用套用另一案件的申請行|審理單元與申請行不符，拒絕封存|
+|更正原行後查舊決定|採用原版本，另列出需重審的單元，保留原決定及支付歷程|
 
 <a id="recipients"></a>
 
@@ -465,7 +500,7 @@ B2 申訴改判時，新增 B2 認定與理算，沿用 B1，透過 prior_decisi
 |D1　首次他保給付|先登外部給付與憑證，按收據行登 other_payment_expenses。以 OTHER 和 payment_id 查 v_impacted_units23，涵蓋曾引用該費用的理算、申請行及其下游，未命中則查 v_unrouted23。部分命中仍須核對未配對行。由 [other_payment_reviews](#tbl-other_payment_reviews) 連回原決定。與 CHANGE 同時存在時 v_review_deltas22 仍每次複查一列。|
 |D2　同一手術更正|同一交易先寫 fact_changes、change_sources，再按 change_id 寫 procedure_encounters 及 procedure_sites，最後寫 h_procedures。延後外鍵檢查到提交，版本完成後禁止補行。每版寫完整部位集合。原 procedure_id 不變，從 run_fact_changes 回查當次版本。修正場次或撤除側別都須另建版本。|
 |D3　部分退匯|原付款保留。部分退匯只重開涉及的審理單元，未退回的其他分配不重開。整筆退匯可沿用 payout_reversals。逐次則同交易寫 [payment_returns](#tbl-payment_returns) 與 payment_return_lines，每次使用不同銀行憑證。兩途徑互斥。v_payment_parts 的一筆付款分配現在可能有多行，歷史查詢按實付日與各次退回日切分，當前淨額只加總 reversed_on 為空者。RETURN 以 return_id 追查受影響項目及利息。|
-|D4　同費用扣抵|先登 run_expenses 與 run_other_payments，再寫 [run_payment_expenses](#tbl-run_payment_expenses)。兩端以同一收據行連接，按就醫段保存收據原幣、他保原幣及案件幣。封存核對各幣上限及合計。同幣必須相等，異幣匯率、精度與換算仍須核實採用的匯兌證據。非費用型給付且沒有費用列時不要求虛構收據。|
+|D4　同費用扣抵|先登 run_expenses 與 run_other_payments，再寫 [run_payment_expenses](#tbl-run_payment_expenses)。兩端以同一收據行連接，按分攤保存收據原幣、他保原幣及案件幣。封存核對各幣上限及合計。同幣必須相等，異幣匯率、精度與換算仍須核實採用的匯兌證據。非費用型給付且沒有費用列時不要求虛構收據。|
 
 #### 條款情境與預期
 
@@ -775,7 +810,7 @@ assert verify_changes()==1536
 
 **BR-55　[雙時間與採用](#fig-19h)。** claim.as_of22(業務日, 知識截止) 每條鏈取兩個截止點都符合的最後一版，REVOKE 表示當時已撤銷，取有效清單須在選版後排除。effective_on 是這次異動開始影響的日期，更正原有錯誤須追溯至受影響的最早日期。若更動起日涉及多個原有效區段，逐段補登。住院起訖等事實期間仍依內容欄位判斷。一般登錄由伺服器取時。另以 BR-79 保存理算時的交易可見性。精確重現以已封存的引用為準。
 
-先登 run_evidence，再以 run_fact_changes 逐項固定已採用的異動與適用日。首次覆核或決定後禁止追加。授權與核賠必查單元及基準日有效的單元求償人、事故、到期事件和申請配對。費用須能在同日查得收據、行、就診及配對。採用量測或處置須有對應版本。其他依條款選取的身分、病房、標的及間接來源由服務列足，禁止用今天的投影重播。
+先登 run_evidence，再以 run_fact_changes 逐項固定已採用的異動與適用日。首次覆核或決定後禁止追加。授權與核賠必查單元及基準日有效的單元求償人、事故、到期事件和申請配對。費用須能在同一採用日查得憑證、費用行、申請關聯及適用的就醫或損失配對。採用量測或處置須有對應版本。其他依條款選取的身分、病房、標的及間接來源由服務列足，禁止用今天的投影重播。
 
 **BR-56　[影響分析](#fig-27h)。** claim.v_impacted_decisions22 由異動反查採用各前版的核賠，再沿 calculation_prior_awards 遞迴查找引用原決定的下游項目。診斷及事故新版本也列出候選。未曾被舊案採用的新證據由承辦人登錄 change_scopes，納入當時尚未知悉的舊理算。清單供複查，包含被取代與未封存決定。ever_paid 表示曾有實付行，沖正後仍為真。
 
@@ -784,7 +819,7 @@ CHANGE 候選經 review_cases、review_decisions、change_reviews 交辦，診�
 ### 靜態驗收案例
 
 - 1 月 10 日登錄住院 5 日，20 日追溯更正為 8 日。15 日理算仍採 5 日，25 日可採 8 日。每日 1,000 元時權利差額為 3,000 元。原付款保留。
-- 收據從甲院改掛乙院，先撤甲再建乙。撤甲須列原配對，不能以乙的鍵撤甲。撤銷空窗無有效配對。原關聯已分攤時改走換發。
+- 收據從甲院改掛乙院，先撤甲再建乙。撤甲須列原配對，不能以乙的鍵撤甲。撤銷空窗無有效配對。原分攤及核定的歷史關聯保留。
 - 同一事實兩次更正，直接採用原版的 A 及引用 A 的 B 都要列入。兩個項目共用的原始證據不代表兩者必然改判。兩次更正合併複查仍只計一次差額。
 - 空庫建置。舊版缺少前值時依原始憑據重建可證明的版本，無依據的舊案保留原快照並標註缺口，不偽造登錄時刻。歷史回灌須另設受控移轉程序。
 
@@ -930,13 +965,13 @@ assert 8+7-consumption(ledger,2)==5 and consumption(ledger,2)+1>10
 
 ### 選配部署與反證
 
-預設使用文末完整 DDL。以下 Python 3.9+ 只處理本版完整腳本文字，供空白資料庫使用。擷取最後一個 sql 程式區塊為 `ddl`，保留換行及模組註記。`build_profile(ddl, disabled=['medical'])` 會移除醫療表與附屬物件。`opt_api` 保留同欄位型別的空檢視，啟用時則透過呼叫者權限查詢。其他保險費用分攤同時依賴醫療及協調。
+預設使用文末完整 DDL。以下 Python 3.9+ 只處理本版完整腳本文字，供空白資料庫使用。擷取最後一個 sql 程式區塊為 `ddl`，保留換行及模組註記。`build_profile(ddl, disabled=['medical'])` 會移除醫療表與附屬物件。`opt_api` 保留同欄位型別的空檢視，啟用時則透過呼叫者權限查詢。其他保險費用分攤只依賴協調模組。
 
 停用任何模組時預設禁止新增理算。業務及商品負責人逐版確認所有判準、拒賠、重審及付款均無該依賴後，才將 UUID 放入 `approved_rules`。資料庫無法推斷外部規則程式的全部依賴。同步關閉相關入口，禁止對有歷史資料的庫直接移除模組。
 
 |停用模組|不可放行的例子|
 |---|---|
-|medical 醫療|案例 08 需核實費用及他保給付，也須啟用 coordination，純實支另有資料庫限制|
+|medical 醫療|停用時只移除就醫等專屬資料。通用費用及純實支仍可使用，他保另選 coordination|
 |coordination 協調|案例 06 需擇一，禁止設定 EXCLUSIVE|
 |extensions 擴充|案例 09 的未申請占額與案例 10 的持續期間查證|
 |finance 財務|需要豁免、匯率或抵銷，豁免及抵銷另設資料庫限制|
@@ -954,11 +989,8 @@ def build_profile(ddl, disabled=(), approved_rules=()):
     available={m[1] for m in blocks.finditer(ddl)}
     if off-available: raise ValueError('未知或本版沒有的模組')
     gone={m[3]:m[4] for m in blocks.finditer(ddl) if m[1] in off}
-    if 'coordination' in off and 'other_payment_expenses' not in gone:
-        extra=next(m for m in blocks.finditer(ddl) if m[3]=='other_payment_expenses')
-        gone[extra[3]]=extra[4]
     for block in blocks.finditer(ddl):
-        if (block[3]=='run_payment_expenses' and 'coordination' in off) or (block[3]=='encounter_objects' and 'loss' in off):
+        if block[3]=='encounter_objects' and 'loss' in off:
             gone[block[3]]=block[4]
     sql=blocks.sub(lambda m:'' if m[3] in gone else m[0],ddl)
     if 'reserves' in off:
@@ -981,8 +1013,6 @@ def build_profile(ddl, disabled=(), approved_rules=()):
     rules=sorted({str(UUID(str(x))) for x in approved_rules})
     permitted='rule_version_id in ('+', '.join("'"+x+"'" for x in rules)+')' if rules else 'false'
     guards=['alter table adjudication.claim_calculations add constraint approved_profile check ('+permitted+');']
-    if 'medical' in off:
-        guards.append('alter table product.benefit_rules add check (not expense_limited);')
     if 'coordination' in off:
         guards.append("alter table product.benefit_coordination_rules add check (mode_code<>'EXCLUSIVE');")
     if 'finance' in off:
@@ -1036,7 +1066,7 @@ for bad in [('Q','C1','B',['M1'],'A'), ('P','C2','B',['M1'],'A'),
 |原始輸入與前步引用|同一運算位置不能有兩個來源。兩表交叉查重會把單一唯一性分散到交易檢查|合併為 [理算運算元](#tbl-step_operands)。位置由複合主鍵唯一約束，允許同一值用在不同位置。封存沿用 guard_run。|
 |事由與審理單元|待處理事由尚無單元，合併會失去漏審清單|保留清冊及認領，服務可重新產生待辦。|
 |核賠與分配封存|受益人尚待確認仍要先核定金額，失權重分也不應重核|分開。封存時間及建立後禁止追加屬持久控制。|
-|收據就醫與費用分攤|同張收據可同時含住院與門診，確認歸屬早於分攤金額|分開。照護類型彙總沿用 v_receipt_care。|
+|收據就醫與費用分攤|同張收據可同時含住院與門診，先分攤再連結實際就醫|分開。照護類型彙總沿用 v_receipt_care。|
 |核定生效與實付生效|第 10 案在實際給付後才終止，付款失敗時核定仍存在|分開。不得推定兩個來源永遠互斥。|
 |組織、單位與團員|移除組織子型會讓單位失去型別約束。員工轉調後不能以今日單位回推事故日|外部維護，理賠保留當時版本鍵。|
 |期限、餘額與在途|同一額度可有已付、應付及尚未申請三種金額|期限認定、保留及實際過帳存檔，現況由檢視表計算，不加狀態副本。|
@@ -1509,7 +1539,7 @@ flowchart TD
 
 **BR-18　受理與審理。** 同號證件可並存，claim_identities 連到案件採用的身分查證版本。request_code 可空。保單已識別但無適用項目時，在 coverage_assessments 留存負向結論、審查人及理由。保單尚未識別時留在受理端，不得虛構案件。每案先登記 claim_targets，再按契約展開候選並登錄發生清單，對可能適用的項目逐一建立審理單元。item_review_units 保留多對多，直接請求不得以 NOT_APPLICABLE 略過裁定。純篩選候選若不適用，登錄 NOT_APPLICABLE 及理由。申請補充採新原件及新評估，已採用之配對不得回填。每份申請是否已送達所有應比對的保單仍由受理端核對。
 
-**BR-19　費用與額度。** expense_splits 保存原幣分項。run_expenses 使用契約指定的 expense_pool，不得自行分池。實支須有費用分項、同一被保險人、申請行及所採事故，定額不登實支耗用。v_current_expenses 列出最新有效裁定的採用行。共用池必須由承保端配置，實支正額核給必須列明認列費用。服務核對實際認列、匯率與支付條件。額度見 BR-22。
+**BR-19　費用與額度。** expense_allocations 保存原幣分項。run_expenses 使用契約指定的 expense_pool，不得自行分池。實支須有費用分攤、申請行與採用版本，醫療分攤另核對就醫者及事故，定額不登實支耗用。v_current_expenses 列出最新有效裁定的採用行。共用池必須由承保端配置，實支正額核給必須列明認列費用。服務核對實際認列、匯率與支付條件。額度見 BR-22。
 
 #### 理賠員查詢
 
@@ -1696,9 +1726,9 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 |[14　專項查證](#fig-14)|[逐欄說明](#dict-14)|[候選鍵](#nf-14)|
 |[15　診療及臨床事實](#fig-15)|[逐欄說明](#dict-15)|[候選鍵](#nf-15)|
 |[15a　事故時點、治療場次與部位](#fig-15a)|[逐欄說明](#dict-15a)|[候選鍵](#nf-15a)|
-|[16　收據與費用歸屬](#fig-16)|[逐欄說明](#dict-16)|[候選鍵](#nf-16)|
+|[16　通用費用憑證與分攤](#fig-16)|[逐欄說明](#dict-16)|[候選鍵](#nf-16)|
 |[16h1　醫療版本明細 1](#fig-16h1)|[逐欄說明](#dict-16h1)|[候選鍵](#nf-16h1)|
-|[16h2　醫療版本明細 2](#fig-16h2)|[逐欄說明](#dict-16h2)|[候選鍵](#nf-16h2)|
+|[16h2　費用與就醫關聯歷程](#fig-16h2)|[逐欄說明](#dict-16h2)|[候選鍵](#nf-16h2)|
 |[18　給付要件認定](#fig-18)|[逐欄說明](#dict-18)|[候選鍵](#nf-18)|
 |[18a　契約給付事件與持續資格](#fig-18a)|[逐欄說明](#dict-18a)|[候選鍵](#nf-18a)|
 |[18b　給付選擇與互斥範圍](#fig-18b)|[逐欄說明](#dict-18b)|[候選鍵](#nf-18b)|
@@ -3680,9 +3710,9 @@ erDiagram
 
 <a id="fig-16"></a>
 
-### 16　收據與費用歸屬
+### 16　通用費用憑證與分攤
 
-逐行追查就醫及住院區段，核對費用拆分。 [查閱欄位](#dict-16)
+逐行核對費用及分攤，視業務需要連結就醫或損失。 [查閱欄位](#dict-16)
 
 ```mermaid
 erDiagram
@@ -3690,52 +3720,53 @@ erDiagram
   incidents["incidents　申報事故"]
   medical_encounters["medical_encounters　就醫紀錄"]
   submission_items["submission_items　理賠請求項目"]
-  medical_receipts["medical_receipts　醫療收據"] {
+  expense_documents["expense_documents　費用憑證"] {
     text receipt_ref PK "憑證鍵"
-    uuid incident_id FK "事故鍵"
-    text currency_code "收據幣別"
-    bigint lock_version "更新鎖版次"
+    uuid issuer_party_id FK "開立主體鍵"
+    date issued_on  "開立日"
+    text currency_code  "原幣"
+    bigint lock_version  "樂觀鎖版次"
   }
-  receipt_lines["receipt_lines　收據明細"] {
+  expense_lines["expense_lines　費用明細"] {
     text receipt_ref PK, FK "憑證鍵"
     integer line_no PK "原件行號"
-    text reported_care_code "原件就醫分類"
-    text expense_code "費用碼"
-    numeric self_paid "實付額"
-    bigint lock_version "更新鎖版次"
+    text expense_code  "費用分類碼"
+    numeric line_amount  "原列金額"
+    bigint lock_version  "樂觀鎖版次"
   }
-  receipt_line_encounters["receipt_line_encounters　收據明細與就醫"] {
-    text receipt_ref PK, FK "收據鍵"
+  expense_encounters["expense_encounters　費用分攤與就醫"] {
+    text receipt_ref PK, FK "憑證鍵"
     integer line_no PK, FK "原件行號"
-    uuid encounter_id PK, FK "就醫鍵"
+    integer split_no PK, FK "行內分攤序號"
+    uuid encounter_id FK "就醫鍵"
   }
-  item_receipt_lines["item_receipt_lines　請求項目與收據明細"] {
-    uuid item_id PK, FK "理賠請求項目鍵"
+  item_expenses["item_expenses　申請項目與費用明細"] {
+    uuid item_id PK, FK "申請項目鍵"
     text receipt_ref PK, FK "憑證鍵"
     integer line_no PK, FK "原件行號"
   }
-  expense_splits["expense_splits　費用分攤"] {
-    text receipt_ref PK, FK "原收據鍵"
-    integer line_no PK, FK "行號"
-    uuid encounter_id PK, FK "就醫鍵"
-    numeric amount "原幣金額"
+  expense_allocations["expense_allocations　費用分攤"] {
+    text receipt_ref PK, FK "憑證鍵"
+    integer line_no PK, FK "原件行號"
+    integer split_no PK "行內分攤序號"
+    numeric amount  "分攤原幣額"
   }
-  incidents ||..o{ medical_receipts : "事故鍵"
-  medical_receipts ||--o{ receipt_lines : "憑證鍵"
-  medical_encounters ||--o{ receipt_line_encounters : "就醫鍵"
-  receipt_lines ||--o{ receipt_line_encounters : "收據明細複合鍵"
-  submission_items ||--o{ item_receipt_lines : "理賠請求項目鍵"
-  receipt_lines ||--o{ item_receipt_lines : "收據明細複合鍵"
-  receipt_line_encounters ||--o| expense_splits : "收據明細與就醫複合鍵"
+  parties ||..o{ expense_documents : "開立主體鍵"
+  expense_documents ||--o{ expense_lines : "憑證鍵"
+  medical_encounters ||..o{ expense_encounters : "就醫鍵"
+  expense_allocations ||--o| expense_encounters : "費用分攤"
+  submission_items ||--o{ item_expenses : "理賠請求項目鍵"
+  expense_lines ||--o{ item_expenses : "費用明細複合鍵"
+  expense_lines ||--o{ expense_allocations : "原件費用行"
 ```
 
 |中文名稱|資料表|完整欄位圖|
 |---|---|---|
-|醫療收據|[`medical_receipts`](#tbl-medical_receipts)|[圖 16](#fig-16)|
-|收據明細|[`receipt_lines`](#tbl-receipt_lines)|[圖 16](#fig-16)|
-|收據明細與就醫|[`receipt_line_encounters`](#tbl-receipt_line_encounters)|[圖 16](#fig-16)|
-|請求項目與收據明細|[`item_receipt_lines`](#tbl-item_receipt_lines)|[圖 16](#fig-16)|
-|費用分攤|[`expense_splits`](#tbl-expense_splits)|[圖 16](#fig-16)|
+|費用憑證|[`expense_documents`](#tbl-expense_documents)|[圖 16](#fig-16)|
+|費用明細|[`expense_lines`](#tbl-expense_lines)|[圖 16](#fig-16)|
+|費用分攤與就醫|[`expense_encounters`](#tbl-expense_encounters)|[圖 16](#fig-16)|
+|申請項目與費用明細|[`item_expenses`](#tbl-item_expenses)|[圖 16](#fig-16)|
+|費用分攤|[`expense_allocations`](#tbl-expense_allocations)|[圖 16](#fig-16)|
 |申報事故|[`incidents`](#tbl-incidents)|[圖 9](#fig-9)|
 |就醫紀錄|[`medical_encounters`](#tbl-medical_encounters)|[圖 15](#fig-15)|
 |理賠請求項目|[`submission_items`](#tbl-submission_items)|[圖 8](#fig-8)|
@@ -3802,7 +3833,7 @@ erDiagram
 
 <a id="fig-16h2"></a>
 
-### 16h2　醫療版本明細 2
+### 16h2　費用與就醫關聯歷程
 
 BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。 [欄位](#dict-16h2) · [相依](#nf-16h2)
 
@@ -3814,8 +3845,8 @@ erDiagram
   fact_changes["fact_changes　事實異動"]
   incidents["incidents　申報事故"]
   medical_encounters["medical_encounters　就醫紀錄"]
-  medical_receipts["medical_receipts　醫療收據"]
-  receipt_lines["receipt_lines　收據明細"]
+  expense_documents["expense_documents　費用憑證"]
+  expense_lines["expense_lines　費用明細"]
   submission_items["submission_items　理賠請求項目"]
   h_assessment_results["h_assessment_results　量測結果歷程"] {
     uuid change_id PK,FK "唯一異動"
@@ -3825,45 +3856,46 @@ erDiagram
     text metric_code FK "指標碼"
     numeric measured_value  "實測數值"
   }
-  h_medical_receipts["h_medical_receipts　醫療收據歷程"] {
-    uuid change_id PK,FK "唯一異動"
+  h_expense_documents["h_expense_documents　費用憑證歷程"] {
+    uuid change_id PK, FK "異動鍵"
     text receipt_ref  "憑證鍵"
-    uuid incident_id FK "事故鍵"
-    text currency_code  "收據幣別"
+    uuid issuer_party_id FK "開立主體鍵"
+    date issued_on  "開立日"
+    text currency_code  "原幣"
   }
-  h_receipt_lines["h_receipt_lines　收據明細歷程"] {
-    uuid change_id PK,FK "唯一異動"
+  h_expense_lines["h_expense_lines　費用明細歷程"] {
+    uuid change_id PK, FK "異動鍵"
     text receipt_ref FK "憑證鍵"
     integer line_no  "原件行號"
-    text reported_care_code  "原件就醫分類"
-    text expense_code  "費用碼"
-    numeric self_paid  "實付額"
+    text expense_code  "費用分類碼"
+    numeric line_amount  "原列金額"
   }
-  h_receipt_line_encounters["h_receipt_line_encounters　收據明細與就醫歷程"] {
-    uuid change_id PK,FK "唯一異動"
-    text receipt_ref FK "收據鍵"
+  h_expense_encounters["h_expense_encounters　費用分攤與就醫歷程"] {
+    uuid change_id PK, FK "異動鍵"
+    text receipt_ref FK "憑證鍵"
     integer line_no FK "原件行號"
+    integer split_no FK "行內分攤序號"
     uuid encounter_id FK "就醫鍵"
   }
-  h_item_receipt_lines["h_item_receipt_lines　請求項目與收據明細歷程"] {
-    uuid change_id PK,FK "唯一異動"
-    uuid item_id FK "理賠請求項目鍵"
+  h_item_expenses["h_item_expenses　申請項目與費用明細歷程"] {
+    uuid change_id PK, FK "異動鍵"
+    uuid item_id FK "申請項目鍵"
     text receipt_ref FK "憑證鍵"
     integer line_no FK "原件行號"
   }
   fact_changes ||--o| h_assessment_results : "唯一異動"
   assessments ||..o{ h_assessment_results : "評估鍵"
   assessment_metrics ||..o{ h_assessment_results : "量表碼"
-  fact_changes ||--o| h_medical_receipts : "唯一異動"
-  incidents ||..o{ h_medical_receipts : "事故鍵"
-  fact_changes ||--o| h_receipt_lines : "唯一異動"
-  medical_receipts ||..o{ h_receipt_lines : "憑證鍵"
-  fact_changes ||--o| h_receipt_line_encounters : "唯一異動"
-  medical_encounters ||..o{ h_receipt_line_encounters : "就醫鍵"
-  receipt_lines ||..o{ h_receipt_line_encounters : "收據鍵"
-  fact_changes ||--o| h_item_receipt_lines : "唯一異動"
-  submission_items ||..o{ h_item_receipt_lines : "理賠請求項目鍵"
-  receipt_lines ||..o{ h_item_receipt_lines : "憑證鍵"
+  fact_changes ||--o| h_expense_documents : "唯一異動"
+  parties ||..o{ h_expense_documents : "開立主體鍵"
+  fact_changes ||--o| h_expense_lines : "唯一異動"
+  expense_documents ||..o{ h_expense_lines : "憑證鍵"
+  fact_changes ||--o| h_expense_encounters : "唯一異動"
+  medical_encounters ||..o{ h_expense_encounters : "就醫鍵"
+  expense_allocations ||..o{ h_expense_encounters : "費用分攤"
+  fact_changes ||--o| h_item_expenses : "唯一異動"
+  submission_items ||..o{ h_item_expenses : "理賠請求項目鍵"
+  expense_lines ||..o{ h_item_expenses : "憑證鍵"
 ```
 
 <a id="fig-18"></a>
@@ -4086,7 +4118,7 @@ erDiagram
   organizations["organizations　組織"]
   parties["parties　主體"]
   policy_coverages["policy_coverages　承保項目"]
-  receipt_lines["receipt_lines　收據明細"]
+  expense_lines["expense_lines　費用明細"]
   other_insurance_coverages["other_insurance_coverages　其他保險承保資料"] {
     uuid other_id PK "他保查證版本鍵"
     uuid insurer_id FK "承保機構主體鍵"
@@ -4126,7 +4158,7 @@ erDiagram
   other_insurance_payments ||--o{ other_payment_evidence : "他保給付通報鍵"
   evidence_records ||--o{ other_payment_evidence : "來源憑據鍵"
   other_insurance_payments ||--o{ other_payment_expenses : "他保給付通報鍵"
-  receipt_lines ||--o{ other_payment_expenses : "收據明細複合鍵"
+  expense_lines ||--o{ other_payment_expenses : "費用明細複合鍵"
 ```
 
 |中文名稱|資料表|完整欄位圖|
@@ -4140,7 +4172,7 @@ erDiagram
 |組織|[`organizations`](#tbl-organizations)|[圖 1](#fig-1)|
 |主體|[`parties`](#tbl-parties)|[圖 1](#fig-1)|
 |承保項目|[`policy_coverages`](#tbl-policy_coverages)|[圖 4](#fig-4)|
-|收據明細|[`receipt_lines`](#tbl-receipt_lines)|[圖 16](#fig-16)|
+|費用明細|[`expense_lines`](#tbl-expense_lines)|[圖 16](#fig-16)|
 
 <a id="fig-18d"></a>
 
@@ -4453,7 +4485,7 @@ erDiagram
   claim_calculations["claim_calculations　理賠理算"]
   decision_seals["decision_seals　理賠決定封存"]
   evidence_records["evidence_records　來源憑據"]
-  expense_splits["expense_splits　費用分攤"]
+  expense_allocations["expense_allocations　費用分攤"]
   limit_accounts["limit_accounts　限額帳戶"]
   limit_programs["limit_programs　限額制度"]
   run_evidence["run_evidence　理算憑據"]
@@ -4489,11 +4521,11 @@ erDiagram
     text actor_ref "經辦人"
   }
   run_expenses["run_expenses　理算認列費用"] {
-    uuid run_id PK, FK "理算版本鍵"
-    text receipt_ref PK, FK "收據鍵"
-    integer line_no PK, FK "行號"
-    uuid encounter_id PK, FK "就醫鍵"
-    numeric recognized "認列原幣"
+    uuid run_id PK, FK "理算鍵"
+    text receipt_ref PK, FK "憑證鍵"
+    integer line_no PK, FK "原件行號"
+    integer split_no PK, FK "行內分攤序號"
+    numeric recognized  "認列額"
   }
   benefit_eligibility_periods["benefit_eligibility_periods　持續給付資格期間"] {
     uuid run_id PK, FK "理算版本鍵"
@@ -4524,7 +4556,7 @@ erDiagram
   calculation_items |o..o| calculation_prior_awards : "理算明細複合鍵"
   claim_calculations ||--o{ calculation_adjustments : "理算版本鍵"
   claim_calculations ||--o{ run_expenses : "理算版本鍵"
-  expense_splits ||--o{ run_expenses : "費用分攤複合鍵"
+  expense_allocations ||--o{ run_expenses : "費用分攤複合鍵"
   claim_calculations ||--o{ benefit_eligibility_periods : "理算版本鍵"
   claim_calculations ||--o{ run_limits : "理算版本鍵"
   limit_accounts ||--o{ run_limits : "帳戶鍵"
@@ -4547,7 +4579,7 @@ erDiagram
 |理賠理算|[`claim_calculations`](#tbl-claim_calculations)|[圖 19](#fig-19)|
 |理賠決定封存|[`decision_seals`](#tbl-decision_seals)|[圖 22](#fig-22)|
 |來源憑據|[`evidence_records`](#tbl-evidence_records)|[圖 2](#fig-2)|
-|費用分攤|[`expense_splits`](#tbl-expense_splits)|[圖 16](#fig-16)|
+|費用分攤|[`expense_allocations`](#tbl-expense_allocations)|[圖 16](#fig-16)|
 |限額帳戶|[`limit_accounts`](#tbl-limit_accounts)|[圖 7](#fig-7)|
 |限額制度|[`limit_programs`](#tbl-limit_programs)|[圖 7](#fig-7)|
 |理算憑據|[`run_evidence`](#tbl-run_evidence)|[圖 19](#fig-19)|
@@ -5108,7 +5140,7 @@ erDiagram
 
 ### 20r　他保費用採用與複查
 
-給付版本、收據行、就醫與本次採用金額必須可核對。 [欄位](#dict-20r) · [相依](#nf-20r)
+給付版本、費用行、分攤與本次採用金額必須可核對。 [欄位](#dict-20r) · [相依](#nf-20r)
 
 ```mermaid
 erDiagram
@@ -5119,14 +5151,14 @@ erDiagram
   run_expenses["run_expenses　理算認列費用"]
   run_other_payments["run_other_payments　理算採用他保給付"]
   run_payment_expenses["run_payment_expenses　他保費用採用明細"] {
-    uuid run_id PK,FK "採用此明細的理算"
-    uuid payment_id PK,FK "原他保給付版本"
-    text receipt_ref PK,FK "原始醫療憑證"
-    integer line_no PK,FK "原費用行"
-    uuid encounter_id PK,FK "本案實際採用的就醫段"
-    numeric receipt_amount  "收據幣別扣抵額核對就醫段"
-    numeric original_amount  "他保幣別扣抵額"
-    numeric recognized  "理算幣別扣抵額"
+    uuid run_id PK, FK "理算鍵"
+    uuid payment_id PK, FK "他保給付鍵"
+    text receipt_ref PK, FK "憑證鍵"
+    integer line_no PK, FK "原件行號"
+    integer split_no PK, FK "行內分攤序號"
+    numeric receipt_amount  "原憑證幣別扣抵額"
+    numeric original_amount  "他保原幣額"
+    numeric recognized  "認列額"
   }
   other_payment_reviews["other_payment_reviews　他保給付複查來源"] {
     uuid review_id PK,FK "被複查的原決定所屬事項"
@@ -5881,7 +5913,7 @@ erDiagram
 
 |英文表名|繁體中文名稱|關係圖|正規化|責任|反證|移除風險或待查事項|領域 / 選配模組|推導與保存責任|鍵與多值檢核|直接引用本表的表數|
 |---|---|---|---|---|---|---|---|---|---|---|
-|[`parties`](#tbl-parties)|主體|[圖 1](#fig-1)|[3NF](#nf-1)|E|核身|重號時區分主體與證件|party|可由 `h_parties` 與異動序列重建業務值|單欄鍵／核對粒度|33|
+|[`parties`](#tbl-parties)|主體|[圖 1](#fig-1)|[3NF](#nf-1)|E|核身|重號時區分主體與證件|party|可由 `h_parties` 與異動序列重建業務值|單欄鍵／核對粒度|35|
 |[`persons`](#tbl-persons)|自然人|[圖 1](#fig-1)|[3NF](#nf-1)|E|核身|重號時區分主體與證件|party|可由 `h_persons` 與異動序列重建業務值|單欄鍵／核對粒度|8|
 |[`party_identifiers`](#tbl-party_identifiers)|主體識別資料|[圖 1](#fig-1)|[3NF](#nf-1)|E|核身|重號時區分主體與證件|party|可由 `h_party_identifiers` 與異動序列重建業務值|複合鍵／核對粒度|0|
 |[`organizations`](#tbl-organizations)|組織|[圖 1](#fig-1)|[3NF](#nf-1)|E|團險|回查轉調當日的組織及任期|party|向權威來源取得|單欄鍵／核對粒度|3|
@@ -5968,7 +6000,7 @@ erDiagram
 |[`claim_events`](#tbl-claim_events)|案件狀態異動|[圖 8](#fig-8)|[3NF](#nf-8)|K|結案|分清案件與單項重開|claim|保留事件順序與當時內容|複合鍵／核對粒度|0|
 |[`claim_numbers`](#tbl-claim_numbers)|公司案號|[圖 8n](#fig-8n)|[3NF](#nf-8n)|K|[反證](#pc18)|一案在同一發號範圍最多一個正式案號，內部鍵另存。|claim|保留業務紀錄|多候選鍵／核對粒度|0|
 |[`claim_children`](#tbl-claim_children)|案件父子關係|[圖 8n](#fig-8n)|[3NF](#nf-8n)|K|[反證](#pc18)|每個子案一個直接父案，不與分拆及轉案事件混用。|claim|保留業務紀錄|多候選鍵／核對粒度|0|
-|[`incidents`](#tbl-incidents)|申報事故|[圖 9](#fig-9)|[3NF](#nf-9)|K|事故|多因、多角色、同案多事故|claim|可由 `h_incidents` 與異動序列重建業務值|單欄鍵／核對粒度|21|
+|[`incidents`](#tbl-incidents)|申報事故|[圖 9](#fig-9)|[3NF](#nf-9)|K|事故|多因、多角色、同案多事故|claim|可由 `h_incidents` 與異動序列重建業務值|單欄鍵／核對粒度|19|
 |[`incident_categories`](#tbl-incident_categories)|事故類別|[圖 9](#fig-9)|[3NF](#nf-9)|K|事故|多因、多角色、同案多事故|claim|可由 `h_incident_categories` 與異動序列重建業務值|複合鍵／核對粒度|0|
 |[`item_incidents`](#tbl-item_incidents)|請求項目與事故|[圖 9](#fig-9)|[3NF](#nf-9)|K|事故|多因、多角色、同案多事故|claim|可由 `h_item_incidents` 與異動序列重建業務值|複合鍵／核對配對|0|
 |[`incident_links`](#tbl-incident_links)|事故關聯|[圖 9](#fig-9)|[3NF](#nf-9)|K|事故|確認跨事故關聯是否已有可替代的歷史鍵|claim|可由 `h_incident_links` 與異動序列重建業務值|複合鍵／核對粒度|0|
@@ -6038,21 +6070,21 @@ erDiagram
 |[`procedure_sessions`](#tbl-procedure_sessions)|診療場次|[圖 15a](#fig-15a)|[3NF](#nf-15a)|O|07|同場次同部位互斥與漏審|medical / medical|啟用時保留|多候選鍵／核對粒度|1|
 |[`procedure_encounters`](#tbl-procedure_encounters)|處置場次歸屬|[圖 15a](#fig-15a)|[3NF](#nf-15a)|O|07|同場次同部位互斥與漏審|medical / medical|保留配對，兩端不能推得|單欄鍵／核對配對|0|
 |[`procedure_sites`](#tbl-procedure_sites)|處置部位|[圖 15a](#fig-15a)|[3NF](#nf-15a)|O|07|同場次同部位互斥與漏審|medical / medical|啟用時保留|複合鍵／核對粒度|0|
-|[`medical_receipts`](#tbl-medical_receipts)|醫療收據|[圖 16](#fig-16)|[3NF](#nf-16)|O|08|原收據跨段就醫及逐行認列|medical / medical|可由 `h_medical_receipts` 與異動序列重建業務值|單欄鍵／核對粒度|2|
-|[`receipt_lines`](#tbl-receipt_lines)|收據明細|[圖 16](#fig-16)|[3NF](#nf-16)|O|08|原收據跨段就醫及逐行認列|medical / medical|可由 `h_receipt_lines` 與異動序列重建業務值|複合鍵／核對粒度|5|
-|[`receipt_line_encounters`](#tbl-receipt_line_encounters)|收據明細與就醫|[圖 16](#fig-16)|[3NF](#nf-16)|O|08|原收據跨段就醫及逐行認列|medical / medical|可由 `h_receipt_line_encounters` 與異動序列重建業務值|複合鍵／核對配對|1|
-|[`item_receipt_lines`](#tbl-item_receipt_lines)|請求項目與收據明細|[圖 16](#fig-16)|[3NF](#nf-16)|O|08|原收據跨段就醫及逐行認列|medical / medical|可由 `h_item_receipt_lines` 與異動序列重建業務值|複合鍵／核對配對|0|
-|[`expense_splits`](#tbl-expense_splits)|費用分攤|[圖 16](#fig-16)|[3NF](#nf-16)|O|08|原收據跨段就醫及逐行認列|medical / medical|啟用時保留|複合鍵／核對粒度|1|
+|[`expense_documents`](#tbl-expense_documents)|費用憑證|[圖 16](#fig-16)|[3NF](#nf-16)|K|08|按原件逐行分攤與認列|evidence|可由 `h_expense_documents` 與異動序列重建業務值|單欄鍵／核對粒度|2|
+|[`expense_lines`](#tbl-expense_lines)|費用明細|[圖 16](#fig-16)|[3NF](#nf-16)|K|08|按原件逐行分攤與認列|evidence|可由 `h_expense_lines` 與異動序列重建業務值|複合鍵／核對粒度|4|
+|[`expense_encounters`](#tbl-expense_encounters)|費用分攤與就醫|[圖 16](#fig-16)|[3NF](#nf-16)|O|08|按原件逐行分攤與認列|medical / medical|可由 `h_expense_encounters` 與異動序列重建業務值|複合鍵／核對配對|0|
+|[`item_expenses`](#tbl-item_expenses)|申請項目與費用明細|[圖 16](#fig-16)|[3NF](#nf-16)|K|08|按原件逐行分攤與認列|evidence|可由 `h_item_expenses` 與異動序列重建業務值|複合鍵／核對配對|0|
+|[`expense_allocations`](#tbl-expense_allocations)|費用分攤|[圖 16](#fig-16)|[3NF](#nf-16)|K|08|按原件逐行分攤與認列|evidence|通用核心|複合鍵／核對粒度|3|
 |[`h_medical_encounters`](#tbl-h_medical_encounters)|就醫紀錄歷程|[圖 16h1](#fig-16h1)|[3NF](#nf-16h1)|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
 |[`h_ward_segments`](#tbl-h_ward_segments)|病房區段歷程|[圖 16h1](#fig-16h1)|[3NF](#nf-16h1)|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
 |[`h_item_stays`](#tbl-h_item_stays)|請求項目與住院歷程|[圖 16h1](#fig-16h1)|[3NF](#nf-16h1)|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
 |[`h_procedures`](#tbl-h_procedures)|手術及處置歷程|[圖 16h1](#fig-16h1)|[3NF](#nf-16h1)|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|2|
 |[`h_assessments`](#tbl-h_assessments)|臨床評估歷程|[圖 16h1](#fig-16h1)|[3NF](#nf-16h1)|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
 |[`h_assessment_results`](#tbl-h_assessment_results)|量測結果歷程|[圖 16h2](#fig-16h2)|[3NF](#nf-16h2)|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
-|[`h_medical_receipts`](#tbl-h_medical_receipts)|醫療收據歷程|[圖 16h2](#fig-16h2)|[3NF](#nf-16h2)|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
-|[`h_receipt_lines`](#tbl-h_receipt_lines)|收據明細歷程|[圖 16h2](#fig-16h2)|[3NF](#nf-16h2)|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
-|[`h_receipt_line_encounters`](#tbl-h_receipt_line_encounters)|收據明細與就醫歷程|[圖 16h2](#fig-16h2)|[3NF](#nf-16h2)|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
-|[`h_item_receipt_lines`](#tbl-h_item_receipt_lines)|請求項目與收據明細歷程|[圖 16h2](#fig-16h2)|[3NF](#nf-16h2)|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_expense_documents`](#tbl-h_expense_documents)|費用憑證歷程|[圖 16h2](#fig-16h2)|[3NF](#nf-16h2)|K|[反證](#pc18)|版本追溯|claim|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_expense_lines`](#tbl-h_expense_lines)|費用明細歷程|[圖 16h2](#fig-16h2)|[3NF](#nf-16h2)|K|[反證](#pc18)|版本追溯|claim|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_expense_encounters`](#tbl-h_expense_encounters)|費用分攤與就醫歷程|[圖 16h2](#fig-16h2)|[3NF](#nf-16h2)|O|[反證](#pc18)|版本追溯|claim / medical|保留版本，現況無法回推|單欄鍵／核對配對|0|
+|[`h_item_expenses`](#tbl-h_item_expenses)|申請項目與費用明細歷程|[圖 16h2](#fig-16h2)|[3NF](#nf-16h2)|K|[反證](#pc18)|版本追溯|claim|保留版本，現況無法回推|單欄鍵／核對配對|0|
 |[`assessment_cases`](#tbl-assessment_cases)|給付要件認定標的|[圖 18](#fig-18)|[3NF](#nf-18)|K|10|同次診斷可有多版契約認定|adjudication|保留業務紀錄|多候選鍵／核對粒度|1|
 |[`benefit_eligibility_assessments`](#tbl-benefit_eligibility_assessments)|保險給付要件認定|[圖 18](#fig-18)|[3NF](#nf-18)|K|10|同次診斷可有多版契約認定|adjudication|保留業務紀錄|單欄鍵／核對粒度|7|
 |[`assessment_relations`](#tbl-assessment_relations)|認定前後關係|[圖 18](#fig-18)|[3NF](#nf-18)|K|10|同次診斷可有多版契約認定|adjudication|保留業務紀錄|複合鍵／核對粒度|0|
@@ -6071,7 +6103,7 @@ erDiagram
 |[`other_insurance_coverages`](#tbl-other_insurance_coverages)|其他保險承保資料|[圖 18c](#fig-18c)|[3NF](#nf-18c)|O|11|要保先後與同順位比例|adjudication / coordination|啟用時保留|單欄鍵／核對配對|2|
 |[`other_insurance_payments`](#tbl-other_insurance_payments)|其他保險給付紀錄|[圖 18c](#fig-18c)|[3NF](#nf-18c)|O|08|通報撤銷後重算他保扣抵|adjudication / coordination|啟用時保留|多候選鍵／核對配對|4|
 |[`other_payment_evidence`](#tbl-other_payment_evidence)|其他給付憑據|[圖 18c](#fig-18c)|[3NF](#nf-18c)|O|08|通報撤銷後重算他保扣抵|adjudication / coordination|保留配對，兩端不能推得|複合鍵／核對配對|0|
-|[`other_payment_expenses`](#tbl-other_payment_expenses)|他保給付費用分攤|[圖 18c](#fig-18c)|[3NF](#nf-18c)|O|08|通報撤銷後重算他保扣抵|adjudication / medical|啟用時保留|複合鍵／核對配對|1|
+|[`other_payment_expenses`](#tbl-other_payment_expenses)|他保給付費用分攤|[圖 18c](#fig-18c)|[3NF](#nf-18c)|O|08|通報撤銷後重算他保扣抵|adjudication / coordination|啟用時保留|複合鍵／核對配對|1|
 |[`external_payment_events`](#tbl-external_payment_events)|他保付款事件|[圖 18d](#fig-18d)|[3NF](#nf-18d)|O|08|通報撤銷後重算他保扣抵|adjudication / coordination|保留事件順序與當時內容|多候選鍵／核對粒度|1|
 |[`claim_calculations`](#tbl-claim_calculations)|理賠理算|[圖 19](#fig-19)|[3NF](#nf-19)|K|重算|保留原輸入、知識截點及調整|adjudication|保留業務紀錄|單欄鍵／核對配對|34|
 |[`run_award_bases`](#tbl-run_award_bases)|核定金額基礎|[圖 19v](#fig-19v)|[3NF](#nf-19v)|K|BR-75|一次理算採用的倍率基礎條件|adjudication|保留當次依據|依候選鍵|0|
@@ -6100,7 +6132,7 @@ erDiagram
 |[`calculation_items`](#tbl-calculation_items)|理算明細|[圖 20](#fig-20)|[3NF](#nf-20)|K|重算|保留原輸入、知識截點及調整|adjudication|保留業務紀錄|複合鍵／核對粒度|3|
 |[`calculation_prior_awards`](#tbl-calculation_prior_awards)|理算引用的其他項目核定|[圖 20](#fig-20)|[3NF](#nf-20)|K|改判|輕重度差額與獨立給付分流|adjudication|保留配對，兩端不能推得|複合鍵，另查條件唯一性／核對配對|0|
 |[`calculation_adjustments`](#tbl-calculation_adjustments)|理算調整|[圖 20](#fig-20)|[3NF](#nf-20)|K|重算|保留原輸入、知識截點及調整|adjudication|保留業務紀錄|複合鍵／核對粒度|0|
-|[`run_expenses`](#tbl-run_expenses)|理算認列費用|[圖 20](#fig-20)|[3NF](#nf-20)|O|08|原收據跨段就醫及逐行認列|adjudication / medical|啟用時保留|複合鍵／核對配對|1|
+|[`run_expenses`](#tbl-run_expenses)|理算認列費用|[圖 20](#fig-20)|[3NF](#nf-20)|K|08|按原件逐行分攤與認列|adjudication|通用核心|複合鍵／核對配對|1|
 |[`benefit_eligibility_periods`](#tbl-benefit_eligibility_periods)|持續給付資格期間|[圖 20](#fig-20)|[3NF](#nf-20)|K|10|資格中斷重算與屆滿生存|adjudication|保留業務紀錄|複合鍵／核對粒度|0|
 |[`run_limits`](#tbl-run_limits)|理算限額用量|[圖 20](#fig-20)|[3NF](#nf-20)|K|09|保留轉正式時不得重扣|adjudication|保留業務紀錄|複合鍵／核對配對|0|
 |[`limit_bases`](#tbl-limit_bases)|限額分攤依據|[圖 20](#fig-20)|[3NF](#nf-20)|K|09|保留轉正式時不得重扣|adjudication|保留業務紀錄|複合鍵／核對配對|0|
@@ -6143,7 +6175,7 @@ erDiagram
 |[`premium_waivers`](#tbl-premium_waivers)|保費豁免|[圖 23](#fig-23)|[3NF](#nf-23)|O|豁免|應豁免與實際執行分開|entitlement / finance|啟用時保留|複合鍵／核對粒度|1|
 |[`waiver_events`](#tbl-waiver_events)|豁免狀態異動|[圖 23](#fig-23)|[3NF](#nf-23)|O|豁免|應豁免與實際執行分開|entitlement / finance|保留事件順序與當時內容|複合鍵／核對配對|0|
 |[`fund_redemptions`](#tbl-fund_redemptions)|基金贖回|[圖 23](#fig-23)|[3NF](#nf-23)|O|贖回|未見贖回條款，確認交易系統是否已完整留存|entitlement / finance|啟用時保留|單欄鍵／核對粒度|0|
-|[`run_payment_expenses`](#tbl-run_payment_expenses)|他保費用採用明細|[圖 20r](#fig-20r)|[3NF](#nf-20r)|O|[反證](#pc18)|同一收據行分配到多段就醫時，保留他保與本案各自幣別的採用額。|adjudication / medical|保留逐筆依據|依候選鍵核對粒度|0|
+|[`run_payment_expenses`](#tbl-run_payment_expenses)|他保費用採用明細|[圖 20r](#fig-20r)|[3NF](#nf-20r)|O|[反證](#pc18)|同一費用行拆成多筆分攤時，保留他保與本案各自幣別的採用額。|adjudication / coordination|保留逐筆依據|依候選鍵核對粒度|0|
 |[`other_payment_reviews`](#tbl-other_payment_reviews)|他保給付複查來源|[圖 20r](#fig-20r)|[3NF](#nf-20r)|O|[反證](#pc18)|一件複查可由多個他保版本觸發，差額按複查只列一次。|adjudication / coordination|保留逐筆依據|依候選鍵核對粒度|0|
 |[`benefit_installments`](#tbl-benefit_installments)|保險給付期次|[圖 24](#fig-24)|[3NF](#nf-24)|K|移轉|分清原權利、期別與未付差額|entitlement|保留業務紀錄|多候選鍵／核對配對|3|
 |[`installment_checks`](#tbl-installment_checks)|期次專項查證|[圖 24](#fig-24)|[3NF](#nf-24)|K|查核|記錄核賠及各期採用的查核|entitlement|保留配對，兩端不能推得|複合鍵／核對配對|0|
@@ -8903,94 +8935,85 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 <a id="dict-16"></a>
 
-### 16　收據與費用歸屬
+### 16　通用費用憑證與分攤
 
-<a id="tbl-medical_receipts"></a>
+<a id="tbl-expense_documents"></a>
 
-#### `medical_receipts`　醫療收據
+#### `expense_documents`　費用憑證
 
-一張醫療費用憑證
+[BR-82](#expense82)　由型別歷程投影。主鍵 `(receipt_ref)`。
 
-現況由 [`h_medical_receipts`](#tbl-h_medical_receipts) 投影，只許直接遞增更新鎖。PK `(receipt_ref)`
+|欄位與鍵|型別|必填|說明與必要性|
+|---|---|---|---|
+|`receipt_ref` PK|`text`|是|憑證鍵，內部穩定識別，跨次送件沿用，避免不同開立者票號碰撞|
+|`issuer_party_id` FK|`uuid`|是|開立主體鍵，識別個人或組織，與受損人及受款人分開|
+|`issued_on` |`date`|是|開立日，辨別開票時點與事故日、付款日及收件日|
+|`currency_code` |`text`|是|原幣，界定憑證各行與分攤金額單位|
+|`lock_version` |`bigint`|是|樂觀鎖版次，防止覆蓋其他寫入|
 
-|欄位|型別|必填|用途|移除風險|
-|---|---|---|---|---|
-| `receipt_ref` PK | `text` | 是 | 憑證鍵 | 跨次申請核對同一張收據 |
-| `incident_id` FK | `uuid` | 是 | 事故鍵 | 驗證費用屬於哪次事故 |
-| `currency_code` | `text` | 是 | 收據幣別 | 界定原始費用的貨幣 |
-| `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一張醫療費用憑證，避免以舊資料覆蓋新值 |
+- `(issuer_party_id)` → `parties(party_id)`
 
-- `(incident_id)` → `incidents(incident_id)`
+<a id="tbl-expense_lines"></a>
 
-<a id="tbl-receipt_lines"></a>
+#### `expense_lines`　費用明細
 
-#### `receipt_lines`　收據明細
+[BR-82](#expense82)　由型別歷程投影。主鍵 `(receipt_ref, line_no)`。
 
-一張收據的一行費用
+|欄位與鍵|型別|必填|說明與必要性|
+|---|---|---|---|
+|`receipt_ref` PK, FK|`text`|是|憑證鍵，內部穩定識別，跨次送件沿用，避免不同開立者票號碰撞|
+|`line_no` PK|`integer`|是|原件行號，區分同憑證多項同類費用|
+|`expense_code` |`text`|是|費用分類碼，供不同條款判斷適用範圍|
+|`line_amount` |`numeric(22,4)`|是|原列金額，分攤上限，付款及核定另行查證|
+|`lock_version` |`bigint`|是|樂觀鎖版次，防止覆蓋其他寫入|
 
-現況由 [`h_receipt_lines`](#tbl-h_receipt_lines) 投影，只許直接遞增更新鎖。PK `(receipt_ref, line_no)`
+- `(receipt_ref)` → `expense_documents(receipt_ref)`
 
-|欄位|型別|必填|用途|移除風險|
-|---|---|---|---|---|
-| `receipt_ref` PK FK | `text` | 是 | 憑證鍵 | 重建同一張收據的費用 |
-| `line_no` PK | `integer` | 是 | 原件行號 | 同類費用可出現多次 |
-| `reported_care_code` | `text` | 否 | 原件就醫分類 | 保留來源申報，跨類別或未標示可留空 |
-| `expense_code` | `text` | 是 | 費用碼 | 判斷可賠範圍 |
-| `self_paid` | `numeric(22,4)` | 是 | 實付額 | 界定實支實付核算基礎 |
-| `lock_version` | `bigint` | 是 | 更新鎖版次，初值 1 | 偵測其他交易已修改一張收據的一行費用，避免以舊資料覆蓋新值 |
+<a id="tbl-expense_encounters"></a>
 
-- `(receipt_ref)` → `medical_receipts(receipt_ref)`
+#### `expense_encounters`　費用分攤與就醫
 
-<a id="tbl-receipt_line_encounters"></a>
+[BR-82](#expense82)　由型別歷程投影。主鍵 `(receipt_ref, line_no, split_no)`。
 
-#### `receipt_line_encounters`　收據明細與就醫
-
-一行原件費用對應一次就醫
-
-由 [`h_receipt_line_encounters`](#tbl-h_receipt_line_encounters) 投影，承辦人僅能追加建立或撤銷事件。PK `(receipt_ref, line_no, encounter_id)`
-
-|欄位|型別|必填|用途|移除風險|
-|---|---|---|---|---|
-| `receipt_ref` PK FK | `text` | 是 | 收據鍵 | 連同原件行號識別費用 |
-| `line_no` PK FK | `integer` | 是 | 原件行號 | 避免把同張其他費用一併採用 |
-| `encounter_id` PK FK | `uuid` | 是 | 就醫鍵 | 容許一行跨次或同次多行 |
+|欄位與鍵|型別|必填|說明與必要性|
+|---|---|---|---|
+|`receipt_ref` PK, FK|`text`|是|憑證鍵，內部穩定識別，跨次送件沿用，避免不同開立者票號碰撞|
+|`line_no` PK, FK|`integer`|是|原件行號，區分同憑證多項同類費用|
+|`split_no` PK, FK|`integer`|是|行內分攤序號，同一行可拆給不同用途，未拆時用 1|
+|`encounter_id` FK|`uuid`|是|就醫鍵，確定此分攤所屬的實際就醫紀錄|
 
 - `(encounter_id)` → `medical_encounters(encounter_id)`
-- `(receipt_ref, line_no)` → `receipt_lines(receipt_ref, line_no)`
+- `(receipt_ref, line_no, split_no)` → `expense_allocations(receipt_ref, line_no, split_no)`
 
-<a id="tbl-item_receipt_lines"></a>
+<a id="tbl-item_expenses"></a>
 
-#### `item_receipt_lines`　請求項目與收據明細
+#### `item_expenses`　申請項目與費用明細
 
-一項申請採用的一行醫療費用
+[BR-82](#expense82)　由型別歷程投影。主鍵 `(item_id, receipt_ref, line_no)`。
 
-由 [`h_item_receipt_lines`](#tbl-h_item_receipt_lines) 投影，承辦人僅能追加建立或撤銷事件。PK `(item_id, receipt_ref, line_no)`
-
-|欄位|型別|必填|用途|移除風險|
-|---|---|---|---|---|
-| `item_id` PK FK | `uuid` | 是 | 理賠請求項目鍵 | 同張收據可分別申請住院與門診 |
-| `receipt_ref` PK FK | `text` | 是 | 憑證鍵 | 指明原始收據 |
-| `line_no` PK FK | `integer` | 是 | 原件行號 | 限制本項採用的費用範圍 |
+|欄位與鍵|型別|必填|說明與必要性|
+|---|---|---|---|
+|`item_id` PK, FK|`uuid`|是|申請項目鍵，逐項界定可查驗的原行|
+|`receipt_ref` PK, FK|`text`|是|憑證鍵，內部穩定識別，跨次送件沿用，避免不同開立者票號碰撞|
+|`line_no` PK, FK|`integer`|是|原件行號，區分同憑證多項同類費用|
 
 - `(item_id)` → `submission_items(item_id)`
-- `(receipt_ref, line_no)` → `receipt_lines(receipt_ref, line_no)`
+- `(receipt_ref, line_no)` → `expense_lines(receipt_ref, line_no)`
 
-<a id="tbl-expense_splits"></a>
+<a id="tbl-expense_allocations"></a>
 
-#### `expense_splits`　費用分攤
+#### `expense_allocations`　費用分攤
 
-一筆原件費用歸屬某次就醫的分項
+[BR-82](#expense82)　只追加。主鍵 `(receipt_ref, line_no, split_no)`。
 
-僅新增。PK `(receipt_ref, line_no, encounter_id)`
+|欄位與鍵|型別|必填|說明與必要性|
+|---|---|---|---|
+|`receipt_ref` PK, FK|`text`|是|憑證鍵，內部穩定識別，跨次送件沿用，避免不同開立者票號碰撞|
+|`line_no` PK, FK|`integer`|是|原件行號，區分同憑證多項同類費用|
+|`split_no` PK|`integer`|是|行內分攤序號，同一行可拆給不同用途，未拆時用 1|
+|`amount` |`numeric(22,4)`|是|分攤原幣額，限制各次認列及同池合計|
 
-|欄位|型別|必填|用途|移除風險|
-|---|---|---|---|---|
-| `receipt_ref` PK FK | `text` | 是 | 原收據鍵 | 追溯原件 |
-| `line_no` PK FK | `integer` | 是 | 行號 | 分攤總和不得超出原行 |
-| `encounter_id` PK FK | `uuid` | 是 | 就醫鍵 | 指定本次費用歸屬 |
-| `amount` | `numeric(22,4)` | 是 | 原幣金額 | 部分申請時保留分項依據 |
-
-- `(receipt_ref, line_no, encounter_id)` → `receipt_line_encounters(receipt_ref, line_no, encounter_id)`
+- `(receipt_ref, line_no)` → `expense_lines(receipt_ref, line_no)`
 
 <a id="dict-16h1"></a>
 
@@ -9069,7 +9092,7 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 
 <a id="dict-16h2"></a>
 
-### 16h2　醫療版本明細 2
+### 16h2　費用與就醫關聯歷程
 
 BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 
@@ -9088,59 +9111,74 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 |`metric_code`|`text`|是|指標碼|assessment_metrics.metric_code|
 |`measured_value`|`numeric(16,6)`|是|實測數值|—|
 
-<a id="tbl-h_medical_receipts"></a>
+<a id="tbl-h_expense_documents"></a>
 
-#### `h_medical_receipts`　醫療收據歷程
+#### `h_expense_documents`　費用憑證歷程
 
-保存 medical_receipts 每次完整事實。 僅新增。候選鍵 (change_id)。
+[BR-82](#expense82)　只追加。主鍵 `(change_id)`。
 
-|欄位|型別|必填|用途與必要性|參照|
-|---|---|---|---|---|
-|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
-|`receipt_ref`|`text`|是|憑證鍵|—|
-|`incident_id`|`uuid`|是|事故鍵|incidents.incident_id|
-|`currency_code`|`text`|是|收據幣別|—|
+|欄位與鍵|型別|必填|說明與必要性|
+|---|---|---|---|
+|`change_id` PK, FK|`uuid`|是|異動鍵，保存生效時間、登錄時間及多份來源|
+|`receipt_ref` |`text`|是|憑證鍵，內部穩定識別，跨次送件沿用，避免不同開立者票號碰撞|
+|`issuer_party_id` FK|`uuid`|是|開立主體鍵，識別個人或組織，與受損人及受款人分開|
+|`issued_on` |`date`|是|開立日，辨別開票時點與事故日、付款日及收件日|
+|`currency_code` |`text`|是|原幣，界定憑證各行與分攤金額單位|
 
-<a id="tbl-h_receipt_lines"></a>
+- `(change_id)` → `fact_changes(change_id)`
+- `(issuer_party_id)` → `parties(party_id)`
 
-#### `h_receipt_lines`　收據明細歷程
+<a id="tbl-h_expense_lines"></a>
 
-保存 receipt_lines 每次完整事實。 僅新增。候選鍵 (change_id)。
+#### `h_expense_lines`　費用明細歷程
 
-|欄位|型別|必填|用途與必要性|參照|
-|---|---|---|---|---|
-|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
-|`receipt_ref`|`text`|是|憑證鍵|medical_receipts.receipt_ref|
-|`line_no`|`integer`|是|原件行號|—|
-|`reported_care_code`|`text`|否|原件就醫分類|—|
-|`expense_code`|`text`|是|費用碼|—|
-|`self_paid`|`numeric(22,4)`|是|實付額|—|
+[BR-82](#expense82)　只追加。主鍵 `(change_id)`。
 
-<a id="tbl-h_receipt_line_encounters"></a>
+|欄位與鍵|型別|必填|說明與必要性|
+|---|---|---|---|
+|`change_id` PK, FK|`uuid`|是|異動鍵，保存生效時間、登錄時間及多份來源|
+|`receipt_ref` FK|`text`|是|憑證鍵，內部穩定識別，跨次送件沿用，避免不同開立者票號碰撞|
+|`line_no` |`integer`|是|原件行號，區分同憑證多項同類費用|
+|`expense_code` |`text`|是|費用分類碼，供不同條款判斷適用範圍|
+|`line_amount` |`numeric(22,4)`|是|原列金額，分攤上限，付款及核定另行查證|
 
-#### `h_receipt_line_encounters`　收據明細與就醫歷程
+- `(change_id)` → `fact_changes(change_id)`
+- `(receipt_ref)` → `expense_documents(receipt_ref)`
 
-保存 receipt_line_encounters 每次建立與撤銷。 僅新增。候選鍵 (change_id)。
+<a id="tbl-h_expense_encounters"></a>
 
-|欄位|型別|必填|用途與必要性|參照|
-|---|---|---|---|---|
-|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
-|`receipt_ref`|`text`|是|收據鍵|receipt_lines.receipt_ref|
-|`line_no`|`integer`|是|原件行號|receipt_lines.line_no|
-|`encounter_id`|`uuid`|是|就醫鍵|medical_encounters.encounter_id|
+#### `h_expense_encounters`　費用分攤與就醫歷程
 
-<a id="tbl-h_item_receipt_lines"></a>
+[BR-82](#expense82)　只追加。主鍵 `(change_id)`。
 
-#### `h_item_receipt_lines`　請求項目與收據明細歷程
+|欄位與鍵|型別|必填|說明與必要性|
+|---|---|---|---|
+|`change_id` PK, FK|`uuid`|是|異動鍵，保存生效時間、登錄時間及多份來源|
+|`receipt_ref` FK|`text`|是|憑證鍵，內部穩定識別，跨次送件沿用，避免不同開立者票號碰撞|
+|`line_no` FK|`integer`|是|原件行號，區分同憑證多項同類費用|
+|`split_no` FK|`integer`|是|行內分攤序號，同一行可拆給不同用途，未拆時用 1|
+|`encounter_id` FK|`uuid`|是|就醫鍵，確定此分攤所屬的實際就醫紀錄|
 
-保存 item_receipt_lines 每次建立與撤銷。 僅新增。候選鍵 (change_id)。
+- `(change_id)` → `fact_changes(change_id)`
+- `(encounter_id)` → `medical_encounters(encounter_id)`
+- `(receipt_ref, line_no, split_no)` → `expense_allocations(receipt_ref, line_no, split_no)`
 
-|欄位|型別|必填|用途與必要性|參照|
-|---|---|---|---|---|
-|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
-|`item_id`|`uuid`|是|理賠請求項目鍵|submission_items.item_id|
-|`receipt_ref`|`text`|是|憑證鍵|receipt_lines.receipt_ref|
-|`line_no`|`integer`|是|原件行號|receipt_lines.line_no|
+<a id="tbl-h_item_expenses"></a>
+
+#### `h_item_expenses`　申請項目與費用明細歷程
+
+[BR-82](#expense82)　只追加。主鍵 `(change_id)`。
+
+|欄位與鍵|型別|必填|說明與必要性|
+|---|---|---|---|
+|`change_id` PK, FK|`uuid`|是|異動鍵，保存生效時間、登錄時間及多份來源|
+|`item_id` FK|`uuid`|是|申請項目鍵，逐項界定可查驗的原行|
+|`receipt_ref` FK|`text`|是|憑證鍵，內部穩定識別，跨次送件沿用，避免不同開立者票號碰撞|
+|`line_no` FK|`integer`|是|原件行號，區分同憑證多項同類費用|
+
+- `(change_id)` → `fact_changes(change_id)`
+- `(item_id)` → `submission_items(item_id)`
+- `(receipt_ref, line_no)` → `expense_lines(receipt_ref, line_no)`
 
 <a id="dict-18"></a>
 
@@ -9472,7 +9510,7 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 | `amount` | `numeric(22,4)` | 是 | 分攤至該費用行的原幣金額 |
 
 - `(payment_id)` → [`other_insurance_payments` 其他保險給付紀錄](#tbl-other_insurance_payments)
-- `(receipt_ref, line_no)` → [`receipt_lines` 收據明細](#tbl-receipt_lines)
+- `(receipt_ref, line_no)` → [`expense_lines` 費用明細](#tbl-expense_lines)
 
 <a id="dict-18d"></a>
 
@@ -9962,20 +10000,18 @@ BR-57　核對採用數量、缺件或排除理由並凍結執行依據。
 
 #### `run_expenses`　理算認列費用
 
-某次理算採用的費用
+[BR-82](#expense82)　只追加。主鍵 `(run_id, receipt_ref, line_no, split_no)`。
 
-僅新增。PK `(run_id, receipt_ref, line_no, encounter_id)`
-
-|欄位|型別|必填|用途|移除風險|
-|---|---|---|---|---|
-| `run_id` PK FK | `uuid` | 是 | 理算版本鍵 | 區別不同給付與改判 |
-| `receipt_ref` PK FK | `text` | 是 | 收據鍵 | 追溯同一費用跨案使用 |
-| `line_no` PK FK | `integer` | 是 | 行號 | 一筆原始費用僅計一次 |
-| `encounter_id` PK FK | `uuid` | 是 | 就醫鍵 | 識別跨次收據的實際歸屬 |
-| `recognized` | `numeric(22,4)` | 是 | 認列原幣 | 核對分項可採用額 |
+|欄位與鍵|型別|必填|說明與必要性|
+|---|---|---|---|
+|`run_id` PK, FK|`uuid`|是|理算鍵，鎖定審理單元與規則版本|
+|`receipt_ref` PK, FK|`text`|是|憑證鍵，內部穩定識別，跨次送件沿用，避免不同開立者票號碰撞|
+|`line_no` PK, FK|`integer`|是|原件行號，區分同憑證多項同類費用|
+|`split_no` PK, FK|`integer`|是|行內分攤序號，同一行可拆給不同用途，未拆時用 1|
+|`recognized` |`numeric(22,4)`|是|認列額，按本次理算保留採認金額|
 
 - `(run_id)` → `claim_calculations(run_id)`
-- `(receipt_ref, line_no, encounter_id)` → `expense_splits(receipt_ref, line_no, encounter_id)`
+- `(receipt_ref, line_no, split_no)` → `expense_allocations(receipt_ref, line_no, split_no)`
 
 <a id="tbl-benefit_eligibility_periods"></a>
 
@@ -10708,24 +10744,28 @@ BR-60　逐次記錄通道及實際發送時刻。
 
 ### 20r　他保費用採用與複查
 
-給付版本、收據行、就醫與本次採用金額必須可核對。
+給付版本、費用行、分攤與本次採用金額必須可核對。
 
 <a id="tbl-run_payment_expenses"></a>
 
 #### `run_payment_expenses`　他保費用採用明細
 
-同一收據行分配到多段就醫時，保留他保與本案各自幣別的採用額。 僅新增。候選鍵 (run_id, payment_id, receipt_ref, line_no, encounter_id)。
+[BR-82](#expense82)　只追加。主鍵 `(run_id, payment_id, receipt_ref, line_no, split_no)`。
 
-|欄位|型別|必填|用途與必要性|參照|
-|---|---|---|---|---|
-|`run_id`|`uuid`|是|採用此明細的理算|run_other_payments.run_id, run_expenses.run_id|
-|`payment_id`|`uuid`|是|原他保給付版本|run_other_payments.payment_id, other_payment_expenses.payment_id|
-|`receipt_ref`|`text`|是|原始醫療憑證|other_payment_expenses.receipt_ref, run_expenses.receipt_ref|
-|`line_no`|`integer`|是|原費用行|other_payment_expenses.line_no, run_expenses.line_no|
-|`encounter_id`|`uuid`|是|本案實際採用的就醫段|run_expenses.encounter_id|
-|`receipt_amount`|`numeric(22,4)`|是|收據幣別扣抵額核對就醫段|—|
-|`original_amount`|`numeric(22,4)`|是|他保幣別扣抵額|—|
-|`recognized`|`numeric(22,4)`|是|理算幣別扣抵額|—|
+|欄位與鍵|型別|必填|說明與必要性|
+|---|---|---|---|
+|`run_id` PK, FK|`uuid`|是|理算鍵，鎖定審理單元與規則版本|
+|`payment_id` PK, FK|`uuid`|是|他保給付鍵，追溯原給付版本|
+|`receipt_ref` PK, FK|`text`|是|憑證鍵，內部穩定識別，跨次送件沿用，避免不同開立者票號碰撞|
+|`line_no` PK, FK|`integer`|是|原件行號，區分同憑證多項同類費用|
+|`split_no` PK, FK|`integer`|是|行內分攤序號，同一行可拆給不同用途，未拆時用 1|
+|`receipt_amount` |`numeric(22,4)`|是|原憑證幣別扣抵額，限制同一分攤扣抵|
+|`original_amount` |`numeric(22,4)`|是|他保原幣額，核對他保給付行上限|
+|`recognized` |`numeric(22,4)`|是|認列額，按本次理算保留採認金額|
+
+- `(run_id, payment_id)` → `run_other_payments(run_id, payment_id)`
+- `(payment_id, receipt_ref, line_no)` → `other_payment_expenses(payment_id, receipt_ref, line_no)`
+- `(run_id, receipt_ref, line_no, split_no)` → `run_expenses(run_id, receipt_ref, line_no, split_no)`
 
 <a id="tbl-other_payment_reviews"></a>
 
@@ -12126,15 +12166,15 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 <a id="nf-16"></a>
 
-### 16　收據與費用歸屬
+### 16　通用費用憑證與分攤
 
 |英文表名與繁體中文名稱|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-| `medical_receipts`　醫療收據 | (receipt_ref) | incident_id, currency_code, lock_version | BR-04 依約通過 |
-| `receipt_lines`　收據明細 | (receipt_ref, line_no) | reported_care_code, expense_code, self_paid, lock_version | BR-04 依約通過 |
-| `receipt_line_encounters`　收據明細與就醫 | (receipt_ref, line_no, encounter_id) | 全為主屬性 | BR-04 依約通過 |
-| `item_receipt_lines`　請求項目與收據明細 | (item_id, receipt_ref, line_no) | 全為主屬性 | BR-04 依約通過 |
-| `expense_splits`　費用分攤 | (receipt_ref, line_no, encounter_id) | amount | BR-19 依約通過 |
+|[`expense_documents`　費用憑證](#tbl-expense_documents)|(receipt_ref)|issuer_party_id, issued_on, currency_code, lock_version|BR-82 各非鍵欄位依賴全鍵|
+|[`expense_lines`　費用明細](#tbl-expense_lines)|(receipt_ref, line_no)|expense_code, line_amount, lock_version|BR-82 各非鍵欄位依賴全鍵|
+|[`expense_encounters`　費用分攤與就醫](#tbl-expense_encounters)|(receipt_ref, line_no, split_no)|encounter_id|BR-82 各非鍵欄位依賴全鍵|
+|[`item_expenses`　申請項目與費用明細](#tbl-item_expenses)|(item_id, receipt_ref, line_no)|全為主屬性|BR-82 各非鍵欄位依賴全鍵|
+|[`expense_allocations`　費用分攤](#tbl-expense_allocations)|(receipt_ref, line_no, split_no)|amount|BR-82 各非鍵欄位依賴全鍵|
 
 <a id="nf-16h1"></a>
 
@@ -12152,17 +12192,17 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 <a id="nf-16h2"></a>
 
-### 16h2　醫療版本明細 2
+### 16h2　費用與就醫關聯歷程
 
 依照本節粒度，候選鍵各自決定所有非鍵欄，未假設其他非平凡決定項。只有鍵欄時無非主屬性。
 
 |表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
 |---|---|---|---|
 |`h_assessment_results`　量測結果歷程|(change_id)|assessment_id, instrument_code, version_code, metric_code, measured_value|符合 3NF|
-|`h_medical_receipts`　醫療收據歷程|(change_id)|receipt_ref, incident_id, currency_code|符合 3NF|
-|`h_receipt_lines`　收據明細歷程|(change_id)|receipt_ref, line_no, reported_care_code, expense_code, self_paid|符合 3NF|
-|`h_receipt_line_encounters`　收據明細與就醫歷程|(change_id)|receipt_ref, line_no, encounter_id|符合 3NF|
-|`h_item_receipt_lines`　請求項目與收據明細歷程|(change_id)|item_id, receipt_ref, line_no|符合 3NF|
+|[`h_expense_documents`　費用憑證歷程](#tbl-h_expense_documents)|(change_id)|receipt_ref, issuer_party_id, issued_on, currency_code|BR-82 各非鍵欄位依賴全鍵|
+|[`h_expense_lines`　費用明細歷程](#tbl-h_expense_lines)|(change_id)|receipt_ref, line_no, expense_code, line_amount|BR-82 各非鍵欄位依賴全鍵|
+|[`h_expense_encounters`　費用分攤與就醫歷程](#tbl-h_expense_encounters)|(change_id)|receipt_ref, line_no, split_no, encounter_id|BR-82 各非鍵欄位依賴全鍵|
+|[`h_item_expenses`　申請項目與費用明細歷程](#tbl-h_item_expenses)|(change_id)|item_id, receipt_ref, line_no|BR-82 各非鍵欄位依賴全鍵|
 
 <a id="nf-18"></a>
 
@@ -12293,7 +12333,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 | `calculation_items`　理算明細 | (run_id, line_no) | component_code, amount | BR-11 依約通過 |
 | `calculation_prior_awards`　理算引用的其他項目核定 | (run_id,source_decision_id) | line_no | BR-30 依約通過 |
 | `calculation_adjustments`　理算調整 | (run_id, adjustment_no) | delta_amount, reason, actor_ref | BR-11 依約通過 |
-| `run_expenses`　理算認列費用 | (run_id, receipt_ref, line_no, encounter_id) | recognized | BR-19 依約通過 |
+|[`run_expenses`　理算認列費用](#tbl-run_expenses)|(run_id, receipt_ref, line_no, split_no)|recognized|BR-82 各非鍵欄位依賴全鍵|
 | `benefit_eligibility_periods`　持續給付資格期間 | (run_id, valid_from) | valid_until, state_code | BR-11 依約通過 |
 | `run_limits`　理算限額用量 | (run_id, account_ref) | target_usage, basis_ref | BR-19 依約通過 |
 | `limit_bases`　限額分攤依據 |(run_id,program_ref,evidence_id,source_line)|basis_on, usage_qty|通過¹|
@@ -12418,7 +12458,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
 |---|---|---|---|
-|[`run_payment_expenses`](#tbl-run_payment_expenses)　他保費用採用明細|(run_id, payment_id, receipt_ref, line_no, encounter_id)|receipt_amount, original_amount, recognized|上述相依下符合 3NF|
+|[`run_payment_expenses`　他保費用採用明細](#tbl-run_payment_expenses)|(run_id, payment_id, receipt_ref, line_no, split_no)|receipt_amount, original_amount, recognized|BR-82 各非鍵欄位依賴全鍵|
 |[`other_payment_reviews`](#tbl-other_payment_reviews)　他保給付複查來源|(review_id, payment_id)|無|上述相依下符合 3NF|
 
 <a id="nf-23s"></a>
@@ -12662,7 +12702,6 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |care_scope|text|INPATIENT 純住院、NON_INPATIENT 純非住院、MIXED 混合、UNKNOWN 待查。已知兩類即屬混合，其餘含未知行或無明細時待查|
 |stay_count|bigint|不同已配對住院的次數|
 |unresolved_lines|bigint|未連實際就醫的費用行數|
-|mismatched_lines|bigint|收據與所連住院屬不同事件的行數|
 
 待查行的分類與採用原則見第 1 節。
 
@@ -12719,7 +12758,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |事故、手術、團險資格各有不同日期|分別查核效力、名冊與規則，同一用途不得重複 COVERAGE 或 GROUP|
 |同方案 A、B 每人各 30 萬，另共用家庭 50 萬|A 不得扣 B 的額度。各用 26 萬時家庭上限應攔下第二筆|
 |跨年改判總額不變，或同次住院跨兩年度|舊期釋放、新期占用逐帳戶驗證。跨兩期各 4 晚及 2 晚合計 6 晚，RULE 依原件核對|
-|同一收據拆成不同池、跨人、跨事故或未經申請|理算行無自由輸入池鍵，改由契約給付決定。無對應申請、就醫者或事故均拒絕|
+|同一收據拆成不同池、跨人、跨事故或未經申請|理算行無自由輸入池鍵，改由契約給付決定。無對應申請即拒絕。醫療分攤另查就醫者及事故|
 |核給 10 萬，試加 50 萬無授權款|拒絕。跨幣少匯、重用授權、負準備金及缺必要關卡亦拒絕|
 |前後同一人均 10 萬，另建 5 萬補付及 5 萬追收|即使淨差為零仍拒絕。兩個不同受益人依法重分配另按各自差額核對|
 |先建全年期款，七月復工後申請支付七月舊期款|最新停付期或人工暫停時拒絕預占與實付。六月已取得權利仍依歸屬日判斷|
@@ -14482,73 +14521,70 @@ create table medical.procedure_sessions (
 
 
 
--- @module medical
-create table medical.medical_receipts (
+create table evidence.expense_documents (
  receipt_ref text not null,
- incident_id uuid not null,
+ issuer_party_id uuid not null,
+ issued_on date not null check (isfinite(issued_on)),
  currency_code text not null,
  lock_version bigint not null default 1,
  primary key (receipt_ref),
- foreign key (incident_id) references incidents (incident_id) on delete restrict,
+ foreign key (issuer_party_id) references parties (party_id) on delete restrict,
  check (btrim(receipt_ref) <> ''),
  check (btrim(currency_code) <> ''),
  check (lock_version >= 1)
 );
 
--- @module medical
-create table medical.receipt_lines (
+create table evidence.expense_lines (
  receipt_ref text not null,
  line_no integer not null,
- reported_care_code text,
  expense_code text not null,
- self_paid numeric(22,4) not null,
+ line_amount numeric(22,4) not null,
  lock_version bigint not null default 1,
  primary key (receipt_ref, line_no),
- foreign key (receipt_ref) references medical_receipts (receipt_ref) on delete restrict,
+ foreign key (receipt_ref) references expense_documents (receipt_ref) on delete restrict,
  check (btrim(receipt_ref) <> ''),
- check (btrim(reported_care_code) <> ''),
  check (btrim(expense_code) <> ''),
- check (self_paid <> 'NaN'::numeric),
+ check (line_amount <> 'NaN'::numeric),
  check (line_no > 0),
- check (self_paid >= 0),
- check (reported_care_code in ('INPATIENT','OUTPATIENT','EMERGENCY','OTHER')),
+ check (line_amount >= 0),
  check (lock_version >= 1)
 );
 
--- @module medical
-create table medical.receipt_line_encounters (
+create table evidence.expense_allocations (
  receipt_ref text not null,
  line_no integer not null,
- encounter_id uuid not null,
- primary key (receipt_ref, line_no, encounter_id),
- foreign key (encounter_id) references medical_encounters (encounter_id) on delete restrict,
- foreign key (receipt_ref, line_no) references receipt_lines (receipt_ref, line_no) on delete restrict,
- check (btrim(receipt_ref) <> '')
+ split_no integer not null check (split_no>0),
+ amount numeric(22,4) not null,
+ primary key (receipt_ref, line_no, split_no),
+ foreign key (receipt_ref, line_no) references expense_lines (receipt_ref, line_no) on delete restrict,
+ check (btrim(receipt_ref) <> ''),
+ check (amount <> 'NaN'::numeric),
+ check (amount > 0)
 );
 
 -- @module medical
-create table medical.item_receipt_lines (
+create table medical.expense_encounters (
+ receipt_ref text not null,
+ line_no integer not null,
+ split_no integer not null,
+ encounter_id uuid not null,
+ primary key (receipt_ref, line_no, split_no),
+ foreign key (encounter_id) references medical_encounters (encounter_id) on delete restrict,
+ foreign key (receipt_ref, line_no, split_no) references expense_allocations (receipt_ref, line_no, split_no) on delete restrict,
+ check (btrim(receipt_ref) <> '')
+);
+
+create table evidence.item_expenses (
  item_id uuid not null,
  receipt_ref text not null,
  line_no integer not null,
  primary key (item_id, receipt_ref, line_no),
  foreign key (item_id) references submission_items (item_id) on delete restrict,
- foreign key (receipt_ref, line_no) references receipt_lines (receipt_ref, line_no) on delete restrict,
+ foreign key (receipt_ref, line_no) references expense_lines (receipt_ref, line_no) on delete restrict,
  check (btrim(receipt_ref) <> '')
 );
 
--- @module medical
-create table medical.expense_splits (
- receipt_ref text not null,
- line_no integer not null,
- encounter_id uuid not null,
- amount numeric(22,4) not null,
- primary key (receipt_ref, line_no, encounter_id),
- foreign key (receipt_ref, line_no, encounter_id) references receipt_line_encounters (receipt_ref, line_no, encounter_id) on delete restrict,
- check (btrim(receipt_ref) <> ''),
- check (amount <> 'NaN'::numeric),
- check (amount > 0)
-);
+
 
 create table adjudication.assessment_cases (
  assessment_case_id uuid not null,
@@ -14764,7 +14800,7 @@ create table adjudication.other_payment_evidence (
  foreign key (evidence_id) references evidence_records (evidence_id)
 );
 
--- @module medical
+-- @module coordination
 create table adjudication.other_payment_expenses (
  payment_id uuid not null,
  receipt_ref text not null check (btrim(receipt_ref)<>''),
@@ -14772,7 +14808,7 @@ create table adjudication.other_payment_expenses (
  amount numeric(22,4) not null check (amount<>'NaN'::numeric),
  primary key (payment_id,receipt_ref,line_no),
  foreign key (payment_id) references other_insurance_payments (payment_id),
- foreign key (receipt_ref,line_no) references receipt_lines (receipt_ref,line_no), check (amount>0)
+ foreign key (receipt_ref,line_no) references expense_lines (receipt_ref,line_no), check (amount>0)
 );
 
 create table adjudication.claim_calculations (
@@ -14986,16 +15022,15 @@ create table adjudication.calculation_adjustments (
  check (adjustment_no > 0 and delta_amount <> 0)
 );
 
--- @module medical
 create table adjudication.run_expenses (
  run_id uuid not null,
  receipt_ref text not null,
  line_no integer not null,
- encounter_id uuid not null,
+ split_no integer not null check (split_no>0),
  recognized numeric(22,4) not null,
- primary key (run_id, receipt_ref, line_no, encounter_id),
+ primary key (run_id, receipt_ref, line_no, split_no),
  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
- foreign key (receipt_ref, line_no, encounter_id) references expense_splits (receipt_ref, line_no, encounter_id) on delete restrict,
+ foreign key (receipt_ref, line_no, split_no) references expense_allocations (receipt_ref, line_no, split_no) on delete restrict,
  check (btrim(receipt_ref) <> ''),
  check (recognized <> 'NaN'::numeric),
  check (recognized > 0)
@@ -16156,9 +16191,9 @@ create index ix_item_stays_encounter_id on item_stays (encounter_id);
 create index ix_procedures_incident_id on procedures (incident_id);
 create index ix_assessments_incident_id on assessments (incident_id);
 create index ix_assessment_results_instrument_code on assessment_results (instrument_code, version_code, metric_code);
-create index ix_medical_receipts_incident_id on medical_receipts (incident_id);
-create index ix_receipt_line_encounters_encounter_id on receipt_line_encounters (encounter_id);
-create index ix_item_receipt_lines_receipt_ref on item_receipt_lines (receipt_ref, line_no);
+create index ix_expense_documents_issuer on expense_documents (issuer_party_id);
+create index ix_expense_encounters_encounter_id on expense_encounters (encounter_id);
+create index ix_item_expenses_receipt_ref on item_expenses (receipt_ref, line_no);
 create index ix_coverage_subjects_party_id on coverage_subjects (party_id);
 create index ix_policy_roles_party_id on policy_roles (party_id);
 create index ix_policy_claims_policy_id on policy_claims (policy_id);
@@ -16218,7 +16253,7 @@ create index ix_coverage_assessments_item_id on coverage_assessments (item_id);
 create index ix_claim_identities_identity_entry_id on claim_identities (identity_entry_id, reviewed_at);
 create index ix_revision_evidence_evidence_id on revision_evidence (evidence_id);
 create index ix_review_decisions_decision_id on review_decisions (decision_id);
-create index ix_run_expenses_receipt_ref on run_expenses (receipt_ref, line_no, encounter_id);
+create index ix_run_expenses_receipt_ref on run_expenses (receipt_ref, line_no, split_no);
 create index ix_run_limits_account_ref on run_limits (account_ref);
 create index ix_prior_source15 on calculation_prior_awards (source_decision_id,run_id);
 create index ix_recovery_sources_payment_ref on recovery_sources (payment_ref, allocation_id);
@@ -16265,13 +16300,13 @@ create view opt_api.collection_authorities with (security_invoker=true) as selec
 create view opt_api.coordination_shares with (security_invoker=true) as select * from adjudication.coordination_shares offset 0;
 create view opt_api.diagnosis_sources with (security_invoker=true) as select * from medical.diagnosis_sources offset 0;
 create view opt_api.diagnosis_versions with (security_invoker=true) as select * from medical.diagnosis_versions offset 0;
-create view opt_api.expense_splits with (security_invoker=true) as select * from medical.expense_splits offset 0;
+create view opt_api.expense_allocations with (security_invoker=true) as select * from evidence.expense_allocations offset 0;
 create view opt_api.fx_confirmations with (security_invoker=true) as select * from payment.fx_confirmations offset 0;
-create view opt_api.item_receipt_lines with (security_invoker=true) as select * from medical.item_receipt_lines offset 0;
+create view opt_api.item_expenses with (security_invoker=true) as select * from evidence.item_expenses offset 0;
 create view opt_api.limit_hold_events with (security_invoker=true) as select * from adjudication.limit_hold_events offset 0;
 create view opt_api.limit_holds with (security_invoker=true) as select * from adjudication.limit_holds offset 0;
 create view opt_api.medical_encounters with (security_invoker=true) as select * from medical.medical_encounters offset 0;
-create view opt_api.medical_receipts with (security_invoker=true) as select * from medical.medical_receipts offset 0;
+create view opt_api.expense_documents with (security_invoker=true) as select * from evidence.expense_documents offset 0;
 create view opt_api.offset_applications with (security_invoker=true) as select * from settlement.offset_applications offset 0;
 create view opt_api.offset_debts with (security_invoker=true) as select * from settlement.offset_debts offset 0;
 create view opt_api.other_insurance_coverages with (security_invoker=true) as select * from adjudication.other_insurance_coverages offset 0;
@@ -16280,8 +16315,8 @@ create view opt_api.other_payment_evidence with (security_invoker=true) as selec
 create view opt_api.other_payment_expenses with (security_invoker=true) as select * from adjudication.other_payment_expenses offset 0;
 create view opt_api.premium_waivers with (security_invoker=true) as select * from entitlement.premium_waivers offset 0;
 create view opt_api.procedures with (security_invoker=true) as select * from medical.procedures offset 0;
-create view opt_api.receipt_line_encounters with (security_invoker=true) as select * from medical.receipt_line_encounters offset 0;
-create view opt_api.receipt_lines with (security_invoker=true) as select * from medical.receipt_lines offset 0;
+create view opt_api.expense_encounters with (security_invoker=true) as select * from medical.expense_encounters offset 0;
+create view opt_api.expense_lines with (security_invoker=true) as select * from evidence.expense_lines offset 0;
 create view opt_api.reserve_movements with (security_invoker=true) as select * from claim.reserve_movements offset 0;
 create view opt_api.reserve_reversals with (security_invoker=true) as select * from claim.reserve_reversals offset 0;
 create view opt_api.review_candidates with (security_invoker=true) as select * from adjudication.review_candidates offset 0;
@@ -16985,15 +17020,6 @@ begin
         if new.encounter_type<>old.encounter_type or new.incident_id<>old.incident_id then
             raise exception 'Encounter context is immutable';
         end if;
-    elsif tg_table_name='medical_receipts' then
-        if new.incident_id<>old.incident_id then
-            raise exception 'Receipt context is immutable';
-        end if;
-    elsif tg_table_name='receipt_line_encounters' then
-        if not exists (select 1 from opt_api.medical_receipts r join opt_api.medical_encounters e using(incident_id)
-            where r.receipt_ref=new.receipt_ref and e.encounter_id=new.encounter_id) then
-            raise exception 'Receipt and encounter context mismatch';
-        end if;
     elsif not exists(select 1 from opt_api.medical_encounters where encounter_id=new.encounter_id
                       and encounter_type='INPATIENT') then
         raise exception 'Inpatient encounter required';
@@ -17005,10 +17031,10 @@ $$;
 create view v_receipt_care with (security_invoker=true) as
 with facts as (
     select r.receipt_ref,l.line_no,e.encounter_id,e.encounter_type,
-           coalesce(e.encounter_type,l.reported_care_code) as care,
-           e.incident_id<>r.incident_id as mismatch
-    from opt_api.medical_receipts r left join opt_api.receipt_lines l using(receipt_ref)
-    left join opt_api.receipt_line_encounters x using(receipt_ref,line_no)
+           e.encounter_type as care
+    from opt_api.expense_documents r left join opt_api.expense_lines l using(receipt_ref)
+    left join expense_allocations a using(receipt_ref,line_no)
+  left join opt_api.expense_encounters x using(receipt_ref,line_no,split_no)
     left join opt_api.medical_encounters e using(encounter_id)
 )
 select receipt_ref,
@@ -17017,8 +17043,7 @@ select receipt_ref,
          when bool_or(care='INPATIENT') then 'INPATIENT'
          else 'NON_INPATIENT' end as care_scope,
     count(distinct encounter_id) filter(where encounter_type='INPATIENT') as stay_count,
-    count(distinct line_no) filter(where encounter_id is null) as unresolved_lines,
-    count(distinct line_no) filter(where mismatch) as mismatched_lines
+    count(distinct line_no) filter(where encounter_id is null) as unresolved_lines
 from facts group by receipt_ref;
 
 create function check_principal() returns trigger language plpgsql set search_path from current as $$
@@ -17121,14 +17146,10 @@ for each row execute function payment_guard();
 create constraint trigger payment_guard_settlement_adjustments after insert on settlement_adjustments deferrable initially deferred
 for each row execute function payment_guard();
 
-create trigger check_encounter_medical_receipts before update on medical_receipts
-for each row execute function check_encounter();
 
 create trigger check_encounter_medical_encounters before update on medical_encounters
 for each row execute function check_encounter();
 
-create trigger check_encounter_receipt_line_encounters before insert on receipt_line_encounters
-for each row execute function check_encounter();
 
 create trigger check_encounter_item_stays before insert on item_stays
 for each row execute function check_encounter();
@@ -17650,13 +17671,13 @@ $$;
 create function check_expenses() returns trigger language plpgsql set search_path from current as $$
 begin
     if tg_table_name='run_expenses' then
-        if new.recognized>(select amount from opt_api.expense_splits where receipt_ref=new.receipt_ref
-          and line_no=new.line_no and encounter_id=new.encounter_id) then
+        if new.recognized>(select amount from opt_api.expense_allocations where receipt_ref=new.receipt_ref
+          and line_no=new.line_no and split_no=new.split_no) then
             raise exception 'Expense exceeds split';
         end if;
     else
-        if (select sum(amount) from opt_api.expense_splits where receipt_ref=new.receipt_ref and line_no=new.line_no)
-          >(select self_paid from opt_api.receipt_lines where receipt_ref=new.receipt_ref and line_no=new.line_no) then
+        if (select sum(amount) from opt_api.expense_allocations where receipt_ref=new.receipt_ref and line_no=new.line_no)
+          >(select line_amount from opt_api.expense_lines where receipt_ref=new.receipt_ref and line_no=new.line_no) then
             raise exception 'Expense split exceeds original';
         end if;
     end if;
@@ -17698,10 +17719,10 @@ begin
             and y.cause_code=c.cause_code)) then
         raise exception 'Inconsistent evidence or cause';
     end if;
-    if exists(select 1 from v_current_expenses x join opt_api.expense_splits s using(receipt_ref,line_no,encounter_id)
+    if exists(select 1 from v_current_expenses x join opt_api.expense_allocations s using(receipt_ref,line_no,split_no)
           where x.run_id=d.run_id and x.pool_ref is not null and
           (select sum(y.recognized) from v_current_expenses y where y.receipt_ref=x.receipt_ref
-            and y.line_no=x.line_no and y.encounter_id=x.encounter_id and y.pool_ref=x.pool_ref)>s.amount) then
+            and y.line_no=x.line_no and y.split_no=x.split_no and y.pool_ref=x.pool_ref)>s.amount) then
         raise exception 'Duplicate reimbursement';
     end if;
     if exists(select 1 from decision_checks x join benefit_checks c using(check_id)
@@ -17975,16 +17996,16 @@ for each row execute function check_money_source();
 create constraint trigger v5_check_money_source_reserve_reversals after insert on reserve_reversals deferrable initially deferred
 for each row execute function check_money_source();
 
-create trigger v5_check_expenses_expense_splits after insert on expense_splits
+create trigger v5_check_expenses_expense_allocations after insert on expense_allocations
 for each row execute function check_expenses();
 
 create trigger v5_check_expenses_run_expenses after insert on run_expenses
 for each row execute function check_expenses();
 
-create trigger iso_receipt_lines before update on receipt_lines
+create trigger iso_expense_lines before update on expense_lines
 for each row execute function require_serializable();
 
-create trigger v5_check_expenses_receipt_lines after update on receipt_lines
+create trigger v5_check_expenses_expense_lines after update on expense_lines
 for each row execute function check_expenses();
 
 create constraint trigger v5_require_seal_claim_decisions after insert on claim_decisions deferrable initially deferred
@@ -18221,12 +18242,12 @@ begin
         raise exception 'Missing expense recognition';
     end if;
     if exists(select 1 from opt_api.run_expenses x where x.run_id=r.run_id) and not exists(select 1 from coverage_benefits z where z.coverage_id=e.coverage_id and z.benefit_ref=e.benefit_ref and z.expense_pool is not null) then raise exception 'Contract must define reimbursement pool'; end if;
-    if exists(select 1 from opt_api.run_expenses x join opt_api.medical_encounters m using(encounter_id)
+    if exists(select 1 from opt_api.run_expenses x join opt_api.expense_encounters link using(receipt_ref,line_no,split_no) join opt_api.medical_encounters m using(encounter_id)
        join incidents p on p.incident_id=m.incident_id
        where x.run_id=r.run_id and (p.party_id is distinct from person_key or person_key is null
           or not exists(select 1 from run_incidents i join incident_revisions v using(revision_id)
                          where i.run_id=x.run_id and v.incident_id=p.incident_id)
-          or not exists(select 1 from opt_api.item_receipt_lines l join item_review_units h using(item_id)
+          or not exists(select 1 from opt_api.item_expenses l join item_review_units h using(item_id)
                          where h.review_unit_id=e.review_unit_id and l.receipt_ref=x.receipt_ref and l.line_no=x.line_no))) then
         raise exception 'Expense not attributable to request, person and incident';
     end if;
@@ -19439,7 +19460,7 @@ create table claim.fact_changes (
  check ((operation='ASSERT')=(prior_id is null)),
  check (change_id<>prior_id),
  check (isfinite(effective_on)),
- check (entity_name in ('parties','persons','party_identifiers','claim_submissions','submission_items','item_parties','incidents','incident_categories','item_incidents','incident_links','medical_encounters','ward_segments','item_stays','procedures','assessments','assessment_results','medical_receipts','receipt_lines','receipt_line_encounters','item_receipt_lines','claim_review_units','item_review_units','benefit_due_events','review_unit_claimants','review_unit_incidents','item_evidence'))
+ check (entity_name in ('parties','persons','party_identifiers','claim_submissions','submission_items','item_parties','incidents','incident_categories','item_incidents','incident_links','medical_encounters','ward_segments','item_stays','procedures','assessments','assessment_results','expense_documents','expense_lines','expense_encounters','item_expenses','claim_review_units','item_review_units','benefit_due_events','review_unit_claimants','review_unit_incidents','item_evidence'))
 );
 
 create table claim.change_sources (
@@ -19709,44 +19730,42 @@ create table claim.h_assessment_results (
  foreign key (instrument_code, version_code, metric_code) references assessment_metrics (instrument_code, version_code, metric_code) on delete restrict
 );
 
--- @module medical
-create table claim.h_medical_receipts (
+create table claim.h_expense_documents (
  change_id uuid not null,
  receipt_ref text not null check (btrim(receipt_ref)<>''),
- incident_id uuid not null,
+ issuer_party_id uuid not null,
+ issued_on date not null check (isfinite(issued_on)),
  currency_code text not null check (btrim(currency_code)<>''),
  primary key (change_id),
  foreign key (change_id) references fact_changes (change_id) on delete restrict,
- foreign key (incident_id) references incidents (incident_id) on delete restrict
+ foreign key (issuer_party_id) references parties (party_id) on delete restrict
 );
 
--- @module medical
-create table claim.h_receipt_lines (
+create table claim.h_expense_lines (
  change_id uuid not null,
  receipt_ref text not null check (btrim(receipt_ref)<>''),
  line_no integer not null,
- reported_care_code text check (btrim(reported_care_code)<>''),
  expense_code text not null check (btrim(expense_code)<>''),
- self_paid numeric(22,4) not null,
+ line_amount numeric(22,4) not null,
  primary key (change_id),
  foreign key (change_id) references fact_changes (change_id) on delete restrict,
- foreign key (receipt_ref) references medical_receipts (receipt_ref) on delete restrict
+ foreign key (receipt_ref) references expense_documents (receipt_ref) on delete restrict
 );
 
 -- @module medical
-create table claim.h_receipt_line_encounters (
+create table claim.h_expense_encounters (
  change_id uuid not null,
  receipt_ref text not null check (btrim(receipt_ref)<>''),
  line_no integer not null,
+ split_no integer not null,
  encounter_id uuid not null,
  primary key (change_id),
  foreign key (change_id) references fact_changes (change_id) on delete restrict,
  foreign key (encounter_id) references medical_encounters (encounter_id) on delete restrict,
- foreign key (receipt_ref, line_no) references receipt_lines (receipt_ref, line_no) on delete restrict
+ foreign key (receipt_ref, line_no, split_no) references expense_allocations (receipt_ref, line_no, split_no) on delete restrict
 );
 
--- @module medical
-create table claim.h_item_receipt_lines (
+create table claim.h_item_expenses (
  change_id uuid not null,
  item_id uuid not null,
  receipt_ref text not null check (btrim(receipt_ref)<>''),
@@ -19754,7 +19773,7 @@ create table claim.h_item_receipt_lines (
  primary key (change_id),
  foreign key (change_id) references fact_changes (change_id) on delete restrict,
  foreign key (item_id) references submission_items (item_id) on delete restrict,
- foreign key (receipt_ref, line_no) references receipt_lines (receipt_ref, line_no) on delete restrict
+ foreign key (receipt_ref, line_no) references expense_lines (receipt_ref, line_no) on delete restrict
 );
 
 create unique index single_child22 on fact_changes(prior_id) where prior_id is not null;
@@ -19806,7 +19825,8 @@ create function project22() returns trigger language plpgsql set search_path fro
 declare f record; prev uuid; target text; pred text; names text; vals text; sets text; qty bigint;
 begin
  select * into strict f from fact_changes where change_id=new.change_id;
- if f.entity_name<>tg_argv[1] or (tg_argv[2]='LINK' and f.operation in ('CORRECT','REISSUE'))
+ if (f.entity_name='expense_documents' and not exists(select 1 from change_sources where change_id=f.change_id))
+  or f.entity_name<>tg_argv[1] or (tg_argv[2]='LINK' and f.operation in ('CORRECT','REISSUE'))
   or (tg_argv[2]<>'LINK' and f.operation in ('REVOKE','RESTORE'))
   or (f.prior_id is not null and not exists(select 1 from change_sources where change_id=f.change_id))
  then raise exception 'Wrong payload, operation or missing evidence'; end if;
@@ -20003,12 +20023,13 @@ begin
      where x.run_id=k and claim.run_visible79(r.run_id,w.change_id,x.used_on)
       and not exists(select 1 from run_fact_changes z where z.run_id=k and z.change_id=w.change_id and z.used_on=x.used_on))))
  then raise exception 'Missing encounter or ward segment version'; end if;
- if exists(select 1 from run_expenses e where e.run_id=k and not exists(
-  select 1 from run_fact_changes a join h_receipt_line_encounters l using(change_id)
-   join (run_fact_changes b join h_receipt_lines x using(change_id)) on b.run_id=a.run_id and x.receipt_ref=l.receipt_ref and x.line_no=l.line_no
+ if exists(select 1 from run_expenses e join expense_encounters cur using(receipt_ref,line_no,split_no)
+ where e.run_id=k and not exists(
+  select 1 from run_fact_changes a join h_expense_encounters l using(change_id)
+   join (run_fact_changes b join h_expense_lines x using(change_id)) on b.run_id=a.run_id and x.receipt_ref=l.receipt_ref and x.line_no=l.line_no
    join (run_fact_changes c join h_medical_encounters y using(change_id)) on c.run_id=a.run_id and y.encounter_id=l.encounter_id
-   join (run_fact_changes d join h_medical_receipts z using(change_id)) on d.run_id=a.run_id and z.receipt_ref=l.receipt_ref
-   where a.run_id=k and l.receipt_ref=e.receipt_ref and l.line_no=e.line_no and l.encounter_id=e.encounter_id
+   join (run_fact_changes d join h_expense_documents z using(change_id)) on d.run_id=a.run_id and z.receipt_ref=l.receipt_ref
+   where a.run_id=k and l.receipt_ref=e.receipt_ref and l.line_no=e.line_no and l.split_no=e.split_no and l.encounter_id=cur.encounter_id
    and a.used_on=b.used_on and b.used_on=c.used_on and c.used_on=d.used_on))
  or exists(select 1 from run_assessments a join assessment_observations o using(determination_id)
   where a.run_id=k and not exists(select 1 from run_fact_changes b join h_assessment_results v using(change_id)
@@ -20253,20 +20274,20 @@ create table medical.procedure_sites (
  foreign key (change_id) references h_procedures (change_id) deferrable initially deferred
 );
 -- 20r 他保費用採用與複查 · run_payment_expenses　他保費用採用明細
--- @module medical
+-- @module coordination
 create table adjudication.run_payment_expenses (
   run_id uuid not null,
   payment_id uuid not null,
   receipt_ref text not null check (btrim(receipt_ref)<>''),
   line_no integer not null,
-  encounter_id uuid not null,
+  split_no integer not null check (split_no>0),
   receipt_amount numeric(22,4) not null,
   original_amount numeric(22,4) not null,
   recognized numeric(22,4) not null,
-  primary key (run_id, payment_id, receipt_ref, line_no, encounter_id),
+  primary key (run_id, payment_id, receipt_ref, line_no, split_no),
   foreign key (run_id, payment_id) references run_other_payments (run_id, payment_id) on delete restrict,
   foreign key (payment_id, receipt_ref, line_no) references other_payment_expenses (payment_id, receipt_ref, line_no) on delete restrict,
-  foreign key (run_id, receipt_ref, line_no, encounter_id) references run_expenses (run_id, receipt_ref, line_no, encounter_id) on delete restrict,
+  foreign key (run_id, receipt_ref, line_no, split_no) references run_expenses (run_id, receipt_ref, line_no, split_no) on delete restrict,
   check (receipt_amount>0 and receipt_amount<'NaN'::numeric and original_amount>0 and original_amount<'NaN'::numeric and recognized>0 and recognized<'NaN'::numeric)
 );
 
@@ -20283,7 +20304,7 @@ create table adjudication.other_payment_reviews (
 create view opt_api.other_payment_reviews with (security_invoker=true) as select * from adjudication.other_payment_reviews offset 0;
 create view opt_api.run_payment_expenses with (security_invoker=true) as select * from adjudication.run_payment_expenses offset 0;
 create index ix_external_expense15 on other_payment_expenses (receipt_ref,line_no,payment_id);
-create index ix_item_receipt15 on h_item_receipt_lines (receipt_ref,line_no,item_id);
+create index ix_item_receipt15 on h_item_expenses (receipt_ref,line_no,item_id);
 create view claim.v_unit_edges23 with (security_invoker=true) as
  with pools as (
  select r.review_unit_id,'L' k,l.account_ref ref from claim_calculations r join run_limits l using(run_id)
@@ -20320,8 +20341,6 @@ create view claim.v_policy_seeds23 with (security_invoker=true) as
  union select e.change_id,p.party_id from h_procedures e join h_item_incidents m using(incident_id) join h_item_parties p using(item_id)
  union select e.change_id,p.party_id from h_assessments e join h_item_incidents m using(incident_id) join h_item_parties p using(item_id)
  union select w.change_id,p.party_id from h_assessment_results w join h_assessments e using(assessment_id) join h_item_incidents m using(incident_id) join h_item_parties p using(item_id)
- union select e.change_id,p.party_id from h_medical_receipts e join h_item_incidents m using(incident_id) join h_item_parties p using(item_id)
- union select w.change_id,p.party_id from h_receipt_lines w join h_medical_receipts e using(receipt_ref) join h_item_incidents m using(incident_id) join h_item_parties p using(item_id)
 -- END MED22
  ), seeds(kind,event_id,coverage_id) as (
  select 'CHANGE'::text,i.event_id,c.coverage_id from identities i join v_party_coverages23 c using(party_id)
@@ -20353,6 +20372,12 @@ create view claim.v_impacted_units23 with (security_invoker=true) as
  ), seed(kind,event_id,review_unit_id) as (
  select d.kind,d.event_id,r.review_unit_id from direct d join claim_calculations r using(run_id)
  union select 'CHANGE',change_id,review_unit_id from change_scopes
+-- BEGIN MED22
+ union select 'CHANGE',x.change_id,u.review_unit_id from h_expense_encounters x join h_item_expenses i using(receipt_ref,line_no) join h_item_review_units u using(item_id)
+-- END MED22
+ union select 'CHANGE',s.change_id,u.review_unit_id from h_item_expenses s join h_item_review_units u using(item_id)
+ union select 'CHANGE',l.change_id,u.review_unit_id from h_expense_lines l join h_item_expenses s using(receipt_ref,line_no) join h_item_review_units u using(item_id)
+ union select 'CHANGE',z.change_id,u.review_unit_id from h_expense_documents z join h_item_expenses s using(receipt_ref) join h_item_review_units u using(item_id)
  union select p.kind,p.event_id,u.review_unit_id from v_policy_seeds23 p join policy_claims c using(policy_id)
  join claim_review_units u using(claim_id)
  union select 'CHANGE',e.change_id,u.review_unit_id from h_item_evidence e join h_item_review_units u using(item_id)
@@ -20390,12 +20415,10 @@ create view claim.v_impacted_units23 with (security_invoker=true) as
  join opt_api.other_payment_expenses m on m.payment_id=p.payment_id
  join opt_api.run_expenses x on x.receipt_ref=m.receipt_ref and x.line_no=m.line_no
  join claim_calculations r on r.run_id=x.run_id
--- BEGIN MED22
  union select 'OTHER',n.payment_id,u.review_unit_id from opt_api.other_insurance_payments n
  join opt_api.other_payment_expenses m on m.payment_id=n.payment_id
- join h_item_receipt_lines l on l.receipt_ref=m.receipt_ref and l.line_no=m.line_no
+ join h_item_expenses l on l.receipt_ref=m.receipt_ref and l.line_no=m.line_no
  join h_item_review_units u using(item_id)
--- END MED22
  union select 'OTHER',n.payment_id,r.review_unit_id from opt_api.other_insurance_payments n
  join opt_api.other_insurance_payments p on p.external_event_id=n.external_event_id and p.recorded_at<n.recorded_at
  join opt_api.run_other_payments x on x.payment_id=p.payment_id join claim_calculations r on r.run_id=x.run_id
@@ -20526,14 +20549,14 @@ create trigger apply22 after insert on h_assessments for each row execute functi
 create trigger guard22 before insert or update or delete on assessments for each row execute function projection_guard22();
 create trigger apply22 after insert on h_assessment_results for each row execute function project22('medical','assessment_results','VERSIONED','assessment_id,instrument_code,version_code,metric_code');
 create trigger guard22 before insert or update or delete on assessment_results for each row execute function projection_guard22();
-create trigger apply22 after insert on h_medical_receipts for each row execute function project22('medical','medical_receipts','VERSIONED','receipt_ref');
-create trigger guard22 before insert or update or delete on medical_receipts for each row execute function projection_guard22();
-create trigger apply22 after insert on h_receipt_lines for each row execute function project22('medical','receipt_lines','VERSIONED','receipt_ref,line_no');
-create trigger guard22 before insert or update or delete on receipt_lines for each row execute function projection_guard22();
-create trigger apply22 after insert on h_receipt_line_encounters for each row execute function project22('medical','receipt_line_encounters','LINK','receipt_ref,line_no,encounter_id');
-create trigger guard22 before insert or update or delete on receipt_line_encounters for each row execute function projection_guard22();
-create trigger apply22 after insert on h_item_receipt_lines for each row execute function project22('medical','item_receipt_lines','LINK','item_id,receipt_ref,line_no');
-create trigger guard22 before insert or update or delete on item_receipt_lines for each row execute function projection_guard22();
+create trigger apply22 after insert on h_expense_documents for each row execute function project22('evidence','expense_documents','VERSIONED','receipt_ref');
+create trigger guard22 before insert or update or delete on expense_documents for each row execute function projection_guard22();
+create trigger apply22 after insert on h_expense_lines for each row execute function project22('evidence','expense_lines','VERSIONED','receipt_ref,line_no');
+create trigger guard22 before insert or update or delete on expense_lines for each row execute function projection_guard22();
+create trigger apply22 after insert on h_expense_encounters for each row execute function project22('medical','expense_encounters','LINK','receipt_ref,line_no,split_no,encounter_id');
+create trigger guard22 before insert or update or delete on expense_encounters for each row execute function projection_guard22();
+create trigger apply22 after insert on h_item_expenses for each row execute function project22('evidence','item_expenses','LINK','item_id,receipt_ref,line_no');
+create trigger guard22 before insert or update or delete on item_expenses for each row execute function projection_guard22();
 
 
 
@@ -20605,12 +20628,12 @@ begin
    where s.run_id=x.run_id and s.payment_id=x.payment_id))
  or exists(select 1 from opt_api.run_payment_expenses s join opt_api.other_payment_expenses m using(payment_id,receipt_ref,line_no)
   where s.run_id=new.run_id group by s.payment_id,s.receipt_ref,s.line_no,m.amount having sum(s.original_amount)>m.amount)
- or exists(select 1 from opt_api.run_payment_expenses s join opt_api.run_expenses e using(run_id,receipt_ref,line_no,encounter_id)
-  where s.run_id=new.run_id group by s.receipt_ref,s.line_no,s.encounter_id,e.recognized having sum(s.receipt_amount)>e.recognized)
+ or exists(select 1 from opt_api.run_payment_expenses s join opt_api.run_expenses e using(run_id,receipt_ref,line_no,split_no)
+  where s.run_id=new.run_id group by s.receipt_ref,s.line_no,s.split_no,e.recognized having sum(s.receipt_amount)>e.recognized)
  or exists(select 1 from opt_api.run_payment_expenses s join opt_api.other_insurance_payments p using(payment_id)
   join opt_api.other_insurance_coverages o using(other_id) join claim_calculations r using(run_id)
   join claim_review_units u using(review_unit_id) join policy_claims c using(claim_id)
-  join opt_api.medical_receipts z on z.receipt_ref=s.receipt_ref
+  join opt_api.expense_documents z on z.receipt_ref=s.receipt_ref
   where s.run_id=new.run_id and ((c.currency_code=o.currency_code and s.original_amount<>s.recognized)
   or (z.currency_code=c.currency_code and s.receipt_amount<>s.recognized)
   or (z.currency_code=o.currency_code and s.receipt_amount<>s.original_amount)))
@@ -20618,6 +20641,54 @@ begin
  return new;
 end;
 $$;
+-- BR-82 封存時逐筆核對本次採用的憑證版本、申請範圍及分攤額。
+create view evidence.v_expense_evidence with (security_invoker=true) as
+ select d.receipt_ref,d.change_id,s.evidence_id,r.type_code,r.received_at
+ from h_expense_documents d join change_sources s using(change_id)
+ join evidence_records r using(evidence_id);
+
+create function adjudication.expense82() returns trigger language plpgsql set search_path from current as $$
+declare unit_key uuid; rule_key uuid; claim_ccy text;
+begin
+ select r.review_unit_id,r.rule_version_id,c.currency_code into strict unit_key,rule_key,claim_ccy
+ from claim_calculations r join claim_review_units u using(review_unit_id) join policy_claims c using(claim_id)
+ where r.run_id=new.run_id;
+ if exists(select 1 from run_expenses e where e.run_id=new.run_id and not exists(
+  select 1 from run_fact_changes a join h_expense_lines l using(change_id)
+  join h_expense_documents z on z.receipt_ref=l.receipt_ref
+  join run_fact_changes b on b.change_id=z.change_id and b.run_id=a.run_id and b.used_on=a.used_on
+  join h_item_expenses i on i.receipt_ref=l.receipt_ref and i.line_no=l.line_no
+  join run_fact_changes f on f.change_id=i.change_id and f.run_id=a.run_id and f.used_on=a.used_on
+  join h_item_review_units u on u.item_id=i.item_id and u.review_unit_id=unit_key
+  join run_fact_changes v on v.change_id=u.change_id and v.run_id=a.run_id and v.used_on=a.used_on
+  where a.run_id=e.run_id and l.receipt_ref=e.receipt_ref and l.line_no=e.line_no
+   and z.currency_code=claim_ccy and e.recognized<=l.line_amount
+   and (select sum(g.amount) from expense_allocations g where g.receipt_ref=l.receipt_ref and g.line_no=l.line_no)<=l.line_amount
+   and exists(select 1 from item_expenses t join item_review_units j using(item_id)
+    where t.item_id=i.item_id and t.receipt_ref=i.receipt_ref and t.line_no=i.line_no and j.review_unit_id=unit_key)
+   and exists(select 1 from change_sources s join run_evidence g using(evidence_id)
+     where s.change_id=z.change_id and g.run_id=e.run_id)))
+ then raise exception 'EXP82: missing matched item, document, currency, evidence or line version'; end if;
+-- BEGIN MED22
+ if exists(select 1 from run_expenses e join expense_encounters t using(receipt_ref,line_no,split_no)
+  where e.run_id=new.run_id and not exists(
+   select 1 from run_fact_changes a join h_expense_encounters x using(change_id)
+   join h_medical_encounters h on h.encounter_id=x.encounter_id
+   join run_fact_changes b on b.change_id=h.change_id and b.run_id=a.run_id and b.used_on=a.used_on
+   where a.run_id=e.run_id and x.receipt_ref=e.receipt_ref and x.line_no=e.line_no
+    and x.split_no=e.split_no and x.encounter_id=t.encounter_id))
+ then raise exception 'EXP82: missing encounter basis'; end if;
+-- END MED22
+ if exists(select 1 from run_expenses e join rule_fact_inputs q on q.rule_version_id=rule_key
+   where e.run_id=new.run_id and q.entity_name='expense_encounters' and not q.allow_absence
+   and not exists(select 1 from opt_api.expense_encounters m where m.receipt_ref=e.receipt_ref
+    and m.line_no=e.line_no and m.split_no=e.split_no))
+ then raise exception 'EXP82: medical rule requires an encounter per split'; end if;
+ return new;
+end;
+$$;
+create trigger expense82 before insert on run_archives for each row execute function adjudication.expense82();
+
 create trigger expense15 before insert on run_archives for each row execute function check_expenses15();
 
 -- BEGIN MED22
@@ -21532,11 +21603,11 @@ create index fk80_140_h_procedures_incident_id on h_procedures (incident_id);
 create index fk80_141_h_assessments_incident_id on h_assessments (incident_id);
 create index fk80_142_h_assessment_results_instrument_code on h_assessment_results (instrument_code, version_code, metric_code);
 create index fk80_143_h_assessment_results_assessment_id on h_assessment_results (assessment_id);
-create index fk80_144_h_medical_receipts_incident_id on h_medical_receipts (incident_id);
-create index fk80_145_h_receipt_lines_receipt_ref on h_receipt_lines (receipt_ref);
-create index fk80_146_h_receipt_line_encounters_receipt_ref on h_receipt_line_encounters (receipt_ref, line_no);
-create index fk80_147_h_receipt_line_encounters_encounter_id on h_receipt_line_encounters (encounter_id);
-create index fk80_148_h_item_receipt_lines_item_id on h_item_receipt_lines (item_id);
+create index ix_h_expense_documents_issuer on h_expense_documents (issuer_party_id);
+create index fk80_145_h_expense_lines_receipt_ref on h_expense_lines (receipt_ref);
+create index fk80_146_h_expense_encounters_receipt_ref on h_expense_encounters (receipt_ref, line_no, split_no);
+create index fk80_147_h_expense_encounters_encounter_id on h_expense_encounters (encounter_id);
+create index fk80_148_h_item_expenses_item_id on h_item_expenses (item_id);
 create index fk80_149_run_fact_checks_run_id on run_fact_checks (run_id, evidence_id);
 create index fk80_150_replay_attempts_decision_id on replay_attempts (decision_id);
 create index fk80_151_replay_attempts_evidence_id on replay_attempts (evidence_id);
@@ -21547,7 +21618,7 @@ create index fk80_155_policy_relationships_target_id on policy_relationships (ta
 create index fk80_156_policy_relationships_evidence_id on policy_relationships (evidence_id);
 create index fk80_157_notice_routes_contact_id on notice_routes (contact_id);
 create index fk80_158_procedure_encounters_session_id on procedure_encounters (session_id);
-create index fk80_159_run_payment_expenses_run_id on run_payment_expenses (run_id, receipt_ref, line_no, encounter_id);
+create index fk80_159_run_payment_expenses_run_id on run_payment_expenses (run_id, receipt_ref, line_no, split_no);
 create index fk80_160_run_payment_expenses_payment_id on run_payment_expenses (payment_id, receipt_ref, line_no);
 create index fk80_161_other_payment_reviews_payment_id on other_payment_reviews (payment_id);
 create index fk80_162_run_award_bases_run_id on run_award_bases (run_id, coverage_term_id);
@@ -21609,10 +21680,10 @@ begin
  ('assessments','O','VERSIONED','write_assessments',null),
  ('assessment_metrics','O','APPEND','write_assessment_metrics',null),
  ('assessment_results','O','VERSIONED','write_assessment_results',null),
- ('medical_receipts','O','VERSIONED','write_medical_receipts',null),
- ('receipt_lines','O','VERSIONED','write_receipt_lines',null),
- ('receipt_line_encounters','O','LINK','write_receipt_line_encounters',null),
- ('item_receipt_lines','O','LINK','write_item_receipt_lines',null),
+ ('expense_documents','K','VERSIONED','write_expense_documents',null),
+ ('expense_lines','K','VERSIONED','write_expense_lines',null),
+ ('expense_encounters','O','LINK','write_expense_encounters',null),
+ ('item_expenses','K','LINK','write_item_expenses',null),
  ('policies','E','VERSIONED','write_policies',null),
  ('policy_coverages','E','APPEND','write_policy_coverages',null),
  ('coverage_subjects','E','APPEND','write_coverage_subjects',null),
@@ -21697,8 +21768,8 @@ begin
  ('review_decisions','K','APPEND','write_review_decisions','iso_review_decisions'),
  ('run_reviews','K','APPEND','write_run_reviews','iso_run_reviews'),
  ('decision_seals','K','APPEND','write_decision_seals','iso_decision_seals'),
- ('expense_splits','O','APPEND','write_expense_splits','iso_expense_splits'),
- ('run_expenses','O','APPEND','write_run_expenses','iso_run_expenses'),
+ ('expense_allocations','K','APPEND','write_expense_allocations','iso_expense_allocations'),
+ ('run_expenses','K','APPEND','write_run_expenses','iso_run_expenses'),
  ('run_limits','K','APPEND','write_run_limits','iso_run_limits'),
  ('recovery_sources','K','APPEND','write_recovery_sources','iso_recovery_sources'),
  ('collection_authorities','O','APPEND','write_collection_authorities','iso_collection_authorities'),
@@ -21856,10 +21927,10 @@ begin
  ('h_procedures','O','APPEND','write18','iso18'),
  ('h_assessments','O','APPEND','write18','iso18'),
  ('h_assessment_results','O','APPEND','write18','iso18'),
- ('h_medical_receipts','O','APPEND','write18','iso18'),
- ('h_receipt_lines','O','APPEND','write18','iso18'),
- ('h_receipt_line_encounters','O','APPEND','write18','iso18'),
- ('h_item_receipt_lines','O','APPEND','write18','iso18'),
+ ('h_expense_documents','K','APPEND','write18','iso18'),
+ ('h_expense_lines','K','APPEND','write18','iso18'),
+ ('h_expense_encounters','O','APPEND','write18','iso18'),
+ ('h_item_expenses','K','APPEND','write18','iso18'),
  ('rule_fact_inputs','K','APPEND','write18','iso18'),
  ('run_fact_checks','K','APPEND','write18','iso18'),
  ('run_archives','K','APPEND','write18','iso18'),
