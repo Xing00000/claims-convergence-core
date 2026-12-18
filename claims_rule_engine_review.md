@@ -14,6 +14,8 @@
 
 [設計範圍](#design) · [條款反驗](#cases) · [關聯圖](#diagrams) · [逐欄字典](#dictionary) · [正規化](#normal) · [封存與追查](#review) · [擴充 DDL](#ddl) · [驗證](#checks)
 
+**BR-85**　完整建置依序套用核心、本擴充及規則定義。商品規則從發布起禁止追加協調條件、覆核要求、條款修飾及輸入宣告。詳見 [領域與驗算契約](README.md)。
+
 **核心修訂 BR-75、79、80**　給付規則發布前須建立核心的 `product.award_requirements`，純計息規則不要求給付約束。核心與擴充需同時更新。一般發布以資料庫時鐘為準，受控移轉依核心的 `claim.record_time79` 保留原始登錄時刻。不存在的批次使用明確的業務錯誤。
 
 <a id="design"></a>
@@ -1568,6 +1570,46 @@ with events(kind,event_id) as (
 )
 select distinct e.kind,e.event_id from events e where not exists
  (select from claim.v_rule_impacts i where (i.kind,i.event_id)=(e.kind,e.event_id));
+
+
+-- BR-85. The publication boundary is the release event, including the interval
+-- before the first calculation. Concurrent edits and releases must both use SSI.
+create function product.freeze_package85() returns trigger
+language plpgsql set search_path = pg_catalog as $$
+begin
+ if current_setting('transaction_isolation') <> 'serializable' then
+   raise exception 'BR85: serializable rule write required';
+ end if;
+ if tg_table_name='rule_release_events' then return new; end if;
+ if tg_table_name='criterion_outcomes' then
+   if exists(select from product.benefit_criteria b join product.rule_release_events e using(rule_version_id)
+             where b.criterion_ref=new.criterion_ref) then
+     raise exception 'BR85: released criterion';
+   end if;
+ elsif exists(select from product.rule_release_events where rule_version_id=new.rule_version_id) then
+   raise exception 'BR85: released product package';
+ end if;
+ return new;
+end;
+$$;
+
+do $package$
+declare rel regclass;
+begin
+ foreach rel in array array[
+   'product.rule_release_events'::regclass,'product.benefit_rules'::regclass,
+   'product.award_requirements'::regclass,'product.rule_benefit_inputs'::regclass,
+   'product.benefit_criteria'::regclass,'product.criterion_outcomes'::regclass,
+   'product.rule_modifiers'::regclass,'product.benefit_coordination_rules'::regclass,
+   'product.required_reviews'::regclass,'product.rule_fact_inputs'::regclass,
+   to_regclass('product.pc_rule_requirements'),to_regclass('liability.mortgage_rules')]
+ loop
+   if rel is not null then
+     execute format('create trigger package85 before insert on %s for each row execute function product.freeze_package85()',rel);
+   end if;
+ end loop;
+end;
+$package$;
 
 create function adjudication.guard_trace() returns trigger
 language plpgsql set search_path = pg_catalog as $$

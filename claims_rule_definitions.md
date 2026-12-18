@@ -12,7 +12,7 @@
 
 **受領指定（BR-81）**　規則引擎保留給付認定及理算依據。分配封存後，由理賠端另行核定實際收款人。代領人更換沿用原核賠與分配，依受領明細鍵追查原付款。詳見[通用版](./insurance_claims_v0_1_9.md#recipients)及[壽險版](./life_claims_simple_v0_1_9.md#recipients)。
 
-本版採 CORE-2 規則語言。共 15 張規則定義表，4 張為集合、呼叫與覆寫擴充。
+本版採 CORE-2 規則語言。15 張規則定義表加上 2 張發布紀錄表。
 
 **這份設計讓規則作者直接在資料表定義可執行的決策。** 一筆規則列指定條件與結果。條件、公式和子決策都能重複引用。修改金額只換參數資料，改優先順序只換規則列，新增既有運算子可組成的公式只增節點與引數。正式修改建立新模型版本。
 
@@ -56,7 +56,7 @@
 - **BR-02　運算。** 一個模型內每個節點代碼唯一。節點恰為輸入、常數、運算、決策表、欄位引用或子規則呼叫其中一種。所有內部邊以模型版加節點代碼參照，禁止跨版混用。引數和規則列分別表達有序運算及業務決策。
 - **BR-03　資料。** 輸入只定義取值介面。跨給付輸入從允許的來源給付及款次取聯集。每個來源款次相對於該次綁定所解析的來源條款版，無法唯一解析就停止發布。商品的來源給付代碼須能映射至契約項次，避免誤用不同附約。常數每列一個有型別值，多計劃與級距由決策表選出。
 - **BR-04　輸出。** 每份模型可公開多個入口，同一核心給付規則版本綁定一份完整模型。共享子公式以同版節點引用。獨立發布的其他給付經輸入介面取值，禁止暗中讀取另一份模型的最新版本。
-- **BR-05　發布。** 採整份模型快照。先編輯定義、驗證與編譯，再登錄核心規則版本及綁定。artifact_ref 存編譯成品摘要，關聯資料是規則原始定義。封存後複製成新版修改。PR #29 的來源及重播設計可另接，不是本稿建表先決條件。
+- **BR-05　發布。** 採整份模型快照。先編輯定義、驗證與編譯，再登錄核心規則版本及綁定。artifact_ref 存編譯成品摘要，關聯資料是規則原始定義。封存後複製成新版修改。先安裝重播擴充，詳見 [BR-85 建置與驗收](README.md)。
 
 - **BR-06　集合。** 每筆輸入在本次集合內有唯一 id。同日不同筆保留兩列。欄位名稱只在所屬集合內唯一，查詢與分組均以節點及引數表達。
 - **BR-07　共用。** 呼叫節點固定一個被呼叫版本及一個輸出，參數以子模型輸入名逐一對應。禁止遞迴。被呼叫者僅接收明示參數。
@@ -501,7 +501,7 @@ erDiagram
 <a id="sql"></a>
 ## 5　PostgreSQL 18 完整定義及範例資料
 
-搭配 v0.1.9 通用或壽險精簡版任一核心。依賴既有 product.benefit_types、product.benefit_rules 和 product.clause_versions。下列第一段建立定義表。第二段是可讀回的完整範例模型，假設已存在 INPATIENT 給付類別，批註範例的 modifier_id 亦須先對應實際批註版本。外部鍵不存在時請將展示鍵改為測試目錄中的對應鍵。第三段示範綁定，目標核心規則版本須已建妥。
+搭配 v0.1.9 通用或壽險精簡版任一核心及重播擴充。寫入模型與發布事件須使用 SERIALIZABLE。依賴既有 product.benefit_types、product.benefit_rules 和 product.clause_versions。下列第一段建立定義表。第二段是可讀回的完整範例模型，假設已存在 INPATIENT 給付類別，批註範例的 modifier_id 亦須先對應實際批註版本。外部鍵不存在時請將展示鍵改為測試目錄中的對應鍵。第三段示範綁定，目標核心規則版本須已建妥。
 
 ```sql
 create schema rules;
@@ -656,6 +656,180 @@ create table rules.output_overrides (
   foreign key (modifier_id) references product.clause_versions (clause_version_id) on delete restrict,
   foreign key (model_id, replacement_code) references rules.nodes (model_id, node_code) on delete restrict
 );
+-- BR-85. One local snapshot per released benefit, including shared callees.
+create table rules.release_manifests (
+ rule_version_id uuid not null references rules.bindings(rule_version_id),
+ source_sha256 text not null check (source_sha256 ~ '^[0-9a-f]{64}$'),
+ artifact_ref text not null,
+ primary key (rule_version_id)
+);
+create table rules.released_models (
+ rule_version_id uuid not null references rules.release_manifests(rule_version_id),
+ model_id uuid not null references rules.model_versions(model_id),
+ primary key (rule_version_id,model_id)
+);
+create index released_models85 on rules.released_models(model_id);
+
+create function rules.protect85() returns trigger language plpgsql set search_path=pg_catalog as $$
+begin
+ if tg_op='INSERT' and tg_table_name in ('release_manifests','released_models') and
+    current_user=pg_get_userbyid((select relowner from pg_class where oid=tg_relid))
+    and pg_trigger_depth()>1 then return new; end if;
+ if tg_op='TRUNCATE' or tg_table_name in ('release_manifests','released_models') then
+   raise exception 'BR85: immutable manifest or forbidden truncate';
+ end if;
+ if current_setting('transaction_isolation')<>'serializable' then
+   raise exception 'BR85: serializable model write required';
+ end if;
+ if tg_table_name='bindings' then
+   if exists(select from product.rule_release_events
+     where rule_version_id in (old.rule_version_id,new.rule_version_id)) then
+     raise exception 'BR85: released binding';
+   end if;
+ elsif exists(select from rules.released_models
+     where model_id in (old.model_id,new.model_id)) then
+   raise exception 'BR85: released model';
+ end if;
+ return case when tg_op='DELETE' then old else new end;
+end;
+$$;
+
+do $models$
+declare rel regclass;
+begin
+ for rel in select oid from pg_catalog.pg_class
+   where relnamespace='rules'::regnamespace and relkind='r'
+ loop
+   execute format('create trigger no_truncate85 before truncate on %s for each statement execute function rules.protect85()',rel);
+   execute format('create trigger protect85 before %s on %s for each row execute function rules.protect85()',
+     'insert or update or delete', rel);
+ end loop;
+end;
+$models$;
+
+-- UNION (not UNION ALL) bounds reachability even on cyclic drafts.
+create function rules.closure85(root_id uuid) returns uuid[]
+language plpgsql set search_path=pg_catalog as $$
+declare ids uuid[];
+begin
+ with recursive calls(src,dst) as (
+   select root_id,root_id
+   union
+   select c.model_id,c.callee_id from calls p join rules.model_calls c on c.model_id=p.dst
+ )
+ select array_agg(distinct dst order by dst) into ids from calls;
+ if exists(
+   with recursive paths(src,dst) as (
+     select model_id,callee_id from rules.model_calls where model_id=any(ids)
+     union
+     select p.src,c.callee_id from paths p join rules.model_calls c on c.model_id=p.dst
+   ) select from paths where src=dst
+ ) then raise exception 'BR85: model cycle'; end if;
+ if exists(
+   with recursive edges(m,src,dst) as (
+     select model_id,node_code,operand_code from rules.arguments where model_id=any(ids)
+     union all select model_id,node_code,condition_code from rules.decision_rows where model_id=any(ids)
+     union all select model_id,node_code,result_code from rules.decision_rows where model_id=any(ids)
+     union all select model_id,node_code,argument_code from rules.call_arguments where model_id=any(ids)
+     union all select model_id,node_code,input_code from rules.row_fields where model_id=any(ids)
+   ), paths(m,src,dst) as (
+     select * from edges
+     union
+     select p.m,p.src,e.dst from paths p join edges e on (e.m,e.src)=(p.m,p.dst)
+   ) select from paths where src=dst
+ ) then raise exception 'BR85: node cycle'; end if;
+ if exists(select from rules.model_versions m where model_id=any(ids) and
+    (language_version<>'CORE-2' or not exists(select from rules.outputs o where o.model_id=m.model_id)))
+ or exists(
+   select from rules.nodes n
+   left join rules.input_nodes i using(model_id,node_code)
+   left join rules.constants c using(model_id,node_code)
+   left join rules.operations o using(model_id,node_code)
+   left join rules.decision_tables d using(model_id,node_code)
+   left join rules.row_fields f using(model_id,node_code)
+   left join rules.model_calls l using(model_id,node_code)
+   where n.model_id=any(ids) and num_nonnulls(i.node_code,c.node_code,o.node_code,d.node_code,f.node_code,l.node_code)<>1
+ ) then raise exception 'BR85: language, output or node subtype'; end if;
+ if exists(select from rules.operations o where o.model_id=any(ids) and (
+    operator_code not in ('ADD','SUB','MUL','DIV','ROUND','MIN','MAX','LT','GE','EQ','CONTAINS','DAYS',
+      'MONTHS','HOURS','FILTER','SUM','COUNT_DISTINCT','EXISTS','GROUP_BY','GROUP_TOTAL','WINDOW_HOURS')
+    or (select array_agg(position_no order by position_no) from rules.arguments a
+        where (a.model_id,a.node_code)=(o.model_id,o.node_code)) is distinct from
+       case when operator_code='WINDOW_HOURS' then array[1,2,3] else array[1,2] end))
+ or exists(select from rules.decision_tables d where d.model_id=any(ids) and not exists(
+    select from rules.decision_rows r where (r.model_id,r.node_code)=(d.model_id,d.node_code)))
+ or exists(select from rules.model_calls c where c.model_id=any(ids) and
+   (select array_agg(parameter_code order by parameter_code) from rules.call_arguments a
+    where (a.model_id,a.node_code)=(c.model_id,c.node_code)) is distinct from
+   (select array_agg(node_code order by node_code) from rules.input_nodes i where i.model_id=c.callee_id))
+ or exists(select from rules.input_nodes i where i.model_id=any(ids) and
+    (i.value_type='BENEFIT_ROWS')<>exists(select from rules.benefit_inputs b
+     where (b.model_id,b.node_code)=(i.model_id,i.node_code)))
+ or exists(select from rules.row_fields f join rules.input_nodes i on (i.model_id,i.node_code)=(f.model_id,f.input_code)
+    where f.model_id=any(ids) and i.value_type not in ('ROWS','BENEFIT_ROWS'))
+ or exists(select from rules.constants c where c.model_id=any(ids) and (
+   (value_type in ('MONEY','NUMBER') and literal_value !~ '^[+-]?[0-9]+([.][0-9]+)?$')
+   or (value_type='BOOLEAN' and literal_value not in ('true','false'))
+   or (value_type='DATE' and (literal_value !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' or not pg_input_is_valid(literal_value,'date')))))
+ then raise exception 'BR85: invalid expression or parameter contract'; end if;
+ return ids;
+end;
+$$;
+
+-- Preview for the approval service. Recompute against the committing transaction.
+create function rules.proposal85(k uuid,proof uuid,actor text) returns jsonb
+language plpgsql set search_path=pg_catalog set timezone='UTC' set datestyle='ISO, YMD' as $$
+declare root_id uuid; ids uuid[]; tab text; rows_json jsonb; source_doc jsonb; package jsonb;
+begin
+ select model_id into root_id from rules.bindings where rule_version_id=k;
+ if not found then raise exception 'BR85: missing benefit model binding'; end if;
+ ids:=rules.closure85(root_id);
+ source_doc:=jsonb_build_object('root',root_id,'format','CORE-2/PG18-v1');
+ foreach tab in array array['model_versions','nodes','input_nodes','benefit_inputs','constants','operations',
+   'arguments','decision_tables','decision_rows','outputs','row_fields','model_calls','call_arguments','output_overrides']
+ loop
+   execute format('select jsonb_agg(to_jsonb(t) order by to_jsonb(t)::text collate "C")
+                   from rules.%I t where model_id=any($1)',tab) into rows_json using ids;
+   source_doc:=source_doc||jsonb_build_object(tab,rows_json);
+ end loop;
+ package:=jsonb_build_object('rule',k,'evidence',proof,'publisher',actor,'models',ids,
+   'source_sha256',encode(sha256(convert_to(source_doc::text,'UTF8')),'hex'),
+   'artifact_ref',(select artifact_ref from product.calculation_rule_versions where rule_version_id=k),
+   'outcomes',(select jsonb_agg(o order by o.criterion_ref collate "C",o.result_code collate "C")
+      from product.benefit_criteria b join product.criterion_outcomes o using(criterion_ref) where b.rule_version_id=k));
+ foreach tab in array array['product.calculation_rule_versions','product.benefit_rules','product.award_requirements',
+   'product.rule_benefit_inputs','product.benefit_criteria','product.rule_modifiers','product.benefit_coordination_rules',
+   'product.required_reviews','product.rule_fact_inputs','product.pc_rule_requirements','liability.mortgage_rules']
+ loop
+   if to_regclass(tab) is not null then
+     execute format('select jsonb_agg(to_jsonb(t) order by to_jsonb(t)::text collate "C")
+                     from %s t where rule_version_id=$1',to_regclass(tab)) into rows_json using k;
+     package:=package||jsonb_build_object(tab,rows_json);
+   end if;
+ end loop;
+ return package;
+end;
+$$;
+
+-- Only the release trigger writes the manifest and its normalized dependencies.
+create function rules.publish85() returns trigger language plpgsql security definer set search_path=pg_catalog as $$
+declare packet jsonb;
+begin
+ if new.event_kind<>'PUBLISH' or not exists(
+   select from product.benefit_rules where rule_version_id=new.rule_version_id) then return new; end if;
+ packet:=rules.proposal85(new.rule_version_id,new.evidence_id,new.actor_ref);
+ perform claim.require_approval84('RELEASE',new.rule_version_id,packet);
+ insert into rules.release_manifests(rule_version_id,source_sha256,artifact_ref)
+ values(new.rule_version_id,packet->>'source_sha256',packet->>'artifact_ref');
+ insert into rules.released_models(rule_version_id,model_id)
+ select new.rule_version_id,m::uuid from jsonb_array_elements_text(packet->'models') m;
+ return new;
+end;
+$$;
+revoke all on function rules.publish85() from public;
+create trigger release85 after insert on product.rule_release_events for each row execute function rules.publish85();
+
+
 ```
 
 ### 寫入規則內容
@@ -1187,7 +1361,9 @@ QUAKE 由 GROUP_TOTAL 對每組呼叫 NET。三個參數逐列綁至損失、比
 
 ### 發布與遷移限制
 
-從原 11 表升級時保留既有模型與綁定，更新 input_nodes 的型別限制，再新增上述四張關係。本文 DDL 供空白擴充建置。發布前必須驗整張圖及所有被呼叫版本的遞迴、參數型別、欄位作用域、單位、表列結果型別、批註有效性與跨給付環。發布後凍結所有子列和編譯摘要，從舊版複製成新版修改。下列示範檢核部分結構及求值時型別，未實作完整發布器、授權及資料庫凍結機制。
+從原 11 表升級時保留既有模型與綁定，更新 input_nodes 的型別限制，再新增上述四張關係。本文 DDL 供空白擴充建置。發布前必須驗整張圖及所有被呼叫版本的遞迴、參數型別、欄位作用域、單位、表列結果型別、批註有效性與跨給付環。發布後凍結所有子列和編譯摘要，從舊版複製成新版修改。資料庫檢查節點唯一子型、參數集合、運算引數與兩層循環，並在 PUBLISH 驗證獨立簽核。語意型別推導、跨商品依賴與成品查驗仍由發布服務負責。
+
+**BR-85 發布紀錄**　`release_manifests` 以 `rule_version_id` 連到綁定，保存規則來源 `source_sha256` 與編譯成品 `artifact_ref`。`released_models` 以 `(rule_version_id, model_id)` 凍結根模型及所有直接、間接呼叫的子模型。撤回後保留這兩張表。覆寫與更正使用新版本。
 
 <a id="test"></a>
 ## 7　條款回歸與測試
@@ -1436,7 +1612,7 @@ print('CORE-2 checks passed',len(db),'models')
 
 ## BR-84　服務計算契約
 
-每個商品給付按審理單元、條款版本、事由及理算批次分別執行。規則引擎先固定資料版本與採用日，再輸出理算明細及建議結果。人工調整另列依據，覆核採用的最終試算必須包括該調整。服務先分配識別與組好完整結果，驗證通過才提交。檔案內的服務參考函式與反例見 [verify.py](acceptance/verify.py)，不部署成資料庫函式。
+每個商品給付按審理單元、條款版本、事由及理算批次分別執行。規則引擎先固定資料版本與採用日，再輸出理算明細及建議結果。人工調整另列依據，覆核採用的最終試算必須包括該調整。服務先分配識別與組好完整結果，驗證通過才提交。服務算法見 [br84.py](services/br84.py)，資料庫另有獨立驗算。
 
 |執行者|必要輸入與輸出|拒絕或轉人工的條件|
 |---|---|---|
@@ -1445,7 +1621,7 @@ print('CORE-2 checks passed',len(db),'models')
 |權利分配|`split` 先用有理數核對總比例，依最小貨幣單位分配尾差，同餘數按受益人 UUID 升序。指定與核定均保存同一順位最簡共同分母|成員為零額、比例合計錯誤、分母溢位、未獲授權的改派|
 |抵押權服務|`mortgage` 查證代繳期限與未償額，按順位逐筆清償。`proof` 以條款時區的當地日判斷交證期限|缺必要證據、同順位需比例分配、欠費且未在期限內代繳不能優先清償|
 |準備金服務|按交易幣、準備金幣、案件幣依序呼叫 `fx`，每一異幣段獨立取整與留證|來源、方向、幣別、匯率日期或授權不合|
-|理賠請款服務|先按分配拆本金及利息，每個非零部分先產生對外 UUIDv4。`payment` 按鍵排序，以累計換算差分攤尾差，輸出付款幣各行及整單金額|來源不符、少匯、換算後出現零額行、撤銷後仍沿用舊受領人|
+|理賠請款服務|先按分配拆本金及利息，每個非零部分先產生對外 UUIDv4。`payment` 以分配鍵與款項類別為輸入，按 FX-POSITIVE-1 驗算正額、逐行上下整及整單金額|來源不符、少匯、換算後出現零額行、撤銷後仍沿用舊受領人|
 
 `reconcile` 比對由權責服務依原始輸入算出的完整結果與待提交結果。以一百萬元按 3/5、2/5 為例，50 萬及 50 萬雖然合計正確，分配服務仍須拒絕。條款服務不得以提交者自報的上限或匯率當成獨立驗算。只有簽核完成的輸出可以交給具寫入權限的服務帳號。服務中斷、輸入版本改變或重試內容不一致時，停止提交並重新取得依據。冪等重送沿用原明細鍵。
 

@@ -1,6 +1,6 @@
 # 通用人身保險、財產保險與責任保險理賠模型 v0.1.9
 
-PostgreSQL 18 · 373 張表 · 1539 個實體欄位 · 386 個明建索引 · 111 個檢視表
+PostgreSQL 18 · 374 張表 · 1545 個實體欄位 · 386 個明建索引 · 111 個檢視表
 
 以上統計限理賠庫。獨立財務參考庫另有 6 張表。
 
@@ -10,18 +10,20 @@ PostgreSQL 18 · 373 張表 · 1539 個實體欄位 · 386 個明建索引 · 11
 
 ## BR-84　計算與資料完整性
 
-本文件是 v0.1.9 的 PostgreSQL 18 修訂草案。下文各項給付公式與金額反例由相應的服務驗收。SQL 只保存輸入、輸出與採用依據，核對鍵、時序、版本、權限、上限及帳務守恆。對帳加總、未付餘額與修訂差額供一致性檢查，不能當成新核賠的計算結果。參見[服務計算契約與算例](./claims_rule_definitions.md#service84)。
+完整建庫請使用 [領域邊界與安裝指南](README.md)。核心內的 `claim.approvals84` 以 `(scope_code, subject_id)` 識別一次不可變驗算，保存預期內容 `expected`、資料庫登入身分 `verified_by` 及時間 `verified_at`。每個領域的驗算者與寫入者分離。發布與重播擴充在核心之後、首次發版之前安裝。
+
+本文件是 v0.1.9 的 PostgreSQL 18 修訂草案。下文各項給付公式與金額反例由相應的服務驗收。SQL 比對獨立簽核、鍵、時序、版本及帳務守恆，並從契約或原始行交叉驗算倍率上限、比例、換匯與尾差。對帳加總、未付餘額與修訂差額供一致性檢查，不能當成新核賠的計算結果。參見[服務計算契約與算例](./claims_rule_definitions.md#service84)。
 
 |權責服務|提交結果|資料庫拒絕條件|
 |---|---|---|
-|理算引擎|`claim_calculations.suggested_amount`、`run_award_bases.award_cap`、`run_expenses.converted_amount`、前項扣抵及利息明細|明細和調整不平、採用來源不符、超出已提交上限或原幣分攤|
+|理算引擎|`claim_calculations.suggested_amount`、`run_award_bases.award_cap`、`run_expenses.converted_amount`、前項扣抵及利息明細|明細和調整不平、採用來源不符、契約倍率或換匯錯誤、超出上限或原幣分攤|
 |權利分配|已通分比例、精度、各受益人權利額、抵押優先額|指定版本不符、分子總和錯誤、分配不平或超過未償額|
 |準備金|`reserve_conversions.target_amount` 逐段目標幣金額|匯率證據缺漏、方向不一致或過帳不符|
 |理賠請款|`payment_request_sources.line_amount` 每筆本金或利息的付款幣金額|漏行、錯誤來源、同幣預占不符或與整單總額不平|
 
-服務先完成計算與覆核，再一次提交結果。每次重新試算使用新批次，調整後不可沿用舊的建議額。`run_archives.output_hash` 涵蓋建議額、費用換算、給付上限與明細。分配、準備金及請款分開保存其證據與原始結果，不得回填進已封存的理算。部署須限制各服務只寫其負責的表。若只驗 SQL，比例錯但總額相等、匯率錯但各行相加正確等案件仍可能入庫。服務無法驗證時不得送核。
+服務先完成計算與覆核，再一次提交結果。每次重新試算使用新批次，調整後不可沿用舊的建議額。`run_archives.output_hash` 涵蓋建議額、費用換算、給付上限與明細。分配、準備金及請款分開保存其證據與原始結果，不得回填進已封存的理算。部署須限制各服務只寫其負責的表。上游報價真實性與條款適用性由獨立驗算者查證。服務無法驗證時不得送核。
 
-新建庫採 PostgreSQL 18 支援中的修補版本。內部獨立 UUID 主鍵使用 `DEFAULT uuidv7()`。例如 `policies.policy_id`、`fact_changes.change_id`、`claim_calculations.run_id` 與 `claim_decisions.decision_id`。省略欄位或傳 DEFAULT 才會產生新鍵。歷程投影、子列先寫、匯入及重送須明確傳入原鍵。服務預先配發的內部識別也採 UUIDv7，既有識別不重編。對外使用的 `payment_instructions.instruction_id` 與 `payment_request_sources.request_line_id` 預設 `uuidv4()`，請款服務在計算尾差前固定明細鍵。財務端的 `payables.request_id` 和 `payable_lines.request_line_id` 必須照收。外鍵、共用主鍵及複合主鍵不另發號。版本排序仍依生效及登錄時間。本次不強制變更歷史識別或建立期間互斥限制。
+新建庫採 PostgreSQL 18 支援中的修補版本。內部獨立 UUID 主鍵使用 `DEFAULT uuidv7()`。例如 `policies.policy_id`、`fact_changes.change_id`、`claim_calculations.run_id` 與 `claim_decisions.decision_id`。省略欄位或傳 DEFAULT 才會產生新鍵。歷程投影、子列先寫、匯入及重送須明確傳入原鍵。服務預先配發的內部識別也採 UUIDv7，既有識別不重編。`payment_instructions.instruction_id` 可由 `uuidv4()` 產生。請款服務送驗前須固定指示鍵及所有 `payment_request_sources.request_line_id`，後者限明示 UUIDv4。財務端的 `payables.request_id` 和 `payable_lines.request_line_id` 必須照收。外鍵、共用主鍵及複合主鍵不另發號。版本排序仍依生效及登錄時間。本次不強制變更歷史識別或建立期間互斥限制。
 
 ## BR-83　憑證、認列與停領的更正規則
 
@@ -153,7 +155,7 @@ order by submitted_at, request_line_id;
 
 ### 給付依據與死亡採信
 
-- `MULTIPLE` 指定金額種類及最大倍率。封存前由 `run_award_bases` 選取本批次已綁定的給付條件。核定額不得大於同幣別契約基礎乘倍率。100 萬 × 1 不得核定 500 萬，100 萬 × 5 可進一步核對其他條件。規則服務負責驗證選到契約指定的金額層級、進位與給付公式。服務先寫入 `award_cap`，資料庫只比較已提交上限。
+- `MULTIPLE` 指定金額種類及最大倍率。封存前由 `run_award_bases` 選取本批次已綁定的給付條件。核定額不得大於同幣別契約基礎乘倍率。100 萬 × 1 不得核定 500 萬，100 萬 × 5 可進一步核對其他條件。規則服務負責驗證選到契約指定的金額層級、進位與給付公式。資料庫以 `cap_scale` 將契約基礎乘最大倍率取整後，比對 `award_cap`、建議額與核定額。
 - `LIMIT` 必須有該項次及幣別的 NET 限額，逐帳戶檢查淨異動。`RULE` 僅用於無上述上限的給付，例如按事故次數議定的給付，需有條款依據。商品審核人員負責分類與覆核，不得以 RULE 作為缺資料的預設。無依據一律不得核定。
 - `death_basis` 為 NONE、DEATH 或 ACCIDENTAL。標準 DEATH 及 ACC_DEATH 給付代碼另有最低檢核。其他商品代碼由商品版明訂。核准或部分核准須採用查證時間不晚於知識截止、同一承保人及本批事故的 CERTIFIED 或 DECLARED，來源須在 `run_evidence`。截至決定時已有後續查證就要重新取證，REPORTED 或 REVOKED 不得採用。
 - 近因 PROXIMATE、促成 CONTRIBUTING、排除 EXCLUDED、不採信 NOT_ADOPTED 按原因逐筆記錄。意外身故須在同一事故至少一個採信近因，其他原因可排除。是否符合保單的意外定義由準則與核賠決定。查證後另有新資料，按人及事故找出既有採信並另案重審，舊決定不變。
@@ -300,7 +302,7 @@ flowchart TB
 
 ### BR-72　請款及受款人反查
 
-依 [BR-81](#recipients) 先核定受領。請款時在同一 SERIALIZABLE 交易先建本地指示與逐筆引用受領明細的預占行，補齊適用的聯名及匯率資料，由服務先產生對外 UUIDv4 明細鍵，寫入 `payment_request_sources` 和各行 `line_amount`，最後寫 `payment_requests`。表頭沿用指示 UUID 作為對外 `request_id`，核對已寫入的請款來源鍵並產生 SUBMITTED。每個預占拆成非零本金 PRINCIPAL、遲延利息 INTEREST 各一行。給付項目取封存批次中採用的審理單元，付款用途不從診斷或匯款備註推測。補付另立新單，追回走追收流程，不輸出負的應付款。請款服務依固定明細鍵順序做累計換算差額，零額或總額不合須重新組單。
+依 [BR-81](#recipients) 先核定受領。請款時在同一 SERIALIZABLE 交易先建本地指示與逐筆引用受領明細的預占行，補齊適用的聯名及匯率資料，由服務先產生對外 UUIDv4 明細鍵，寫入 `payment_request_sources` 和各行 `line_amount`，最後寫 `payment_requests`。表頭沿用指示 UUID 作為對外 `request_id`，核對已寫入的請款來源鍵並產生 SUBMITTED。每個預占拆成非零本金 PRINCIPAL、遲延利息 INTEREST 各一行。給付項目取封存批次中採用的審理單元，付款用途不從診斷或匯款備註推測。補付另立新單，追回走追收流程，不輸出負的應付款。請款服務依 FX-POSITIVE-1 分攤尾差，同餘數按封存 allocation_id 升序、同一分配本金優先。沒有符合正額條件的解時轉人工，不可重抽鍵。
 
 |角色|直接查詢入口|取得內容|
 |---|---|---|
@@ -1127,7 +1129,7 @@ def build_profile(ddl, disabled=(), approved_rules=()):
         sql=re.sub(r'(?ms)^-- BEGIN OBJECT15.*?^-- END OBJECT15\n','',sql)
     def adapter(m):
         if m[1] not in gone: return m[0]
-        fields=re.findall(r'^ +(\w+) +(uuid|text|integer|bigint|boolean|timestamptz|date|time|numeric\(\d+, *\d+\))(?= |,|\n|$)',gone[m[1]],re.M)
+        fields=re.findall(r'^ +(\w+) +(uuid|text|integer|bigint|boolean|timestamptz|date|time|numeric(?:\(\d+, *\d+\))?)(?= |,|\n|$)',gone[m[1]],re.M)
         if not fields: raise ValueError(m[1])
         return 'create view opt_api.'+m[1]+' with (security_invoker=true) as select '+', '.join(
             'null::'+ty+' as '+col for col,ty in fields)+' where false;'
@@ -1827,7 +1829,7 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 |clause_versions.version_code|條款版次|條文修訂建新版，保額變動另記承保條件|
 |assessment_metrics.version_code|量表計分標準版次|量表規則改版時登錄新版指標|
 
-**按寫入方式配置。** 以下列出可更新表。完整 373 張表各自的寫入規則見第 3 節。
+**按寫入方式配置。** 以下列出可更新表。原 373 張表的寫入規則見第 3 節，簽核表另見 BR-84。
 
 |方式|適用對象|資料庫與寫入端的責任|
 |---|---|---|
@@ -2750,6 +2752,7 @@ erDiagram
     text amount_mode "上限形式"
     text amount_type "契約金額種類"
     numeric maximum_factor "允許的最大倍率"
+    integer cap_scale "上限取整位數"
     text basis_ref "條款段落或準則識別"
   }
   benefit_rules ||--o| award_requirements : "規則版鍵"
@@ -7906,7 +7909,8 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 |`death_basis` |`text`|是|死亡採信要求，決定應附事實|
 |`amount_mode` |`text`|是|上限形式，決定金額核對路徑|
 |`amount_type` |`text`|否|契約金額種類，倍率模式必填|
-|`maximum_factor` |`numeric(16,6)`|否|允許的最大倍率，倍率模式必填|
+|`maximum_factor` |`numeric`|否|倍率模式必填，限小數 6 位|
+|`cap_scale`|`integer`|是|契約上限取整位數 0 至 4，預設 4|
 |`basis_ref` |`text`|是|條款段落或準則識別，追溯上限依據|
 
 - `(rule_version_id)` → `benefit_rules(rule_version_id)`
@@ -9606,7 +9610,7 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 |`target_amount`|`numeric(22,4)`|是|準備金服務逐段換算的有號目標幣金額|保留沖銷方向|
 |`posting_ref`|`text`|是|辨認提案|reserve_proposals.posting_ref|
 |`leg`|`integer`|是|第一段原幣至準備金幣第二段至案件幣|—|
-|`rate`|`numeric(28,14)`|是|每單位來源幣兌目標幣|—|
+|`rate`|`numeric`（限小數 14 位）|是|每單位來源幣兌目標幣|—|
 |`rounding_scale`|`integer`|是|目標幣入帳精度|—|
 |`quoted_at`|`timestamptz`|是|還原取價時點|—|
 |`evidence_id`|`uuid`|是|追溯匯率版本|evidence_records.evidence_id|
@@ -11279,7 +11283,7 @@ BR-57　核對採用數量、缺件或排除理由並凍結執行依據。
 |---|---|---|---|
 |`converted_amount`|`numeric(22,4)`|否|異幣必填，理算服務逐分攤換算的案件幣金額，同幣留空|
 |`expense_item_id` FK|`uuid`|是|本次認列採用的申請項目，避免同單元錯接|
-|`expense_rate`|`numeric(30,14)`|否|異幣必填，每單位原幣可換案件幣金額|
+|`expense_rate`|`numeric`（限小數 14 位）|否|異幣必填，每單位原幣可換案件幣金額|
 |`rate_on`|`date`|否|異幣匯率適用日|
 |`rate_scale`|`integer`|否|異幣換算後保留零至四位小數|
 |`rate_evidence_id`|`uuid`|否|異幣匯率來源，須由同批次採用|
@@ -12581,7 +12585,7 @@ BR-60　逐次記錄通道及實際發送時刻。
 |欄位|型別|必填|用途|風險|
 |---|---|---|---|---|
 |`instruction_id` PK FK|`uuid`|是|指令鍵|僅跨幣須提供|
-|`rate`|`numeric(16,6)`|是|匯率|一單位理賠幣換得的實付幣|
+|`rate`|`numeric`（限小數 6 位）|是|匯率|一單位理賠幣換得的實付幣|
 |`rounding_scale`|`integer`|是|小數位|重算換匯尾差|
 |`evidence_id` FK|`uuid`|是|匯兌證明|查核報價與成交|
 
@@ -12739,7 +12743,7 @@ BR-60　逐次記錄通道及實際發送時刻。
 
 |欄位及鍵|型別|必填|說明及必要性|
 |---|---|---|---|
-|`line_amount`|`numeric(22,4)`|是|請款服務已分攤尾差的付款幣金額，逐行對應預占來源|
+|`line_amount`|`numeric`（限小數 4 位）|是|請款服務已分攤尾差的付款幣金額，逐行對應預占來源|
 |`request_line_id` PK|`uuid`|是|跨系統明細鍵，定位退匯與原給付|
 |`instruction_id` FK|`uuid`|是|本地指示鍵，沿用為請款識別|
 |`allocation_id` FK|`uuid`|是|來源分配鍵，限定理賠端反查|
@@ -13332,7 +13336,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |實體|候選鍵|非主屬性|3NF|
 |---|---|---|---|
-|[award_requirements　條款給付約束](#tbl-award_requirements)|(rule_version_id)|death_basis, amount_mode, amount_type, maximum_factor, basis_ref|BR-75 所列相依下通過|
+|[award_requirements　條款給付約束](#tbl-award_requirements)|(rule_version_id)|death_basis, amount_mode, amount_type, maximum_factor, basis_ref, cap_scale|BR-75 所列相依下通過|
 
 <a id="nf-6"></a>
 
@@ -16782,7 +16786,7 @@ create table adjudication.calculation_adjustments (
 
 create table adjudication.run_expenses (
  expense_item_id uuid not null references submission_items (item_id),
- expense_rate numeric(30,14),
+ expense_rate numeric check(expense_rate=trunc(expense_rate,14) and expense_rate<1e16),
  rate_on date,
  rate_scale integer,
  rate_evidence_id uuid,
@@ -17565,7 +17569,7 @@ create table payment.payment_instructions (
 -- @module finance
 create table payment.fx_confirmations (
  instruction_id uuid not null,
- rate numeric(16,6) not null,
+ rate numeric not null check(rate=trunc(rate,6) and rate<10000000000),
  rounding_scale integer not null,
  evidence_id uuid not null,
  primary key (instruction_id),
@@ -18184,7 +18188,7 @@ create table claim.reserve_proposals (
 create table claim.reserve_conversions (
  posting_ref text not null check (btrim(posting_ref)<>''),
  leg integer not null,
- rate numeric(28,14) not null,
+ rate numeric not null check(rate=trunc(rate,14) and rate<1e14),
  rounding_scale integer not null,
  quoted_at timestamptz not null,
  evidence_id uuid not null,
@@ -20947,6 +20951,9 @@ and not exists(select 1 from claim_decisions n join decision_seals h using(decis
 create function coordinate11() returns trigger language plpgsql set search_path from current as $$
 declare
  m text;
+ gross numeric;
+ prior_total numeric;
+ n integer;
 begin
  select c.mode_code into m from claim_calculations r join claim_review_units u using(review_unit_id)
  join benefit_coordination_rules c using(rule_version_id)
@@ -20962,7 +20969,19 @@ begin
  or exists(select 1 from calculation_items i where i.run_id=new.run_id and i.component_code='PRIOR_AWARD'
  and not exists(select 1 from calculation_prior_awards a where a.run_id=i.run_id and a.line_no=i.line_no))
  then raise exception 'Missing, foreign or invalid prior award'; end if;
- -- BR-84 只核對採用的前項來源與扣抵上界。協調方式由規則服務判定。
+ select count(*),sum(cash_entitlement) into n,prior_total from v_prior_awards where run_id=new.run_id;
+ if n=0 then return new; end if;
+ if m in ('EXCLUSIVE','TERMINATED') then
+ if new.decision_code<>'DENIED' or exists(select 1 from calculation_prior_awards where run_id=new.run_id and line_no is not null)
+ then raise exception 'Prior award precludes benefit'; end if;
+ else
+ select coalesce(t.suggested_amount,0)-coalesce((select sum(amount) from calculation_items
+  where run_id=new.run_id and component_code='PRIOR_AWARD'),0) into gross
+ from v_calculation_totals t where t.run_id=new.run_id;
+ if (m='HIGHEST' and n>1) or gross<0 or coalesce(new.cash_entitlement,0)<>greatest(0,gross-prior_total)
+  or (select coalesce(sum(-amount),0) from calculation_items where run_id=new.run_id and component_code='PRIOR_AWARD')<>least(gross,prior_total)
+ then raise exception 'Incorrect coordinated entitlement'; end if;
+ end if;
  return new;
 end;
 $$;
@@ -21654,6 +21673,10 @@ begin
   if exists(select 1 from reserve_rulings where batch_id=b) then raise exception 'Frozen proposal'; end if;
   return new;
  end if;
+ if exists(select from v_reserve_amounts21 a join reserve_conversions x using(posting_ref)
+   where a.batch_id=b and x.target_amount is distinct from
+     round((case x.leg when 1 then a.tx_amount else a.reserve_amount end)*x.rate,x.rounding_scale))
+ then raise exception 'BR84: reserve FX mismatch'; end if;
  if s.line_count<>(select count(*) from reserve_proposals where batch_id=b)
  or exists(select 1 from v_reserve_amounts21 a where a.batch_id=b and (
   a.owner_claim<>s.claim_id or a.reserve_amount is null or a.claim_amount is null or (a.tx_amount>0)<>(a.reserve_amount>0) or (a.reserve_amount>0)<>(a.claim_amount>0)
@@ -23400,6 +23423,9 @@ $$;
 create trigger related15 before insert on other_payment_reviews for each row execute function other_review15();
 create function check_expenses15() returns trigger language plpgsql set search_path from current as $$
 begin
+ if exists(select from opt_api.run_expenses e where e.run_id=new.run_id and e.expense_rate is not null
+    and e.converted_amount is distinct from round(e.recognized*e.expense_rate,e.rate_scale))
+ then raise exception 'BR84: invalid expense conversion'; end if;
  if exists(select 1 from opt_api.run_other_payments x where x.run_id=new.run_id
   and (exists(select 1 from opt_api.run_expenses e where e.run_id=x.run_id)
        or exists(select 1 from opt_api.other_payment_expenses m where m.payment_id=x.payment_id))
@@ -23417,7 +23443,7 @@ begin
   or (z.currency_code=c.currency_code and s.receipt_amount<>s.recognized)
   or (z.currency_code<>c.currency_code and not exists(select 1 from run_expenses q
     where q.run_id=s.run_id and q.receipt_ref=s.receipt_ref and q.line_no=s.line_no and q.split_no=s.split_no
-      and s.recognized<=q.converted_amount))
+      and s.recognized<=q.converted_amount and s.recognized=round(s.receipt_amount*q.expense_rate,q.rate_scale)))
   or (z.currency_code=o.currency_code and s.receipt_amount<>s.original_amount)))
  then raise exception 'Inconsistent itemized external payment'; end if;
  return new;
@@ -23566,7 +23592,7 @@ begin
   then raise exception 'Rule already used'; end if;
   return new;
  end if;
- select r.rule_version_id,u.subject_id,d.cash_entitlement,d.decided_at,m.zone_name into a
+ select r.rule_version_id,u.subject_id,d.cash_entitlement,d.decided_at,m.cure_days,m.zone_name into a
  from v_allocation_versions d join claim_calculations r using(run_id) join claim_review_units u using(review_unit_id)
  join mortgage_rules m using(rule_version_id) where d.allocation_decision_id=new.allocation_decision_id;
  if not found then
@@ -23595,9 +23621,14 @@ begin
    where f.allocation_decision_id=new.allocation_decision_id and
     (e.received_at>a.decided_at or f.paid_on>(a.decided_at at time zone a.zone_name)::date
      or f.notified_on>(a.decided_at at time zone a.zone_name)::date))
- or exists(select 1 from priority_settlements p where p.allocation_decision_id=new.allocation_decision_id
-   and p.allocated>p.outstanding)
- then raise exception 'Missing mortgage evidence, duplicate priority or excess allocation'; end if;
+ or exists(with eligible as (
+  select p.priority_no,p.allocated,case when f.premium_current or f.paid_on<=f.notified_on+a.cure_days
+   then p.outstanding else 0 end due
+  from priority_settlements p join mortgage_findings f using(allocation_decision_id,interest_id)
+  where p.allocation_decision_id=new.allocation_decision_id)
+  select 1 from eligible x where x.allocated<>least(x.due,greatest(0,a.cash_entitlement-
+   coalesce((select sum(y.due) from eligible y where y.priority_no<x.priority_no),0))))
+ then raise exception 'Missing mortgage qualification, evidence or priority waterfall'; end if;
  return new;
 end;
 $$;
@@ -23704,6 +23735,8 @@ create index ix_designation_proof on beneficiary_designation_evidence (evidence_
 create index ix_adopted_designation on allocation_terms (designation_id);
 
 -- 分配服務負責通分，保留原始指定文件。
+create aggregate entitlement.group_gcd84(integer) (sfunc=pg_catalog.gcd,stype=integer,initcond='0');
+
 create function entitlement.check_split70(k uuid, contract boolean) returns void
 language plpgsql set search_path from current as $$
 declare g record;
@@ -23721,13 +23754,14 @@ begin
   if g.ratios not in (0,g.cnt) or g.equals_n not in (0,g.cnt) or g.residuals>1 then
    raise exception 'Incompatible share methods in tier %',g.priority_no;
   end if;
-  -- 服務以同一最簡公分母表達本順位比例。資料庫只核對總量。
+  -- 本順位分子總和等於共同分母，故全組分子最大公因數必須為一。
   if g.ratios>0 and exists(select 1 from (
    select share_numerator,share_denominator from beneficiary_designation_members
     where contract and designation_id=k and priority_no=g.priority_no
    union all select share_numerator,share_denominator from beneficiary_shares join allocation_terms using(allocation_decision_id)
     where not contract and allocation_decision_id=k and priority_no=g.priority_no
-   ) m having min(share_denominator)<>max(share_denominator) or sum(share_numerator)<>max(share_denominator))
+   ) m having min(share_denominator)<>max(share_denominator) or sum(share_numerator)<>max(share_denominator)
+      or entitlement.group_gcd84(share_numerator)<>1)
   then raise exception 'Shares must use a common denominator and total one'; end if;
  end loop;
 end;
@@ -23765,7 +23799,7 @@ create view entitlement.v_distribution_basis with (security_invoker=true) as
 
 create function entitlement.shares71() returns trigger language plpgsql set search_path from current as $$
 declare k uuid:=new.allocation_decision_id; a record; t record; b record;
- chosen uuid; members numeric;
+ chosen uuid; members numeric; mult numeric; units numeric;
 begin
  if tg_table_name<>'allocation_seals' then
   if exists(select 1 from allocation_seals where allocation_decision_id=k) then raise exception 'Shares frozen'; end if;
@@ -23821,7 +23855,22 @@ begin
    or o.share_numerator is distinct from x.share_numerator or o.share_denominator is distinct from x.share_denominator
    or (o.fixed_amount is not null and o.fixed_amount<>x.right_amount)
  ) then raise exception 'Changed tier, member, method or amount needs documented override'; end if;
- -- BR-84 分配服務負責比例、幣別精度與尾差。分配合計仍由封存檢查核對。
+ mult:=power(10::numeric,t.rounding_scale); units:=a.cash_entitlement*mult;
+ if units<>trunc(units) or exists(select 1 from beneficiary_findings f where f.allocation_decision_id=k
+   and f.right_amount*mult<>trunc(f.right_amount*mult)) then raise exception 'Invalid currency scale'; end if;
+ -- 最大餘數法。同餘數以 UUID 排序。用交叉相乘比較餘數，避免除法捨入。
+ if exists(
+  with parts as (
+   select s.beneficiary_id,f.right_amount*mult actual,units*coalesce(s.share_numerator,1) top_n,
+    coalesce(s.share_denominator,members) bottom_n
+   from beneficiary_shares s join beneficiary_findings f using(allocation_decision_id,beneficiary_id)
+   where s.allocation_decision_id=k and s.allocation_method in ('EQUAL','PROPORTIONAL')
+  ), amounts as (select *,div(top_n,bottom_n) base,mod(top_n,bottom_n) rem_n from parts)
+  select 1 from amounts x where x.actual<>x.base+case when
+   (select count(*) from amounts y where y.rem_n*x.bottom_n>x.rem_n*y.bottom_n
+    or (y.rem_n*x.bottom_n=x.rem_n*y.bottom_n and y.beneficiary_id<x.beneficiary_id))
+    <units-(select sum(base) from amounts) then 1 else 0 end
+ ) then raise exception 'Beneficiary amount does not follow approved ratio'; end if;
  return new;
 end;
 $$;
@@ -23838,7 +23887,7 @@ create table payment.payment_requests (
 );
 
 create table payment.payment_request_sources (
- request_line_id uuid not null default uuidv4(),
+ request_line_id uuid not null check(uuid_extract_version(request_line_id) is not distinct from 4),
  instruction_id uuid not null,
  allocation_id uuid not null,
  component_code text not null check (component_code in ('PRINCIPAL','INTEREST')),
@@ -23846,7 +23895,7 @@ create table payment.payment_request_sources (
  unique (instruction_id,allocation_id,component_code),
  foreign key (instruction_id,allocation_id) references instruction_lines (instruction_id,allocation_id),
  foreign key (instruction_id) references payment_requests (instruction_id) deferrable initially deferred,
- line_amount numeric(22,4) not null check (line_amount>0 and line_amount<'NaN'::numeric)
+ line_amount numeric not null check (line_amount>0 and line_amount<1e18 and line_amount=trunc(line_amount,4))
 );
 
 create table payment.payment_result_events (
@@ -23874,6 +23923,13 @@ create view payment.v_request_export with (security_invoker=true) as
   l.request_line_id,l.benefit_code,l.component_code,l.amount
  from payment_requests r join payment_instructions q using(instruction_id)
  join payment_request_lines l on l.request_id=r.instruction_id;
+
+-- Export a single committed request. The bridge needs no base-table grants.
+create function payment.export84(k uuid) returns setof payment.v_request_export
+language sql stable security definer set search_path=pg_catalog as $$
+ select * from payment.v_request_export where request_id=k order by request_line_id
+$$;
+revoke all on function payment.export84(uuid) from public;
 
 create view payment.payment_request_events with (security_invoker=true) as
  select e.instruction_id request_id,e.event_no,e.state_code,e.occurred_at,e.reason,x.result_ref
@@ -24112,8 +24168,9 @@ create table product.award_requirements (
  death_basis text not null check (death_basis in ('NONE','DEATH','ACCIDENTAL')),
  amount_mode text not null check (amount_mode in ('MULTIPLE','RULE','LIMIT')),
  amount_type text check (btrim(amount_type)<>''),
- maximum_factor numeric(16,6) check (maximum_factor>0 and maximum_factor<'NaN'::numeric),
+ maximum_factor numeric check (maximum_factor>0 and maximum_factor<1e10 and maximum_factor=trunc(maximum_factor,6)),
  basis_ref text not null check (btrim(basis_ref)<>''),
+ cap_scale integer not null default 4 check (cap_scale between 0 and 4),
  primary key (rule_version_id),
  check ((amount_mode='MULTIPLE')=(amount_type is not null) and (amount_mode='MULTIPLE')=(maximum_factor is not null))
 );
@@ -24145,7 +24202,8 @@ begin
    where x.run_id=new.run_id and t.coverage_id=r.coverage_id
    and (t.benefit_ref is null or t.benefit_ref=r.benefit_ref)
    and (t.clause_id is null or t.clause_id=r.clause_id)
-   and m.currency_code=r.currency_code and m.amount_type=r.amount_type;
+   and m.currency_code=r.currency_code and m.amount_type=r.amount_type
+   and claim.check_cap84(m.amount,r.maximum_factor,r.cap_scale,x.award_cap);
   if cap is null or award>cap or exists(select 1 from claim_calculations cc where cc.run_id=new.run_id and cc.suggested_amount>cap) then raise exception 'CLM75: missing contract amount or benefit exceeds supplied cap'; end if;
  elsif exists(select 1 from run_award_bases where run_id=new.run_id) then
   raise exception 'CLM75: unexpected amount basis';
@@ -24958,6 +25016,196 @@ begin
  end loop;
 end;
 $guards$;
+
+-- BR-84. Independent arithmetic checks. No function here writes service amounts.
+create function claim.check_cap84(base numeric, factor numeric, places integer, proposed numeric)
+returns boolean language sql immutable set search_path=pg_catalog as $$
+ select (base>=0 and base<'NaN'::numeric and factor>0 and factor<'NaN'::numeric
+     and places between 0 and 4 and proposed=round(base*factor,places)
+     and (base=0 or proposed>0)) is true
+$$;
+
+-- All arithmetic is decimal. Integer ranking never depends on transport UUIDs.
+-- Empty result means no positive floor/ceiling solution.
+create function payment.expected84(sources jsonb, rate numeric, places integer)
+returns table(allocation_id uuid,component_code text,amount numeric)
+language sql immutable set search_path=pg_catalog as $$
+ with exact as (
+   select t.allocation_id,t.component_code,t.source_amount*rate*power(10::numeric,places) units
+   from jsonb_to_recordset(sources) t(allocation_id uuid, component_code text, source_amount numeric)
+   where rate>0 and rate<10000000000 and rate=trunc(rate,6) and places between 0 and 4
+ ), bounds as (
+   select *,greatest(1,floor(units)) lo from exact
+ ), ranked as (
+   select *,round(sum(units) over())-sum(lo) over() extras,
+     count(*) filter(where units>lo) over() available,
+     row_number() over(order by units-lo desc,allocation_id,component_code='INTEREST') pos
+   from bounds
+ )
+ select allocation_id,component_code,
+   (lo+case when pos<=extras then 1 else 0 end)*power(0.1::numeric,places)
+ from ranked where extras between 0 and available
+$$;
+
+create function payment.check_fx84(k uuid) returns void language plpgsql set search_path from current as $$
+declare f record; src jsonb;
+begin
+ select * into f from opt_api.fx_confirmations where instruction_id=k;
+ if not found then return; end if;
+ select jsonb_agg(jsonb_build_object('allocation_id',l.allocation_id,'component_code',p.code,'source_amount',p.amount))
+ into src from instruction_lines l cross join lateral
+   (values ('PRINCIPAL',l.reserved_amount-l.interest_amount),('INTEREST',l.interest_amount)) p(code,amount)
+ where l.instruction_id=k and p.amount>0;
+ if src is null or exists(
+   select from payment.expected84(src,f.rate,f.rounding_scale) e
+   full join (select * from payment_request_sources where instruction_id=k) s using(allocation_id,component_code)
+   where e.amount is distinct from s.line_amount
+ ) then raise exception 'BR84: invalid FX apportionment'; end if;
+end;
+$$;
+
+create function payment.freeze_fx84() returns trigger language plpgsql set search_path from current as $$
+begin
+ if exists(select from payment_requests where instruction_id=new.instruction_id)
+ then raise exception 'BR84: submitted FX frozen'; end if;
+ return new;
+end;
+$$;
+create trigger freeze_fx84 before insert on fx_confirmations for each row execute function payment.freeze_fx84();
+
+-- Dedicated verifier identity. Pre-approve before the writer transaction begins.
+-- No distributed FK or grant on a partner system is required.
+create table claim.approvals84 (
+ scope_code text not null check(scope_code in ('RELEASE','RUN','SPLIT','RESERVE','PAYMENT')),
+ subject_id uuid not null,
+ expected jsonb not null check(jsonb_typeof(expected)='object'),
+ verified_by name not null,
+ verified_at timestamptz not null,
+ primary key (scope_code,subject_id)
+);
+create function claim.protect_approval84() returns trigger language plpgsql set search_path=pg_catalog as $$
+begin
+ if tg_op<>'INSERT' or session_user::text is distinct from
+    'claims_'||lower(new.scope_code collate "C")||'_verifier'
+ then raise exception 'BR84: independent verifier only'; end if;
+ new.verified_by:=session_user;
+ new.verified_at:=clock_timestamp();
+ return new;
+end;
+$$;
+create trigger verify84 before insert or update or delete on claim.approvals84
+ for each row execute function claim.protect_approval84();
+create trigger no_truncate84 before truncate on claim.approvals84
+ for each statement execute function claim.deny_truncate80();
+
+-- The verifier can retry the exact same envelope. Conflicting content fails closed.
+create function claim.approve84(scope_name text, subject uuid, payload jsonb) returns void
+language plpgsql security definer set search_path=pg_catalog as $$
+begin
+ insert into claim.approvals84(scope_code,subject_id,expected) values(scope_name,subject,payload)
+ on conflict(scope_code,subject_id) do nothing;
+ if not found and not exists(select from claim.approvals84 where scope_code=scope_name
+     and subject_id=subject and expected=payload)
+ then raise exception 'BR84: conflicting approval'; end if;
+end;
+$$;
+revoke all on function claim.approve84(text,uuid,jsonb) from public;
+
+-- Only a boolean match crosses the verifier/writer permission boundary.
+create function claim.require_approval84(scope_name text,subject uuid,actual jsonb) returns void
+language plpgsql security definer set search_path=pg_catalog as $$
+begin
+ if not exists(select from claim.approvals84 where scope_code=scope_name and subject_id=subject
+   and verified_by<>session_user and expected=actual)
+ then raise exception 'BR84: missing or mismatched % approval',scope_name; end if;
+end;
+$$;
+
+-- Reconstruct the local projection, including the version of the calculation
+-- contract. Clocks assigned at submission are deliberately outside the proposal.
+create function claim.envelope84(kind text,k uuid,header jsonb) returns jsonb
+language plpgsql set search_path from current set timezone='UTC' set datestyle='ISO, YMD' as $$
+declare result jsonb;
+begin
+ case kind
+ when 'RUN' then
+   select jsonb_build_object(
+    'algorithm','NET-CAP-1','archive',header,'run',to_jsonb(c),'rule',v.artifact_ref,
+    'requirements',to_jsonb(r),'basis',to_jsonb(b),'amount',to_jsonb(m),
+    'items',(select jsonb_agg(i order by line_no) from calculation_items i where run_id=k),
+    'adjustments',(select jsonb_agg(a order by adjustment_no) from calculation_adjustments a where run_id=k),
+    'facts',(select jsonb_agg(f order by change_id,used_on) from run_fact_changes f where run_id=k),
+    'evidence',(select jsonb_agg(evidence_id order by evidence_id) from run_evidence where run_id=k),
+    'expenses',(select jsonb_agg(e order by receipt_ref collate "C",line_no,split_no) from opt_api.run_expenses e where run_id=k),
+    'other',(select jsonb_agg(o order by payment_id,receipt_ref collate "C",line_no,split_no)
+             from opt_api.run_payment_expenses o where run_id=k),
+    'other_totals',(select jsonb_agg(t order by payment_id) from opt_api.run_other_payments t where run_id=k),
+    'priors',(select jsonb_agg(p order by source_decision_id) from calculation_prior_awards p where run_id=k)
+   ) into strict result from claim_calculations c join calculation_rule_versions v using(rule_version_id)
+    join award_requirements r using(rule_version_id) left join run_award_bases b using(run_id)
+    left join coverage_amounts m on m.coverage_term_id=b.coverage_term_id and m.amount_type=r.amount_type
+   where c.run_id=k;
+ when 'PAYMENT' then
+   select jsonb_build_object(
+    'algorithm','FX-POSITIVE-1','payee_ref',header->'payee_ref','instruction',to_jsonb(q),'fx',to_jsonb(f),
+    'lines',(select jsonb_agg(l order by allocation_id) from instruction_lines l where instruction_id=k),
+    'sources',(select jsonb_agg(s order by allocation_id,component_code='INTEREST')
+               from payment_request_sources s where instruction_id=k)
+   ) into strict result from payment_instructions q left join opt_api.fx_confirmations f using(instruction_id)
+    where instruction_id=k;
+ when 'SPLIT' then
+   select jsonb_build_object(
+    'algorithm','SHARE-1','decision',to_jsonb(d),'terms',to_jsonb(t),
+    'members',(select jsonb_agg(s order by beneficiary_id) from beneficiary_shares s where allocation_decision_id=k),
+    'periods',(select jsonb_agg(p order by beneficiary_id,obligation_id) from period_rights p where allocation_decision_id=k),
+    'findings',(select jsonb_agg(f order by beneficiary_id) from beneficiary_findings f where allocation_decision_id=k),
+    'evidence',(select jsonb_agg(evidence_id order by evidence_id) from allocation_evidence where allocation_decision_id=k)
+   ) into strict result from allocation_decisions d left join allocation_terms t using(allocation_decision_id)
+    where allocation_decision_id=k;
+-- BEGIN LOSS18
+   result:=result||jsonb_build_object(
+    'priority',(select jsonb_agg(p order by interest_id) from priority_settlements p where allocation_decision_id=k),
+    'mortgages',(select jsonb_agg(m order by interest_id) from mortgage_findings m where allocation_decision_id=k));
+-- END LOSS18
+-- BEGIN RES21
+ when 'RESERVE' then
+   select jsonb_build_object('algorithm','RESERVE-FX-1','batch',to_jsonb(b),
+    'amounts',(select jsonb_agg(a order by posting_ref collate "C") from claim.v_reserve_amounts21 a where batch_id=k),
+    'quotes',(select jsonb_agg(x order by posting_ref collate "C",leg)
+      from reserve_proposals p join reserve_conversions x using(posting_ref) where batch_id=k)
+   ) into strict result from reserve_batches b where batch_id=k;
+-- END RES21
+ else raise exception 'BR84: unknown verification scope';
+ end case;
+ return result;
+end;
+$$;
+
+create function claim.authorize84() returns trigger language plpgsql set search_path from current as $$
+declare kind text:=tg_argv[0]; k uuid:=(to_jsonb(new)->>tg_argv[1])::uuid;
+begin
+ if current_setting('transaction_isolation')<>'serializable'
+ then raise exception 'BR84: serializable submission required'; end if;
+ if kind='RUN' then
+   if not exists(select from claim_calculations c join calculation_rule_versions v using(rule_version_id)
+      where c.run_id=k and v.artifact_ref='sha256:'||new.rule_hash)
+   then raise exception 'BR84: wrong rule artifact'; end if;
+   if exists(select from v_calculation_totals t where t.run_id=k and
+     coalesce(t.suggested_amount,0)<>coalesce(t.line_total,0)+t.manual_total)
+   then raise exception 'BR84: proposed ledger mismatch'; end if;
+ elsif kind='PAYMENT' then
+   perform payment.check_fx84(k);
+ end if;
+ perform claim.require_approval84(kind,k,claim.envelope84(kind,k,to_jsonb(new)));
+ return new;
+end;
+$$;
+create trigger verify84 before insert on run_archives for each row execute function claim.authorize84('RUN','run_id');
+create trigger verify84 before insert on allocation_seals for each row execute function claim.authorize84('SPLIT','allocation_decision_id');
+create trigger verify84 before insert on payment_requests for each row execute function claim.authorize84('PAYMENT','instruction_id');
+-- BEGIN RES21
+create trigger verify84 before insert on reserve_rulings for each row when (new.approved) execute function claim.authorize84('RESERVE','batch_id');
+-- END RES21
 
 commit;
 ```

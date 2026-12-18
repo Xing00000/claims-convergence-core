@@ -140,8 +140,8 @@ ops=dict(daily=lambda a,b,n,m:min(a,b)*min(n,m),quota=lambda n,m:max(0,m-n),best
 def blocks(k):
  return [(m[1],docs[k].count('\n',0,m.start(1))+1) for m in re.finditer(r'```sql\n(.*?)\n```',docs[k],re.S)]
 # PostgreSQL 18 independent UUID keys. A foreign key must never mint its target.
-public_keys={('payment_instructions','instruction_id'),('payment_request_sources','request_line_id')}
-inherited={('payables','request_id'),('payable_lines','request_line_id')}
+public_keys={('payment_instructions','instruction_id')}
+inherited={('payment_request_sources','request_line_id'),('payables','request_id'),('payable_lines','request_line_id')}
 def verify_uuid_defaults(table):
  name=table.relation.relname
  columns={};primary=[];foreign=set();defaults={}
@@ -192,7 +192,7 @@ for k in 'ILRD':
   for i,line in enumerate(sql.splitlines(),ln):
    if not line.strip().startswith('--'):literals[k+str(i)]=line
  catalogs[k]=tables,loc,fks,cols,pk,literals
-for k,internal,public in [('I',85,2),('L',72,2),('R',1,0),('D',1,0)]:
+for k,internal,public in [('I',85,1),('L',72,1),('R',1,0),('D',1,0)]:
  require(uuid_counts[k]==Counter(uuidv7=internal,uuidv4=public),(k,uuid_counts[k]))
  print(k,'UUID defaults',dict(uuid_counts[k]))
 @lru_cache(None)
@@ -388,8 +388,11 @@ def predicate(k,tab,part):
 
 for k in 'IL':
  sql=blocks(k)[-1][0]
- for banned in (r'\b(?:round|div|mod|power|gcd)\s*\(',r'\*\s*(?:r\.maximum_factor|expense_rate|f\.rate)',r'insert into payment_request_sources',r'gross\s*-\s*prior_total',r'paid_on\s*\+\s*m\.proof_days'):
-  require(not re.search(banned,sql,re.I),(k,banned))
+ # SQL independently validates the service's proposed figures, never writes them.
+ require(not re.search(r'insert into payment_request_sources',sql,re.I),k)
+ for guard in ('claim.require_approval84','payment.expected84','claim.check_cap84',
+               'BR84: reserve FX mismatch','BR84: invalid expense conversion','BR84: invalid FX apportionment'):
+  require(guard in sql,(k,guard))
  for expected in ('r.suggested_amount','x.award_cap into cap','s.line_amount as amount','x.target_amount','y.target_amount','BR84: missing, unexpected or mismatched service lines','BR84: service result differs from ledger'):
   require(expected in sql,(k,expected))
 grid=[]
@@ -446,7 +449,7 @@ def build_I(ddl, disabled=(), approved_rules=()):
         sql=re.sub(r'(?ms)^-- BEGIN OBJECT15.*?^-- END OBJECT15\n','',sql)
     def adapter(m):
         if m[1] not in gone: return m[0]
-        fields=re.findall(r'^ +(\w+) +(uuid|text|integer|bigint|boolean|timestamptz|date|time|numeric\(\d+, *\d+\))(?= |,|\n|$)',gone[m[1]],re.M)
+        fields=re.findall(r'^ +(\w+) +(uuid|text|integer|bigint|boolean|timestamptz|date|time|numeric(?:\(\d+, *\d+\))?)(?= |,|\n|$)',gone[m[1]],re.M)
         if not fields: raise ValueError(m[1])
         return 'create view opt_api.'+m[1]+' with (security_invoker=true) as select '+', '.join(
             'null::'+ty+' as '+col for col,ty in fields)+' where false;'
@@ -486,7 +489,7 @@ def build_L(ddl, disabled=(), approved_rules=()):
         sql=re.sub(r'(?ms)^-- BEGIN MED22.*?^-- END MED22\n','',sql)
     def adapter(m):
         if m[1] not in gone: return m[0]
-        fields=re.findall(r'^ +(\w+) +(uuid|text|integer|bigint|boolean|timestamptz|date|time|numeric\(\d+, *\d+\))(?= |,|\n|$)',gone[m[1]],re.M)
+        fields=re.findall(r'^ +(\w+) +(uuid|text|integer|bigint|boolean|timestamptz|date|time|numeric(?:\(\d+, *\d+\))?)(?= |,|\n|$)',gone[m[1]],re.M)
         if not fields: raise ValueError(m[1])
         return 'create view opt_api.'+m[1]+' with (security_invoker=true) as select '+', '.join(
             'null::'+ty+' as '+col for col,ty in fields)+' where false;'
@@ -530,112 +533,9 @@ for k,fn,f in [('I',build_I,'insurance_claims_v0_1_9.md'),('L',build_L,'life_cla
 assert len(results)==97
 if output:(output/'profiles.csv').write_text('\n'.join(results)+'\n',encoding='utf-8-sig')
 
-# BR-84 independent service reference and acceptance checks
-"""BR-84 service reference. Integer money inputs are major currency units."""
-from decimal import Decimal as D, localcontext, ROUND_HALF_UP
-from fractions import Fraction
-from math import lcm
-from datetime import timedelta
-
-def need(ok):
-    if not ok:
-        raise ValueError("review required")
-
-def dec(x):
-    need(type(x) in (int, str, D))
-    n = D(x)
-    need(n.is_finite())
-    return n
-
-def rounded(n, scale):
-    need(type(scale) is int and 0 <= scale <= 4)
-    with localcontext() as c:
-        c.prec = 80
-        y = n.quantize(D(1).scaleb(-scale), rounding=ROUND_HALF_UP)
-        need(abs(y) < 10**18)
-        return y
-
-def fx(source, rate, scale):
-    with localcontext() as c:
-        c.prec = 80
-        amount, rate = dec(source), dec(rate)
-        need(rate > 0)
-        result = rounded(amount * rate, scale)
-        need(amount == 0 or result != 0)
-        return result
-
-def award(base, multiple, gross, prior, mode, scale):
-    need(mode in ('DIFFERENCE','HIGHEST','EXCLUSIVE','TERMINATED'))
-    base, multiple, gross = map(dec, (base, multiple, gross))
-    prior = [dec(x) for x in prior]
-    need(base >= 0 and multiple > 0 and gross >= 0 and all(x > 0 for x in prior))
-    cap = fx(base, multiple, scale)
-    need(mode != 'HIGHEST' or len(prior) <= 1)
-    if prior and mode in ('EXCLUSIVE','TERMINATED'):
-        return cap, D(0), 'DENIED'
-    net = rounded(max(D(0), gross - sum(prior)), scale)
-    need(net <= cap)
-    return cap, net, 'REVIEW'
-
-def split(total, ratios, scale):
-    # UUID keys. Equal shares use (1, count) for every member.
-    total = dec(total)
-    need(total > 0 and rounded(total, scale) == total and ratios)
-    weights = {}
-    for key, (n, d) in ratios.items():
-        need(type(n) is int and type(d) is int and 0 < n <= d)
-        weights[key] = Fraction(n, d)
-    need(sum(weights.values()) == 1)
-    denom = lcm(*(w.denominator for w in weights.values()))
-    need(denom <= 2147483647)
-    normalized = {k: (int(w * denom), denom) for k, w in weights.items()}
-    units = int(total.scaleb(scale))
-    exact = {k: units * w for k, w in weights.items()}
-    parts = {k: int(v) for k, v in exact.items()}
-    order = sorted(parts, key=lambda k: (parts[k] - exact[k], k))
-    for k in order[:units - sum(parts.values())]:
-        parts[k] += 1
-    need(min(parts.values()) > 0)
-    return normalized, {k: D(v).scaleb(-scale) for k,v in parts.items()}
-
-def payment(lines, rate, scale):
-    # Each source key denotes one nonzero principal or interest component.
-    need(lines)
-    with localcontext() as c:
-        c.prec = 80
-        running = previous = D(0)
-        result = {}
-        for key, value in sorted(lines.items()):
-            value = dec(value)
-            need(value > 0)
-            running += value
-            target = fx(running, rate, scale)
-            need(target > previous)
-            result[key] = target - previous
-            previous = target
-        return result, previous
-
-def mortgage(total, rows, cure_days):
-    remaining = dec(total)
-    need(remaining >= 0 and cure_days > 0)
-    allocations = {}
-    for rank, balance, current, notice, paid in sorted(rows, key=lambda r:r[0]):
-        need(rank > 0 and rank not in allocations and dec(balance) >= 0)
-        eligible = current or (notice is not None and paid is not None
-                               and notice <= paid <= notice + timedelta(days=cure_days))
-        allocations[rank] = min(remaining, dec(balance)) if eligible else D(0)
-        remaining -= allocations[rank]
-    return allocations, remaining
-
-def proof(paid, days, received):
-    need(days > 0 and (received is None or received >= paid))
-    due = paid + timedelta(days=days)
-    return due, 'PENDING' if received is None else 'LATE' if received > due else 'TIMELY'
-
-def reconcile(expected, proposed):
-    need(proposed == expected)
-    return proposed
-
+# Exercise the actual domain implementation, not a copy of the algorithm.
+sys.path.insert(0, str(root))
+from services.br84 import D, fx, award, split, mortgage, payment, proof, reconcile
 from datetime import date
 from uuid import UUID
 a,b,c = [UUID(int=i) for i in (1,2,3)]
@@ -649,6 +549,7 @@ def reject84(fn,*args):
     return False
 
 _, rights = split(1000000,{a:(3,5),b:(2,5)},0)
+pa,ia,pb=(a,'PRINCIPAL'),(a,'INTEREST'),(b,'PRINCIPAL')
 checks84 = [
     fx(100,32,0)==3200,
     fx(50,32,0)==1600,
@@ -668,9 +569,13 @@ checks84 = [
     reject84(award,100,1,100,[30,40],'HIGHEST',0),
     reject84(award,1000000,1,5000000,[],'DIFFERENCE',0),
     award(1000000,5,5000000,[],'DIFFERENCE',0)[1]==5000000,
-    payment({a:1,b:1},'1.5',0)==({a:2,b:1},3),
-    reject84(reconcile,payment({a:1,b:1},'1.5',0)[0],{a:1,b:2}),
-    reject84(payment,{a:1},'0.1',0),
+    payment({pa:1,ia:1},'1.5',0)==({pa:2,ia:1},3),
+    reject84(reconcile,payment({pa:1,ia:1},'1.5',0)[0],{pa:1,ia:2}),
+    reject84(payment,{pa:1},'0.1',0),
+    payment({ia:2,pa:1},'0.8',0)==({pa:1,ia:1},2),
+    payment({pa:1,ia:1,pb:4},'0.7',0)==({pa:1,ia:1,pb:2},4),
+    reject84(payment,{pa:1000000},'0.12345678',2),
+    reject84(payment,{a:1},'1.5',0),
     mortgage(800,[(1,500,False,today,fifth)],5)==({1:500},300),
     mortgage(800,[(1,500,False,today,fifth),(2,600,True,None,None)],4)==({1:0,2:600},200),
     proof(today,5,fifth)==(fifth,'TIMELY'),
