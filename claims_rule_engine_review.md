@@ -2,6 +2,8 @@
 
 **適用範圍**　這是兩版核心共用的規則來源與重播擴充設計。搭配 v0.1.8 的 [通用版](./insurance_claims_v0_1_8.md)及[壽險精簡版](./life_claims_simple_v0_1_8.md)。規則內容由[規則定義](./claims_rule_definitions.md)管理。文中固定行號連結指向 PR #28 的歷史基線。以下含本次擴充的完整 DDL，須搭配一份基線。本文未部署資料庫或發布規則。
 
+**通用費用（BR-82）**　[通用版](./insurance_claims_v0_1_8.md#expense82)與[壽險版](./life_claims_simple_v0_1_8.md#expense82)共用憑證、費用行及分攤序號。規則輸入 `self_paid` 表示依證據核實的自付額，不可直接代入原列金額 `line_amount`。需要逐筆就醫的規則在核心 `rule_fact_inputs` 指定 `expense_encounters` 且 `allow_absence=false`。重播使用封存的版本與分攤鍵。
+
 **受領指定（BR-81）**　規則引擎保留給付認定及理算依據。分配封存後，由理賠端另行核定實際收款人。代領人更換沿用原核賠與分配，依受領明細鍵追查原付款。詳見[通用版](./insurance_claims_v0_1_8.md#recipients)及[壽險版](./life_claims_simple_v0_1_8.md#recipients)。
 
 [設計範圍](#design) · [條款反驗](#cases) · [關聯圖](#diagrams) · [逐欄字典](#dictionary) · [正規化](#normal) · [封存與追查](#review) · [擴充 DDL](#ddl) · [驗證](#checks)
