@@ -196,7 +196,7 @@ def main():
         exports = []
         for name in ('general','life'):
             with connect(name) as db, connect(name,'claims_payment_verifier') as checker:
-                db.execute(build(name))
+                db.execute(build('reference-'+name))
                 print(name,one(db,"select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema')"),'tables')
                 refs = release_cases(db,connect,name)
                 exports.append(money_cases(connect,name,db,checker,refs))
@@ -218,7 +218,7 @@ def main():
             print('finance: isolated export, exact retry, changed lines, cancellation and journal OK')
 
 
-def money_cases(connect,name,db,checker,refs):
+def money_cases(connect,name,db,checker,refs,registered=None):
     rule, proof, clause = refs
     # Model only the upstream records needed for these boundary tests. Isolate
     # fixture loading in the disposable administrator connection. No tested
@@ -229,8 +229,11 @@ def money_cases(connect,name,db,checker,refs):
             uuid4() for _ in range(18))
         def add(table, values, *args):
             seed.execute('insert into '+table+' values ('+values+')', args)
-        add('party.parties',"%s,'PERSON','test'",party)
-        add('claim.policy_claims',"%s,uuidv7(),'USD'",case)
+        if registered:
+            case,cov,party = registered
+        else:
+            add('party.parties',"%s,'PERSON','test'",party)
+            add('claim.policy_claims',"%s,uuidv7(),'USD'",case)
         add('claim.claim_review_units',"%s,%s,%s,%s,'B','O'",unit,case,cov,party)
         add('claim.h_claim_review_units',"%s,%s,%s,%s,%s,'B','O'",change,unit,case,cov,party)
         add('policy.coverage_benefits',"%s,%s,'B','TEST'",clause,cov)
