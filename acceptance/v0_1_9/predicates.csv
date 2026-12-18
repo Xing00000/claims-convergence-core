@@ -1,0 +1,439 @@
+﻿版本,單一約束,輸入,期望允許,實際允許
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": null, ""rate_scale"": null, ""rate_evidence_id"": null}",True,True
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": null, ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": null, ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": null, ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": null, ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": null, ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": null, ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": null, ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": null, ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": null, ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": null, ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": null, ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""2026-01-01"", ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""2026-01-01"", ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""2026-01-01"", ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""2026-01-01"", ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""2026-01-01"", ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""2026-01-01"", ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""2026-01-01"", ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""2026-01-01"", ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""2026-01-01"", ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""2026-01-01"", ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""2026-01-01"", ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""2026-01-01"", ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""infinity"", ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""infinity"", ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""infinity"", ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""infinity"", ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""infinity"", ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""infinity"", ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""infinity"", ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""infinity"", ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""infinity"", ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""infinity"", ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""infinity"", ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""infinity"", ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": null, ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": null, ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": null, ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": null, ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": null, ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": null, ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": null, ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": null, ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": null, ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": null, ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": null, ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": null, ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""2026-01-01"", ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""2026-01-01"", ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""2026-01-01"", ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""2026-01-01"", ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""infinity"", ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""infinity"", ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""infinity"", ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""infinity"", ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""infinity"", ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""infinity"", ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""infinity"", ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""infinity"", ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""infinity"", ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""infinity"", ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""infinity"", ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""infinity"", ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": null, ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": null, ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": null, ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": null, ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": null, ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": null, ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": null, ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": null, ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": null, ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": null, ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": null, ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": null, ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""2026-01-01"", ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""2026-01-01"", ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""2026-01-01"", ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""2026-01-01"", ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""2026-01-01"", ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""2026-01-01"", ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""2026-01-01"", ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""2026-01-01"", ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""2026-01-01"", ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""2026-01-01"", ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""2026-01-01"", ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""2026-01-01"", ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""infinity"", ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""infinity"", ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""infinity"", ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""infinity"", ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""infinity"", ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""infinity"", ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""infinity"", ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""infinity"", ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""infinity"", ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""infinity"", ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""infinity"", ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""infinity"", ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": null, ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": null, ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": null, ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": null, ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": null, ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": null, ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": null, ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": null, ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": null, ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": null, ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": null, ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": null, ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""2026-01-01"", ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""2026-01-01"", ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""2026-01-01"", ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""2026-01-01"", ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",True,True
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",True,True
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",True,True
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""infinity"", ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""infinity"", ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""infinity"", ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""infinity"", ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""infinity"", ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""infinity"", ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""infinity"", ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""infinity"", ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""infinity"", ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""infinity"", ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""infinity"", ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""infinity"", ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": null, ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": null, ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": null, ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": null, ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": null, ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": null, ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": null, ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": null, ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": null, ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": null, ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": null, ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": null, ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""2026-01-01"", ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""2026-01-01"", ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""2026-01-01"", ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""2026-01-01"", ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""2026-01-01"", ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""2026-01-01"", ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",True,True
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""2026-01-01"", ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""2026-01-01"", ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",True,True
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""2026-01-01"", ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""2026-01-01"", ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",True,True
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""2026-01-01"", ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""2026-01-01"", ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""infinity"", ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""infinity"", ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""infinity"", ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""infinity"", ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""infinity"", ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""infinity"", ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""infinity"", ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""infinity"", ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""infinity"", ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""infinity"", ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""infinity"", ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+I,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""infinity"", ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+I,B080 停領附加條件,"{""suspended"": true, ""prior_assignment_id"": null, ""reason"": null}",False,False
+I,B080 停領附加條件,"{""suspended"": true, ""prior_assignment_id"": null, ""reason"": """"}",False,False
+I,B080 停領附加條件,"{""suspended"": true, ""prior_assignment_id"": null, ""reason"": "" ""}",False,False
+I,B080 停領附加條件,"{""suspended"": true, ""prior_assignment_id"": null, ""reason"": ""撤銷""}",False,False
+I,B080 停領附加條件,"{""suspended"": true, ""prior_assignment_id"": ""old"", ""reason"": null}",False,False
+I,B080 停領附加條件,"{""suspended"": true, ""prior_assignment_id"": ""old"", ""reason"": """"}",False,False
+I,B080 停領附加條件,"{""suspended"": true, ""prior_assignment_id"": ""old"", ""reason"": "" ""}",False,False
+I,B080 停領附加條件,"{""suspended"": true, ""prior_assignment_id"": ""old"", ""reason"": ""撤銷""}",True,True
+I,B080 停領附加條件,"{""suspended"": false, ""prior_assignment_id"": null, ""reason"": null}",True,True
+I,B080 停領附加條件,"{""suspended"": false, ""prior_assignment_id"": null, ""reason"": """"}",True,True
+I,B080 停領附加條件,"{""suspended"": false, ""prior_assignment_id"": null, ""reason"": "" ""}",True,True
+I,B080 停領附加條件,"{""suspended"": false, ""prior_assignment_id"": null, ""reason"": ""撤銷""}",True,True
+I,B080 停領附加條件,"{""suspended"": false, ""prior_assignment_id"": ""old"", ""reason"": null}",True,True
+I,B080 停領附加條件,"{""suspended"": false, ""prior_assignment_id"": ""old"", ""reason"": """"}",True,True
+I,B080 停領附加條件,"{""suspended"": false, ""prior_assignment_id"": ""old"", ""reason"": "" ""}",True,True
+I,B080 停領附加條件,"{""suspended"": false, ""prior_assignment_id"": ""old"", ""reason"": ""撤銷""}",True,True
+I,B073 前序與更正理由,"{""replaces_split"": null, ""split_no"": 2, ""replacement_reason"": null}",True,True
+I,B073 前序與更正理由,"{""replaces_split"": null, ""split_no"": 2, ""replacement_reason"": "" ""}",False,False
+I,B073 前序與更正理由,"{""replaces_split"": null, ""split_no"": 2, ""replacement_reason"": ""修正""}",False,False
+I,B073 前序與更正理由,"{""replaces_split"": 1, ""split_no"": 2, ""replacement_reason"": null}",False,False
+I,B073 前序與更正理由,"{""replaces_split"": 1, ""split_no"": 2, ""replacement_reason"": "" ""}",False,False
+I,B073 前序與更正理由,"{""replaces_split"": 1, ""split_no"": 2, ""replacement_reason"": ""修正""}",True,True
+I,B073 前序與更正理由,"{""replaces_split"": 2, ""split_no"": 2, ""replacement_reason"": null}",False,False
+I,B073 前序與更正理由,"{""replaces_split"": 2, ""split_no"": 2, ""replacement_reason"": "" ""}",False,False
+I,B073 前序與更正理由,"{""replaces_split"": 2, ""split_no"": 2, ""replacement_reason"": ""修正""}",False,False
+I,B073 前序與更正理由,"{""replaces_split"": 3, ""split_no"": 2, ""replacement_reason"": null}",False,False
+I,B073 前序與更正理由,"{""replaces_split"": 3, ""split_no"": 2, ""replacement_reason"": "" ""}",False,False
+I,B073 前序與更正理由,"{""replaces_split"": 3, ""split_no"": 2, ""replacement_reason"": ""修正""}",False,False
+I,B073 零額撤回,"{""amount"": -1, ""replaces_split"": null}",False,False
+I,B073 零額撤回,"{""amount"": 0, ""replaces_split"": null}",False,False
+I,B073 零額撤回,"{""amount"": 7500, ""replaces_split"": null}",True,True
+I,B073 零額撤回,"{""amount"": -1, ""replaces_split"": 1}",False,False
+I,B073 零額撤回,"{""amount"": 0, ""replaces_split"": 1}",True,True
+I,B073 零額撤回,"{""amount"": 7500, ""replaces_split"": 1}",True,True
+I,B072 正規原件鍵,"{""external_key"": """"}",False,False
+I,B072 正規原件鍵,"{""external_key"": "" ""}",False,False
+I,B072 正規原件鍵,"{""external_key"": "" T1""}",False,False
+I,B072 正規原件鍵,"{""external_key"": ""T1""}",True,True
+I,B072 正規原件鍵,"{""external_key"": ""T1 ""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": null, ""rate_scale"": null, ""rate_evidence_id"": null}",True,True
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": null, ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": null, ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": null, ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": null, ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": null, ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": null, ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": null, ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": null, ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": null, ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": null, ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": null, ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""2026-01-01"", ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""2026-01-01"", ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""2026-01-01"", ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""2026-01-01"", ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""2026-01-01"", ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""2026-01-01"", ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""2026-01-01"", ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""2026-01-01"", ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""2026-01-01"", ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""2026-01-01"", ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""2026-01-01"", ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""2026-01-01"", ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""infinity"", ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""infinity"", ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""infinity"", ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""infinity"", ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""infinity"", ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""infinity"", ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""infinity"", ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""infinity"", ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""infinity"", ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""infinity"", ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""infinity"", ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": null, ""rate_on"": ""infinity"", ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": null, ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": null, ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": null, ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": null, ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": null, ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": null, ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": null, ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": null, ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": null, ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": null, ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": null, ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": null, ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""2026-01-01"", ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""2026-01-01"", ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""2026-01-01"", ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""2026-01-01"", ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""infinity"", ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""infinity"", ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""infinity"", ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""infinity"", ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""infinity"", ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""infinity"", ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""infinity"", ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""infinity"", ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""infinity"", ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""infinity"", ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""infinity"", ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": -1, ""rate_on"": ""infinity"", ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": null, ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": null, ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": null, ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": null, ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": null, ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": null, ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": null, ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": null, ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": null, ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": null, ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": null, ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": null, ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""2026-01-01"", ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""2026-01-01"", ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""2026-01-01"", ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""2026-01-01"", ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""2026-01-01"", ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""2026-01-01"", ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""2026-01-01"", ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""2026-01-01"", ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""2026-01-01"", ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""2026-01-01"", ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""2026-01-01"", ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""2026-01-01"", ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""infinity"", ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""infinity"", ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""infinity"", ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""infinity"", ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""infinity"", ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""infinity"", ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""infinity"", ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""infinity"", ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""infinity"", ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""infinity"", ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""infinity"", ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 0, ""rate_on"": ""infinity"", ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": null, ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": null, ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": null, ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": null, ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": null, ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": null, ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": null, ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": null, ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": null, ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": null, ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": null, ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": null, ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""2026-01-01"", ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""2026-01-01"", ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""2026-01-01"", ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""2026-01-01"", ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",True,True
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",True,True
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",True,True
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""2026-01-01"", ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""infinity"", ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""infinity"", ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""infinity"", ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""infinity"", ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""infinity"", ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""infinity"", ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""infinity"", ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""infinity"", ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""infinity"", ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""infinity"", ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""infinity"", ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 1, ""rate_on"": ""infinity"", ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": null, ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": null, ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": null, ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": null, ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": null, ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": null, ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": null, ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": null, ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": null, ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": null, ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": null, ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": null, ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""2026-01-01"", ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""2026-01-01"", ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""2026-01-01"", ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""2026-01-01"", ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""2026-01-01"", ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""2026-01-01"", ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",True,True
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""2026-01-01"", ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""2026-01-01"", ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",True,True
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""2026-01-01"", ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""2026-01-01"", ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",True,True
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""2026-01-01"", ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""2026-01-01"", ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""infinity"", ""rate_scale"": null, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""infinity"", ""rate_scale"": null, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""infinity"", ""rate_scale"": -1, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""infinity"", ""rate_scale"": -1, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""infinity"", ""rate_scale"": 0, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""infinity"", ""rate_scale"": 0, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""infinity"", ""rate_scale"": 2, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""infinity"", ""rate_scale"": 2, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""infinity"", ""rate_scale"": 4, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""infinity"", ""rate_scale"": 4, ""rate_evidence_id"": ""proof""}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""infinity"", ""rate_scale"": 5, ""rate_evidence_id"": null}",False,False
+L,B074/B075 匯率欄組,"{""expense_rate"": 32, ""rate_on"": ""infinity"", ""rate_scale"": 5, ""rate_evidence_id"": ""proof""}",False,False
+L,B080 停領附加條件,"{""suspended"": true, ""prior_assignment_id"": null, ""reason"": null}",False,False
+L,B080 停領附加條件,"{""suspended"": true, ""prior_assignment_id"": null, ""reason"": """"}",False,False
+L,B080 停領附加條件,"{""suspended"": true, ""prior_assignment_id"": null, ""reason"": "" ""}",False,False
+L,B080 停領附加條件,"{""suspended"": true, ""prior_assignment_id"": null, ""reason"": ""撤銷""}",False,False
+L,B080 停領附加條件,"{""suspended"": true, ""prior_assignment_id"": ""old"", ""reason"": null}",False,False
+L,B080 停領附加條件,"{""suspended"": true, ""prior_assignment_id"": ""old"", ""reason"": """"}",False,False
+L,B080 停領附加條件,"{""suspended"": true, ""prior_assignment_id"": ""old"", ""reason"": "" ""}",False,False
+L,B080 停領附加條件,"{""suspended"": true, ""prior_assignment_id"": ""old"", ""reason"": ""撤銷""}",True,True
+L,B080 停領附加條件,"{""suspended"": false, ""prior_assignment_id"": null, ""reason"": null}",True,True
+L,B080 停領附加條件,"{""suspended"": false, ""prior_assignment_id"": null, ""reason"": """"}",True,True
+L,B080 停領附加條件,"{""suspended"": false, ""prior_assignment_id"": null, ""reason"": "" ""}",True,True
+L,B080 停領附加條件,"{""suspended"": false, ""prior_assignment_id"": null, ""reason"": ""撤銷""}",True,True
+L,B080 停領附加條件,"{""suspended"": false, ""prior_assignment_id"": ""old"", ""reason"": null}",True,True
+L,B080 停領附加條件,"{""suspended"": false, ""prior_assignment_id"": ""old"", ""reason"": """"}",True,True
+L,B080 停領附加條件,"{""suspended"": false, ""prior_assignment_id"": ""old"", ""reason"": "" ""}",True,True
+L,B080 停領附加條件,"{""suspended"": false, ""prior_assignment_id"": ""old"", ""reason"": ""撤銷""}",True,True
+L,B073 前序與更正理由,"{""replaces_split"": null, ""split_no"": 2, ""replacement_reason"": null}",True,True
+L,B073 前序與更正理由,"{""replaces_split"": null, ""split_no"": 2, ""replacement_reason"": "" ""}",False,False
+L,B073 前序與更正理由,"{""replaces_split"": null, ""split_no"": 2, ""replacement_reason"": ""修正""}",False,False
+L,B073 前序與更正理由,"{""replaces_split"": 1, ""split_no"": 2, ""replacement_reason"": null}",False,False
+L,B073 前序與更正理由,"{""replaces_split"": 1, ""split_no"": 2, ""replacement_reason"": "" ""}",False,False
+L,B073 前序與更正理由,"{""replaces_split"": 1, ""split_no"": 2, ""replacement_reason"": ""修正""}",True,True
+L,B073 前序與更正理由,"{""replaces_split"": 2, ""split_no"": 2, ""replacement_reason"": null}",False,False
+L,B073 前序與更正理由,"{""replaces_split"": 2, ""split_no"": 2, ""replacement_reason"": "" ""}",False,False
+L,B073 前序與更正理由,"{""replaces_split"": 2, ""split_no"": 2, ""replacement_reason"": ""修正""}",False,False
+L,B073 前序與更正理由,"{""replaces_split"": 3, ""split_no"": 2, ""replacement_reason"": null}",False,False
+L,B073 前序與更正理由,"{""replaces_split"": 3, ""split_no"": 2, ""replacement_reason"": "" ""}",False,False
+L,B073 前序與更正理由,"{""replaces_split"": 3, ""split_no"": 2, ""replacement_reason"": ""修正""}",False,False
+L,B073 零額撤回,"{""amount"": -1, ""replaces_split"": null}",False,False
+L,B073 零額撤回,"{""amount"": 0, ""replaces_split"": null}",False,False
+L,B073 零額撤回,"{""amount"": 7500, ""replaces_split"": null}",True,True
+L,B073 零額撤回,"{""amount"": -1, ""replaces_split"": 1}",False,False
+L,B073 零額撤回,"{""amount"": 0, ""replaces_split"": 1}",True,True
+L,B073 零額撤回,"{""amount"": 7500, ""replaces_split"": 1}",True,True
+L,B072 正規原件鍵,"{""external_key"": """"}",False,False
+L,B072 正規原件鍵,"{""external_key"": "" ""}",False,False
+L,B072 正規原件鍵,"{""external_key"": "" T1""}",False,False
+L,B072 正規原件鍵,"{""external_key"": ""T1""}",True,True
+L,B072 正規原件鍵,"{""external_key"": ""T1 ""}",False,False
