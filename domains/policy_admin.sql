@@ -66,12 +66,23 @@ create function policy_admin.certify_v1() returns trigger language plpgsql secur
  set search_path=pg_catalog set datestyle='ISO,YMD' as $$
 declare k uuid:=new.application_id; doc jsonb:=policy_admin.fact('applications','submitted',k);
  q jsonb:=doc->'quote'; u jsonb; cash jsonb; change_doc jsonb; offer jsonb; part jsonb;
+ choices jsonb; epochs jsonb; options jsonb; prev jsonb; selection jsonb; prog text;
 begin
  if current_setting('transaction_isolation')<>'serializable' then raise exception 'Serializable policy required'; end if;
  if new.revision=1 then
   u:=policy_admin.fact('underwriting','ruling',k);
   cash:=policy_admin.fact('billing','premium',k);
   offer:=policy_admin.fact('catalog','offer',new.rule_id);
+  choices:=doc->'choices';
+  epochs:='{}';
+  if doc->'options' is distinct from offer->'options' or doc->'programs' is distinct from offer->'programs'
+   or not policy_admin.valid_selection(offer->'options',offer->'programs',choices,doc->'schedule')
+  then raise exception 'Unsigned deductible schedule'; end if;
+  -- Only publish alternatives that fit the frozen valuations and locations.
+  select coalesce(jsonb_agg(o order by o::text collate "C"),'[]') into options
+   from jsonb_array_elements(offer->'options') o where choices ? (o->>'program')
+    and policy_admin.valid_selection(offer->'options',offer->'programs',
+      choices||jsonb_build_object(o->>'program',o->>'option_code'),doc->'schedule');
   if (u->>'accepted')::boolean is not true or (cash->>'status') is distinct from 'SETTLED'
     or u->>'proposal_hash' is distinct from encode(sha256(convert_to(doc::text,'UTF8')),'hex')
     or (q->>'currency',q->>'premium') is distinct from (cash->>'currency',cash->>'amount')
@@ -96,9 +107,31 @@ begin
        when 'REINSTATE' then 'ACTIVE' when 'MATURE' then 'MATURED' when 'CANCEL' then 'CANCELLED' when 'SURRENDER' then 'SURRENDERED' end)
        is distinct from (new.policy_id,new.revision-1,new.effective_on,new.terms_hash,new.status)
   then raise exception 'Unapproved policy transition'; end if;
+  select body into strict prev from policy_admin.outbox where topic='term' and object_id=new.policy_id
+      and revision=new.revision-1;
+  choices:=prev->'choices';
+  epochs:=prev->'epochs';
+  options:=prev->'options';
+  selection:=nullif(change_doc->'selection','null');
+  if selection is not null then
+   prog:=selection->>'program';
+   u:=policy_admin.fact('underwriting','amended',new.command_id);
+   if u->'accepted' is distinct from 'true'::jsonb or u->'proposal' is distinct from selection
+    or (selection->>'operation',selection->>'terms_hash',(selection->>'policy_id')::uuid,
+        (selection->>'base_revision')::int,(selection->>'effective_on')::date,(selection->>'change_id')::uuid)
+       is distinct from ('AMEND',new.terms_hash,new.policy_id,new.revision-1,new.effective_on,new.command_id)
+    or change_doc->>'operation'<>'AMEND' or choices->prog is distinct from selection->'previous'
+    or (options @> jsonb_build_array(selection->'option')) is not true
+    or selection#>>'{option,program}' is distinct from prog
+    or selection#>>'{option,option_code}' is distinct from selection->>'option_code'
+   then raise exception 'Uncertified deductible change'; end if;
+   choices:=choices||jsonb_build_object(prog,selection->>'option_code');
+   epochs:=epochs||jsonb_build_object(prog,new.revision);
+  end if;
  end if;
  insert into policy_admin.outbox(topic,object_id,revision,body) values('term',new.policy_id,new.revision,
-   to_jsonb(new)||jsonb_build_object('schedule',doc->'schedule','product_ref',q->'product_ref'));
+   to_jsonb(new)||jsonb_build_object('schedule',doc->'schedule','product_ref',q->'product_ref',
+    'choices',choices,'epochs',epochs,'options',options,'programs',doc->'programs'));
  return new;
 end;
 $$;

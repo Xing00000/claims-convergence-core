@@ -74,3 +74,5 @@
 |本地|跨域投遞|claim|outbox inbox_v1|
 |外置|跨域投遞|finance|outbox inbox_v1|
 |外置|銀行撥款對帳|accounting|payment_postings|
+|投影|自負額商品選項及區段|product|deductible_options deductible_sections|
+|本地|核損與自負額累計順序|adjudication|deductible_runs|

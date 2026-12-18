@@ -59,6 +59,19 @@ create table applications.conditions (
  primary key(application_id,coverage_id,subject_id,starts,clause_version,fact),
  foreign key(application_id,coverage_id,subject_id,starts) references applications.bindings
 );
+-- Sums are in quote-currency minor units and are stable for the insured subject.
+create table applications.valuations (
+ application_id uuid, subject_id uuid, location_id uuid,
+ sum_insured_minor bigint check(sum_insured_minor>0),
+ insured_value_minor bigint check(insured_value_minor>0),
+ primary key(application_id,subject_id),
+ foreign key(application_id,subject_id) references applications.subjects
+);
+create table applications.deductible_choices (
+ application_id uuid references applications.quotes,
+ program text, option_code text not null,
+ primary key(application_id,program)
+);
 create function applications.draft_only() returns trigger language plpgsql set search_path=pg_catalog as $$
 begin
  if current_setting('transaction_isolation')<>'serializable'
@@ -90,7 +103,7 @@ $$;
 do $draft$
 declare n text;
 begin
- foreach n in array array['subjects','sections','bindings','conditions','pools'] loop
+ foreach n in array array['subjects','sections','bindings','conditions','pools','valuations','deductible_choices'] loop
   execute format('create trigger freeze_draft before insert on applications.%I for each row execute function applications.draft_only()',n);
  end loop;
 end;
@@ -99,16 +112,18 @@ $draft$;
 create view applications.schedule as
  select b.application_id,b.coverage_id,b.subject_id,b.starts,b.ends,b.member_id,b.units,
         s.code,s.scope,s.kind,s.parent_id,s.pool_id,p.maximum_minor,p.minor_digits,t.kind as subject_kind,t.external_ref,
+        v.location_id,v.sum_insured_minor,v.insured_value_minor,
         coalesce((select jsonb_agg(jsonb_build_object('clause',c.clause_version,'fact',c.fact,'expected',c.expected)
                    order by c.clause_version,c.fact collate "C")
           from applications.conditions c where (c.application_id,c.coverage_id,c.subject_id,c.starts)=
             (b.application_id,b.coverage_id,b.subject_id,b.starts)),'[]') as conditions
  from applications.bindings b join applications.sections s using(application_id,coverage_id)
- join applications.pools p using(application_id,pool_id) join applications.subjects t using(application_id,subject_id);
+ join applications.pools p using(application_id,pool_id) join applications.subjects t using(application_id,subject_id)
+ left join applications.valuations v using(application_id,subject_id);
 
 create function applications.submit_v1() returns trigger language plpgsql security definer
  set search_path=pg_catalog set datestyle='ISO,YMD' as $$
-declare q applications.quotes; offer jsonb; schedule_doc jsonb; qty bigint;
+declare q applications.quotes; offer jsonb; schedule_doc jsonb; choices jsonb; qty bigint;
 begin
  select * into strict q from applications.quotes where application_id=new.application_id;
  offer:=applications.fact('catalog','offer',q.rule_id);
@@ -125,8 +140,13 @@ begin
    or exists(select from applications.sections s where s.application_id=q.application_id and
      not exists(select from applications.bindings b where b.application_id=q.application_id and b.coverage_id=s.coverage_id))
  then raise exception 'Unbound section or incorrect premium'; end if;
+ select coalesce(jsonb_object_agg(program,option_code),'{}') into choices
+ from applications.deductible_choices where application_id=q.application_id;
+ if not applications.valid_selection(offer->'options',offer->'programs',choices,schedule_doc)
+ then raise exception 'Invalid or missing deductible selection'; end if;
  insert into applications.outbox(topic,object_id,revision,body) values('submitted',q.application_id,1,
-  jsonb_build_object('quote',to_jsonb(q),'proposal',to_jsonb(new),'schedule',schedule_doc));
+  jsonb_build_object('quote',to_jsonb(q),'proposal',to_jsonb(new),'schedule',schedule_doc,
+    'choices',choices,'options',offer->'options','programs',offer->'programs'));
  return new;
 end;
 $$;

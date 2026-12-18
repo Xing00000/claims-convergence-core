@@ -115,7 +115,7 @@ def catalog(core, replay, models):
         ]
     )
     verifier = verifier.replace("in ('RELEASE','RUN','SPLIT','RESERVE','PAYMENT')", "= 'RELEASE'")
-    code = "\n".join([contracts, events, gate, verifier, models])
+    code = "\n".join([contracts, events, gate, sql("deductible_options"), verifier, models])
     for schema in ("product", "liability", "evidence", "claim"):
         code = code.replace(schema + ".", "catalog.")
     return (
@@ -154,6 +154,8 @@ def partner(name, core, replay, models):
         code = tables(core, ["medical.assessment_metrics"], name) + "\n" + sql(name)
     else:
         code = sql(name)
+    if name in ("applications", "underwriting", "policy_admin"):
+        code = sql("deductible_contract").replace("@owner", name) + code
     if name != "catalog":
         code += f"""
 create function {name}.immutable() returns trigger language plpgsql set search_path=pg_catalog as $$
@@ -303,7 +305,9 @@ def build(profile, capabilities=None):
             *replay,
             f"create function claim.capabilities_v1() returns text[] language sql immutable as $$ select array[{options}]::text[] $$;",
             ports("claim"),
+            sql("deductible_options"),
             sql("receive"),
+            sql("deductible_claims"),
             sql("release"),
             (ROOT / "acceptance/verifier_grants.sql").read_text(),
             "commit;",

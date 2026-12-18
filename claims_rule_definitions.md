@@ -799,7 +799,8 @@ begin
       from product.benefit_criteria b join product.criterion_outcomes o using(criterion_ref) where b.rule_version_id=k));
  foreach tab in array array['product.calculation_rule_versions','product.benefit_rules','product.award_requirements',
    'product.rule_benefit_inputs','product.benefit_criteria','product.rule_modifiers','product.benefit_coordination_rules',
-   'product.required_reviews','product.rule_fact_inputs','product.pc_rule_requirements','liability.mortgage_rules']
+   'product.required_reviews','product.rule_fact_inputs','product.pc_rule_requirements','liability.mortgage_rules',
+   'product.deductible_options','product.deductible_sections']
  loop
    if to_regclass(tab) is not null then
      execute format('select jsonb_agg(to_jsonb(t) order by to_jsonb(t)::text collate "C")

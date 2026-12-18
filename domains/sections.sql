@@ -13,10 +13,13 @@ create view policy_admin.proposed_sections as
  select distinct m.object_id as application_id,(b->>'coverage_id')::uuid as coverage_id,
  b->>'scope' as scope,b->>'code' as code,b->>'kind' as kind,m.body#>>'{quote,product_ref}' as product_ref
  from policy_admin.inbox_v1 m,jsonb_array_elements(m.body->'schedule') b where m.origin='applications';
+create view policy_admin.deductible_choices as
+ select object_id as policy_id,revision,body->'choices' as choices,body->'epochs' as epochs
+ from policy_admin.outbox where topic='term';
 do $read$
 begin
  if to_regrole('policy_admin_service') is not null then
-   grant select on policy_admin.proposed_sections to policy_admin_service;
+   grant select on policy_admin.proposed_sections,policy_admin.deductible_choices to policy_admin_service;
  end if;
 end;
 $read$;

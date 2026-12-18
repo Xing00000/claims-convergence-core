@@ -18,13 +18,20 @@ create table underwriting.reviews (
  primary key(application_id,coverage_id,subject_id,starts),
  foreign key(application_id,coverage_id,subject_id,starts) references underwriting.assessments
 );
+create table underwriting.deductible_acceptances (
+ application_id uuid, program text, option_code text not null, evidence_id uuid not null,
+ primary key(application_id,program)
+);
 create function underwriting.assess_v1() returns trigger language plpgsql security definer set search_path=pg_catalog as $$
 declare doc jsonb:=underwriting.fact('applications','submitted',new.application_id);
 begin
  if current_setting('transaction_isolation')<>'serializable'
    or exists(select from underwriting.decisions where application_id=new.application_id)
  then raise exception 'Closed or non-serializable assessment'; end if;
- if tg_table_name='reviews' then
+ if tg_table_name='deductible_acceptances' then
+  if doc->'choices'->>new.program is distinct from new.option_code
+  then raise exception 'Unrequested deductible'; end if;
+ elsif tg_table_name='reviews' then
   if session_user<>'underwriting_reviewer' or not exists(select from underwriting.assessments a
     where (a.application_id,a.coverage_id,a.subject_id,a.starts)=(new.application_id,new.coverage_id,new.subject_id,new.starts)
     and a.risk_class='REFER' and a.assessed_on<=new.reviewed_on)
@@ -39,6 +46,7 @@ begin
 end;
 $$;
 create trigger assess before insert on underwriting.assessments for each row execute function underwriting.assess_v1();
+create trigger assess before insert on underwriting.deductible_acceptances for each row execute function underwriting.assess_v1();
 create trigger assess before insert on underwriting.reviews for each row execute function underwriting.assess_v1();
 do $review$
 begin
@@ -59,6 +67,10 @@ begin
         (a.assessed_on>new.decided_on or (a.risk_class='REFER' and (r.accepted is null or r.reviewed_on>new.decided_on))
         or (new.accepted and (a.risk_class='DECLINE' or r.accepted=false))))
  then raise exception 'Incomplete, declined or unreviewed exposure'; end if;
+ if new.accepted and (not underwriting.valid_selection(doc->'options',doc->'programs',doc->'choices',doc->'schedule')
+    or doc->'choices' is distinct from (select coalesce(jsonb_object_agg(program,option_code),'{}')
+          from underwriting.deductible_acceptances where application_id=new.application_id))
+ then raise exception 'Incomplete deductible underwriting'; end if;
  insert into underwriting.outbox(topic,object_id,revision,body) values('ruling',new.application_id,1,
    to_jsonb(new)||jsonb_build_object('proposal_hash',encode(sha256(convert_to(doc::text,'UTF8')),'hex'),
     'premium',doc#>'{quote,premium}','currency',doc#>'{quote,currency}','expires',doc#>'{quote,expires}'));
@@ -67,3 +79,34 @@ end;
 $$;
 revoke all on function underwriting.assess_v1(),underwriting.decide_v1() from public;
 create trigger decide after insert on underwriting.decisions for each row execute function underwriting.decide_v1();
+
+-- A change is a new underwriting decision on a specific, immutable proposal.
+create table underwriting.amendment_decisions (
+ change_id uuid primary key, accepted boolean not null, evidence_id uuid not null,
+ decided_on date not null check(isfinite(decided_on))
+);
+create function underwriting.amend() returns trigger language plpgsql security definer set search_path=pg_catalog as $$
+declare doc jsonb:=underwriting.fact('endorsements','proposed',new.change_id);
+begin
+ if current_setting('transaction_isolation')<>'serializable'
+   or session_user<>'underwriting_reviewer' or (new.decided_on between (doc->>'from')::date and (doc->>'effective_on')::date) is not true
+   or (doc->>'change_id')::uuid is distinct from new.change_id
+   or doc->>'operation' is distinct from 'AMEND' or doc->>'program' is null
+   or doc#>>'{option,option_code}' is distinct from doc->>'option_code'
+   or doc#>>'{option,program}' is distinct from doc->>'program'
+ then raise exception 'Invalid deductible reassessment'; end if;
+ insert into underwriting.outbox(topic,object_id,revision,body)
+ values('amended',new.change_id,1,to_jsonb(new)||jsonb_build_object('proposal',doc));
+ return new;
+end;
+$$;
+create trigger reassess after insert on underwriting.amendment_decisions
+ for each row execute function underwriting.amend();
+revoke all on function underwriting.amend() from public;
+do $uw$
+begin
+ if to_regrole('underwriting_reviewer') is not null then
+  grant insert on underwriting.amendment_decisions to underwriting_reviewer;
+ end if;
+end;
+$uw$;
