@@ -13,14 +13,36 @@ create table endorsements.requests (
  change_id uuid primary key, policy_id uuid not null, base_revision integer not null,
  operation text not null, effective_on date not null, terms_hash text not null,
  reason text not null check(btrim(reason)<>''), consent_id uuid not null unique,
- requested_by name not null default session_user
+ requested_by name not null default session_user,
+ program text, option_code text,
+ check((program is null)=(option_code is null)),
+ check(program is null or operation='AMEND')
 );
+-- A change of selection is bound to the prior terms and the exact signed option.
+create function endorsements.selection_hash(k uuid,v integer,day date,prog text,choice text)
+ returns text language plpgsql stable security definer set search_path=pg_catalog set datestyle='ISO,YMD' as $$
+begin
+ return (select encode(sha256(convert_to(jsonb_build_array('deductible-v1',k,v,day,
+       b->>'terms_hash',o)::text,'UTF8')),'hex')
+ from (select endorsements.fact('policy_admin','term',k,v) b) t,
+ jsonb_array_elements(b->'options') o
+ where o->>'program'=prog and o->>'option_code'=choice and b->'choices'->>prog<>choice);
+end;
+$$;
+revoke all on function endorsements.selection_hash(uuid,integer,date,text,text) from public;
+do $hash$
+begin
+ if to_regrole('endorsements_service') is not null then
+  grant execute on function endorsements.selection_hash(uuid,integer,date,text,text) to endorsements_service;
+ end if;
+end;
+$hash$;
 create function endorsements.change_v1() returns trigger language plpgsql security definer set search_path=pg_catalog as $$
 declare k uuid:=new.policy_id; old_doc jsonb:=endorsements.fact('policy_admin','term',k,new.base_revision);
  previous text:=old_doc->>'status';
 begin
  if current_setting('transaction_isolation')<>'serializable'
-  or exists(select from endorsements.inbox_v1 where object_id=k and revision>new.base_revision)
+  or exists(select from endorsements.inbox_v1 where origin='policy_admin' and object_id=k and revision>new.base_revision)
   or (new.operation='AMEND')<>(old_doc->>'terms_hash'<>new.terms_hash)
   or new.effective_on not between (old_doc->>'effective_on')::date and (old_doc->>'valid_until')::date
   or (new.operation='MATURE')<>(new.effective_on=(old_doc->>'valid_until')::date)
@@ -28,6 +50,9 @@ begin
       or (previous='LAPSED' and new.operation in ('REINSTATE','CANCEL','MATURE')))
  then raise exception 'Stale or illegal endorsement'; end if;
  if tg_table_name='requests' then
+   if new.program is not null and new.terms_hash is distinct from
+     endorsements.selection_hash(k,new.base_revision,new.effective_on,new.program,new.option_code)
+   then raise exception 'Invalid deductible amendment'; end if;
    new.requested_by:=session_user;
  elsif session_user<>'endorsements_reviewer' or not exists(select from endorsements.requests r
    where r.change_id=new.change_id and r.requested_by<>session_user and
@@ -39,10 +64,34 @@ end;
 $$;
 create trigger proposed before insert on endorsements.requests for each row execute function endorsements.change_v1();
 create trigger approved before insert on endorsements.changes for each row execute function endorsements.change_v1();
-create function endorsements.publish_v1() returns trigger language plpgsql security definer set search_path=pg_catalog as $$
+create function endorsements.propose() returns trigger language plpgsql security definer set search_path=pg_catalog
+ set datestyle='ISO,YMD' as $$
+declare prior jsonb; opt jsonb;
 begin
+ prior:=endorsements.fact('policy_admin','term',new.policy_id,new.base_revision);
+ select o into strict opt from jsonb_array_elements(prior->'options') o
+ where o->>'program'=new.program and o->>'option_code'=new.option_code;
  insert into endorsements.outbox(topic,object_id,revision,body)
- values('approved',new.change_id,1,to_jsonb(new));
+ values('proposed',new.change_id,1,(to_jsonb(new)-'reason'-'requested_by')||
+   jsonb_build_object('option',opt,'previous',prior->'choices'->new.program,'from',prior->'effective_on'));
+ return new;
+end;
+$$;
+create trigger propose after insert on endorsements.requests
+ for each row when (new.program is not null) execute function endorsements.propose();
+revoke all on function endorsements.propose() from public;
+
+create function endorsements.publish_v1() returns trigger language plpgsql security definer set search_path=pg_catalog as $$
+declare proposed jsonb; reply jsonb;
+begin
+ select body into proposed from endorsements.outbox where topic='proposed' and object_id=new.change_id;
+ if found then
+  reply:=endorsements.fact('underwriting','amended',new.change_id);
+  if reply->'accepted' is distinct from 'true'::jsonb or reply->'proposal' is distinct from proposed
+  then raise exception 'Deductible change declined or mismatched'; end if;
+ end if;
+ insert into endorsements.outbox(topic,object_id,revision,body)
+ values('approved',new.change_id,1,to_jsonb(new)||jsonb_build_object('selection',proposed));
  return new;
 end;
 $$;

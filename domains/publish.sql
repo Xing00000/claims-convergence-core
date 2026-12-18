@@ -85,6 +85,8 @@ begin
  values('offer',new.object_id,new.revision,jsonb_build_object(
  'state',new.payload->>'event','product',new.payload#>>'{package,catalog.benefit_rules,0,product_ref}',
  'from',contract->'valid_from','until',contract->'valid_until',
+ 'options',coalesce(nullif(new.payload#>'{package,catalog.deductible_options}','null'),'[]'::jsonb),
+ 'programs',coalesce(nullif(new.payload#>'{package,catalog.deductible_sections}','null'),'[]'::jsonb),
  'unit_price',contract->'unit_price','currency',contract->'price_currency',
  'terms_hash',encode(sha256(convert_to(new.payload::text,'UTF8')),'hex')));
  return new;

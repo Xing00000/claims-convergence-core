@@ -22,7 +22,7 @@ python build_pg18.py underwriting > underwriting.sql
 python build_pg18.py billing > billing.sql
 ```
 
-舊的 general、life 及 reference 入口均已移除。未指定 `--capabilities` 時理賠有 398 張表，僅指定旗標而不列能力時有 304 張。數量含理賠本地收送事件表。獨立財務、商品編輯圖及其他領域另計。空庫腳本不支援原庫直接升級，[逐表責任](domains/ownership.md)與[舊資料銜接](CAPABILITIES.md)可供遷移規劃。
+舊的 general、life 及 reference 入口均已移除。未指定 `--capabilities` 時理賠有 401 張表，僅指定旗標而不列能力時有 307 張。數量含理賠本地收送事件表。獨立財務、商品編輯圖及其他領域另計。空庫腳本不支援原庫直接升級，[逐表責任](domains/ownership.md)與[舊資料銜接](CAPABILITIES.md)可供遷移規劃。
 
 ## 領域與介面
 
@@ -30,6 +30,7 @@ python build_pg18.py billing > billing.sql
 |---|---|
 |商品、核保、保費、契變、續保與再保|[業務命令](services/lifecycle.py)、[PostgreSQL 轉接器](services/pg_lifecycle.py)|
 |多標的、主附約和條件|[純 Python 查核](services/coverage.py)、[投保明細](domains/applications.sql)、[理賠依據](domains/receive.sql)|
+|自負額與理算順序|[商品、核保、契變及重審](DEDUCTIBLES.md)、[金額計算](services/deductibles.py)、[核賠防護](domains/deductible_claims.sql)|
 |跨域投遞|[事件介面](services/exchange.py)、[投遞方向與欄位](ports_pg18.py)、[收送與去重](domains/events.sql)|
 |會員、聯合發單及存證|[會員治理](domains/membership.sql)、[外部發單對照](adapters/federation.py)、[外部證明](adapters/proofs.py)|
 |理賠決策與重播來源|[統一理賠模型](insurance_claims_v0_1_9.md)、[給付查核](domains/benefit_checks.sql)、[重播](claims_rule_engine_review.md)、[商品規則](claims_rule_definitions.md)|
@@ -88,7 +89,7 @@ NODE_PATH=/tmp/insurance-evm/node_modules python acceptance/boundaries.py --evm
 
 `verify.py` 使用原有 641 筆 Gherkin 規格檢查統一核心，另有 219 組 CHECK 真值案例。`capabilities.py` 將五項能力的 32 種組合逐一安裝於 PG18 新庫。`postgres18.py` 驗證兩種能力組合的規則圖、金額、審批和財務。`boundaries.py` 讓相同業務流程在同庫、分庫各走一次，並比較外部映射安裝前後的欄位。加上 `--evm` 時編譯及部署本機合約，驗證聯合授權摘要與回執，另模擬失敗、未達終局與重組。
 
-實庫測試建立僅監聽私有 Unix socket 的暫時叢集。跨域流程的出單、契變、保障確認、給付封存、分配、準備金、請款、財務撥款及再保核對使用一般登入者與啟用的防護。理賠中段部分案件、理算明細、既定核定和預占資料由測試管理員以 replica 模式在獨立交易載入。完整 641 案的端到端測試仍待補齊。
+實庫測試建立僅監聽私有 Unix socket 的暫時叢集。跨域流程的出單、契變、保障確認、給付封存、分配、準備金、請款、財務撥款及再保核對使用一般登入者與啟用的防護。理賠中段部分案件、理算明細、既定核定和預占資料由測試管理員以 replica 模式在獨立交易載入。完整 641 案的端到端測試仍待補齊。新增的[自負額流程](acceptance/deductibles.py)從商品至理賠封存均使用一般登入與正常觸發器，包含跨案重算及兩個交易爭用同一順位。
 
 小額網格採 2 或 3 行，每行 1 至 5、匯率 0.1 至 2.0、精度 0。兩種配置都逐一比對 SQL、Python 與獨立枚舉的最小絕對誤差解，另測小數精度 1 至 4。3,000 組中 2,601 組有解、399 組轉人工。16,000 次排列應保持業務行金額一致。
 

@@ -45,7 +45,7 @@ begin
   -- The allowlist and destination relation names are local constants. Shared
   -- references may recur across releases only with identical typed contents.
   foreach tab in array array['benefit_types','clauses','clause_versions','clause_benefits',
-      'calculation_rule_versions','benefit_rules','award_requirements','rule_benefit_inputs',
+      'calculation_rule_versions','benefit_rules','deductible_options','deductible_sections','award_requirements','rule_benefit_inputs',
       'benefit_criteria','criterion_outcomes','rule_modifiers','benefit_coordination_rules',
       'required_reviews','rule_fact_inputs','pc_rule_requirements','mortgage_rules']
   loop

@@ -33,6 +33,9 @@ def check_ownership():
                 assert key not in inventory, key
                 inventory[key] = kind
     legacy = set(inventory) - {
+        "adjudication.deductible_runs",
+        "product.deductible_options",
+        "product.deductible_sections",
         "claim.inbox",
         "claim.loss_cover",
         "claim.inbox_v1",
@@ -71,7 +74,7 @@ def install(connect, name, bundled):
             "property.catastrophe_codes",
         ):
             assert one(db, "select to_regclass(%s)", t) is None
-        assert one(db, "select count(*) from pg_tables where tableowner=current_user") == (398)
+        assert one(db, "select count(*) from pg_tables where tableowner=current_user") == (401)
     for n in PARTNERS:
         with connect(names[n], n + "_owner") as db:
             db.execute(build(n))
@@ -280,6 +283,23 @@ def run(connect, name, bundled, evm):
         shared_limit(connect, name, db, registered, refs)
         assert accept(owners["finance"], rows) == accept(owners["finance"], rows[::-1])
         settle(svc, db, owners["finance"], rows, treaty, offer, relay)
+        from deductibles import exercise
+
+        exercise(
+            db,
+            author,
+            open_db(names["catalog"], "catalog_release_verifier"),
+            checker,
+            open_db(name, "claims_run_verifier"),
+            sources,
+            sinks,
+            relay,
+            send,
+            svc,
+            reviewers,
+            proof,
+            open_db(name, "builder"),
+        )
         rule = refs[0]
         author.execute(
             """insert into catalog.rule_release_events values
@@ -293,7 +313,7 @@ def run(connect, name, bundled, evm):
             sinks["catalog"].receive(withdrawal)
         approve(checker, "claim", json.loads(withdrawal.payload)["event_id"], withdrawal.payload)
         assert send("catalog", rule, 2) == send("catalog", rule, 2)
-        assert one(db, "select count(*) from product.rule_release_events") == 2
+        assert one(db, "select count(*) from product.rule_release_events") == 3
         print("  financial receipt and verified withdrawal OK")
 
 

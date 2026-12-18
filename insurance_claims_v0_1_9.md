@@ -23022,13 +23022,15 @@ create view opt_api.other_payment_reviews with (security_invoker=true) as select
 create view opt_api.run_payment_expenses with (security_invoker=true) as select * from adjudication.run_payment_expenses offset 0;
 create index ix_external_expense15 on other_payment_expenses (receipt_ref,line_no,payment_id);
 create index ix_item_receipt15 on h_item_expenses (receipt_ref,line_no,item_id);
+create view claim.v_deductible_units23 with (security_invoker=true) as
+ select r.review_unit_id,d.deductible_id from claim_calculations r join run_deductibles d using(run_id)
+ union select r.review_unit_id,d.deductible_id from claim_calculations r join run_coverage_terms t using(run_id)
+ join deductible_terms d using(coverage_term_id);
 create view claim.v_unit_edges23 with (security_invoker=true) as
  with pools as (
  select r.review_unit_id,'L' k,l.account_ref ref from claim_calculations r join run_limits l using(run_id)
  union select u.review_unit_id,'L',a.account_ref from review_unit_scopes u join limit_accounts a using(program_ref,scope_ref)
- union select r.review_unit_id,'D',d.deductible_id::text from claim_calculations r join run_deductibles d using(run_id)
- union select r.review_unit_id,'D',d.deductible_id::text from claim_calculations r join run_coverage_terms t using(run_id)
- join deductible_terms d using(coverage_term_id))
+ union select review_unit_id,'D',deductible_id::text from claim.v_deductible_units23)
  , hubs as (
  select review_unit_id,k,first_value(review_unit_id) over (partition by k,ref order by review_unit_id) as hub
  from pools where ref is not null)

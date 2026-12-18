@@ -7,6 +7,7 @@ import json
 
 from psycopg import sql
 
+from services.deductibles import Acceptance, Choice
 from services.lifecycle import (
     Quote,
     Proposal,
@@ -26,6 +27,8 @@ from services.lifecycle import (
 )
 
 TABLES = {
+    Choice: ("applications", "deductible_choices"),
+    Acceptance: ("underwriting", "deductible_acceptances"),
     Quote: ("applications", "quotes"),
     Proposal: ("applications", "proposals"),
     Decision: ("underwriting", "decisions"),
@@ -62,7 +65,11 @@ class Local:
         schema_type = type(fact)
         values = astuple(fact)
         table = sql.Identifier(*TABLES[schema_type])
-        arity = 2 if schema_type in (Version, Cession, Recoverable, Remittance, Basis) else 1
+        arity = (
+            2
+            if schema_type in (Choice, Acceptance, Version, Cession, Recoverable, Remittance, Basis)
+            else 1
+        )
         q = sql.SQL("insert into {} values ({}) on conflict do nothing").format(
             table, sql.SQL(",").join(sql.Placeholder() for _ in values)
         )
