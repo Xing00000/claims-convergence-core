@@ -26,8 +26,9 @@ if output:output.mkdir(parents=True,exist_ok=True)
 def report(name):
  return (output/name).open('w',encoding='utf-8-sig',newline='') if output else nullcontext(StringIO())
 root=D.parent
-files=dict(zip('ILRD',('insurance_claims_v0_1_9.md','life_claims_simple_v0_1_9.md','claims_rule_engine_review.md','claims_rule_definitions.md')))
+files=dict(zip('IRD',('insurance_claims_v0_1_9.md','claims_rule_engine_review.md','claims_rule_definitions.md')))
 docs={k:(root/v).read_text(encoding='utf-8') for k,v in files.items()}
+docs['I']=docs['I'].replace('begin;\ncreate schema claim;', 'begin;\ncreate schema claim;\n'+(root/'domains/benefit_checks.sql').read_text())
 refs={'GW': ['Auto Body', 'lineItems', 'payees', 'Supplement'], 'GR': ['one coverage', 'one claimant', 'auto repair'], 'GM': ['multicurrency', 'claim currency', 'reserve currency'], 'GH': ['history-events', 'CustomHistory'], 'GP': ['GET /policy/v1/policies'], 'FI': ['Disability Insurance', 'Absence'], 'DC': ['Reserve', 'payments', 'audit trails'], 'OM': ['Expense Payment', 'Loss Payment', 'Expense Reserve', 'Expense Recovery', 'Loss Payee'], 'CM': ['line or claim level adjustment', 'CARC'], 'FH': ['Claim.item 0..*', 'Claim.item.encounter 0..*', 'Claim.item.net 0..1', 'Claim.payee 0..1'], 'FR': ['ClaimResponse.item.adjudication 1..*', 'ClaimResponse.payment 0..1'], 'FP': ['PaymentReconciliation.detail 0..*', 'PaymentReconciliation.detail.payee 0..1', 'PaymentReconciliation.detail.amount 0..1', 'PaymentReconciliation.detail.response 0..1']}
 def require(b,msg):
  if not b:raise ValueError(msg)
@@ -158,7 +159,8 @@ def verify_uuid_defaults(table):
  for key,field in columns.items():
   if field.typeName.names[-1].sval!='uuid':continue
   expected=None
-  if primary==[key] and key not in foreign and (name,key) not in inherited:
+  if (name,key) in {('outbox','event_id'),('inbox','receipt_id')}:expected='uuidv7'
+  elif primary==[key] and key not in foreign and (name,key) not in inherited:
    expected='uuidv4' if (name,key) in public_keys else 'uuidv7'
   expr=defaults.get(key)
   if expected is None:
@@ -170,9 +172,9 @@ def verify_uuid_defaults(table):
 
 catalogs={}
 uuid_counts=defaultdict(Counter)
-for k in 'ILRD':
+for k in 'IRD':
  tables={}; loc={};fks=defaultdict(set);cols=defaultdict(set);pk={};literals={}
- for sql,ln in (blocks(k)[-2:] if k in 'IL' else blocks(k)):
+ for sql,ln in (blocks(k)[-2:] if k in 'I' else blocks(k)):
   for nd in parse_sql(sql):
    o=nd.stmt
    if not isinstance(o,ast.CreateStmt):continue
@@ -192,7 +194,7 @@ for k in 'ILRD':
   for i,line in enumerate(sql.splitlines(),ln):
    if not line.strip().startswith('--'):literals[k+str(i)]=line
  catalogs[k]=tables,loc,fks,cols,pk,literals
-for k,internal,public in [('I',85,1),('L',72,1),('R',1,0),('D',1,0)]:
+for k,internal,public in [('I',86,1),('R',1,0),('D',1,0)]:
  require(uuid_counts[k]==Counter(uuidv7=internal,uuidv4=public),(k,uuid_counts[k]))
  print(k,'UUID defaults',dict(uuid_counts[k]))
 @lru_cache(None)
@@ -228,7 +230,7 @@ def business(s):
  return ' '.join(map(str,actual))
 from pglast import parse_plpgsql
 guards={}
-for k in 'IL':
+for k in 'I':
  q=docs[k]
  for m in re.finditer(r'(?ms)^create function (?:\w+\.)?(\w+)\(.*?\$\$;',q):
   guards[k,m[1]]=m[0],q.count('\n',0,m.start())+1
@@ -253,10 +255,10 @@ def extra(s,k):
  if i in ['B118','B119']:
   require('只有傷者的費用' not in docs[k] and '費用憑證、功能認定及身故僅引用自然人' not in docs[k] and '倉庫維修發票與傷者實支共用費用行' in docs[k],i)
   cases['TEXT']={'expense82':['join item_losses live']}
- if k=='L' and 'group' in a:
-  cases['GROUP']={'check_group_basis':['x.party_id = e.insured_id','a.party_id = e.member_id','e.recorded_at <= r.knowledge_at','c.recorded_at > e.recorded_at','a.valid_from <= run_day']}
- if k=='L' and a&{'dis','due'}:
-  cases['LIFE']={'life83':["q.check_scope in ('DECISION','BOTH')","q.check_scope in ('INSTALLMENT','BOTH')",'c.as_of_date<>i.entitlement_on','c.checked_at>ctx.knowledge_at','c.party_id<>ctx.party_id','e.received_at<=c.checked_at']}
+ if 'group' in a:
+  cases['GROUP']={'check_group_basis':['sp.party_id = e.insured_id','a.party_id = e.member_id','e.recorded_at <= r.knowledge_at','c.recorded_at > e.recorded_at','a.valid_from <= run_day']}
+ if a&{'dis','due'}:
+  cases['LIFE']={'benefit_check83':["q.check_scope in ('DECISION','BOTH')","q.check_scope in ('INSTALLMENT','BOTH')",'c.as_of_date<>i.entitlement_on','c.checked_at>ctx.knowledge_at','c.party_id is distinct from ctx.party_id','e.received_at<=c.checked_at']}
  return cases
 
 # Remove one required AST fact per positive probe. Cache is cleared before re-evaluating.
@@ -284,17 +286,18 @@ for scenario,s in zip(pickles,specs):
  result=business(s)
  codes=partners(s['labels'])
  require(all(c in refs and refs[c] for c in codes),i)
- for k in s['scope']:
+ for k in ('I',):
   tkn=list(dict.fromkeys(t for x in s['labels'] for t in checks[x][1]))
-  if k=='L':
-   alt={'functional_findings':['benefit_checks.criterion_ref','benefit_checks.result_code','check_evidence>benefit_checks'],'decision_findings':['decision_checks>benefit_checks','decision_checks.basis_role'],'survival_checks':['benefit_checks.as_of_date','check_evidence>benefit_checks'],'decision_survival':['decision_checks>benefit_checks','installment_checks>benefit_checks'],'member_eligibility':['run_group_basis>group_enrollments','run_group_basis.exclusion_reason']}
-   tkn=list(dict.fromkeys(t for a in tkn for t in alt.get(a,[a])))
+  if 'L' in s['scope'] and set(s['labels'])&{'dis','due','inst','survival'}:
+   tkn+=['benefit_checks.criterion_ref','benefit_checks.result_code','check_evidence>benefit_checks',
+         'decision_checks>benefit_checks','decision_checks.basis_role','installment_checks>benefit_checks',
+         'benefit_checks.as_of_date','benefit_criteria.check_scope','benefit_checks>criterion_outcomes']
   if s['given'] in ('PROGRESSION','CORRECTION','REVOCATION','CONFIRMATION','REASSESSMENT','COMPARISON'):tkn+=['~'+s['given']]
   if 'exp' in s['labels']:tkn+=['run_expenses>submission_items','run_expenses.expense_item_id','expense_documents.external_key','expense_allocations.replaces_split','run_expenses.expense_rate','run_expenses>run_evidence','h_expense_documents.external_key']
   if 'recipient' in s['labels']:tkn+=['benefit_recipient_assignments.suspended']
   if 'pet' in s['labels']:tkn+=['diagnosis_versions.care_encounter_id','h_assessments.care_encounter_id']
   if 'repair' in s['labels']:tkn+=['h_item_losses.loss_id','h_item_losses.item_id']
-  if k=='L' and set(s['labels'])&{'due','dis'}:tkn+=['benefit_criteria.check_scope','benefit_checks>criterion_outcomes']
+  if set(s['labels'])&{'due','dis'}:tkn+=['benefit_criteria.check_scope','benefit_checks>criterion_outcomes']
   for group,token in [('exp','run_expenses.converted_amount'),('award','run_award_bases.award_cap'),('reserve','reserve_conversions.target_amount'),('request','payment_request_sources.line_amount'),('calc','claim_calculations.suggested_amount')]:
    if group in s['labels']:tkn.append(token)
   hits={t:probe(k,t) for t in tkn}
@@ -336,7 +339,7 @@ for scenario,s in zip(pickles,specs):
   ext=any(v.startswith(('R','D')) for v in hits.values())
   counts[k,ext]+=1
   detail.append([i,k,s['source'],s['given'],s['when'],s['then'],'+'.join(s['labels']),'含規則擴充' if ext else '主模型',' '.join(x+'@'+v for x,v in hits.items()),' '.join(x+'@'+v for x,v in guards_seen.items()),','.join(targets),' '.join(neg),len(neg),s['kind'],s['args'],s['out'],result,'未執行資料庫','、'.join(checks[g][2] for g in s['labels'])])
-require(len(specs)==len(seen)==641 and len(detail)==800 and sum(bool(s['kind']) for s in specs)==97,counts)
+require(len(specs)==len(seen)==641 and len(detail)==641 and sum(bool(s['kind']) for s in specs)==97,counts)
 with report('results.csv') as f:
  w=csv.writer(f);w.writerow('情境 版本 原始來源 前提 操作 預期 群組 必要結構 證據定位 相關函式 修正檢查 逐一移除後均偵測 移除次數 演算 輸入 預期值 試算值 端到端 仍待驗證'.split());w.writerows(detail)
 print('Gherkin',len(seen),'scopes',counts,'mutations',negative,'checks',chosen)
@@ -386,7 +389,7 @@ def predicate(k,tab,part):
  require(len(choices)==1,(k,tab,part,len(choices)))
  return lambda **row:value(choices[0],row) is not False
 
-for k in 'IL':
+for k in 'I':
  sql=blocks(k)[-1][0]
  # SQL independently validates the service's proposed figures, never writes them.
  require(not re.search(r'insert into payment_request_sources',sql,re.I),k)
@@ -400,7 +403,7 @@ def test(k,label,p,expected,**args):
  got=p(**args)
  require(got==expected,(label,args,expected,got))
  grid.append((k,label,json.dumps(args,ensure_ascii=False),expected,got))
-for k in 'IL':
+for k in 'I':
  fx=predicate(k,'run_expenses','expense_rate+rate_scale')
  for r,d,z,e in product([None,-1,0,1,32],[None,'2026-01-01','infinity'],[None,-1,0,2,4,5],[None,'proof']):
   ok=all(x is None for x in [r,d,z,e]) or (r in (1,32) and d=='2026-01-01' and z in (0,2,4) and e=='proof')
@@ -425,112 +428,26 @@ from itertools import combinations
 from uuid import UUID
 from pglast import parser,parse_plpgsql
 import re
-def build_I(ddl, disabled=(), approved_rules=()):
-    """回傳全新資料庫用 SQL 文字。無資料庫或網路操作。"""
-    off=set(disabled)
-    if not off: return ddl
-    blocks=re.compile(r'^-- @module (\w+)\ncreate table (\w+)\.(\w+) \(\n([\s\S]*?)^\);\n',re.M)
-    available={m[1] for m in blocks.finditer(ddl)}
-    if off-available: raise ValueError('未知或本版沒有的模組')
-    gone={m[3]:m[4] for m in blocks.finditer(ddl) if m[1] in off}
-    for block in blocks.finditer(ddl):
-        if block[3]=='encounter_objects' and 'loss' in off:
-            gone[block[3]]=block[4]
-    sql=blocks.sub(lambda m:'' if m[3] in gone else m[0],ddl)
-    if 'loss' in off:
-        sql=re.sub(r'(?m)^-- (?:6p|9p|10p|19p) .*\n','',sql)
-        sql=re.sub(r'(?ms)^-- BEGIN LOSS18.*?^-- END LOSS18\n','',sql)
-    if 'reserves' in off:
-        sql=re.sub(r'(?ms)^-- BEGIN RES21.*?^-- END RES21\n','',sql)
-        sql=re.sub(r'(?m)^-- 13b .*\n','',sql)
-    if 'medical' in off:
-        sql=re.sub(r'(?ms)^-- BEGIN MED22.*?^-- END MED22\n','',sql)
-    if off & {'medical','loss'}:
-        sql=re.sub(r'(?ms)^-- BEGIN OBJECT15.*?^-- END OBJECT15\n','',sql)
-    def adapter(m):
-        if m[1] not in gone: return m[0]
-        fields=re.findall(r'^ +(\w+) +(uuid|text|integer|bigint|boolean|timestamptz|date|time|numeric(?:\(\d+, *\d+\))?)(?= |,|\n|$)',gone[m[1]],re.M)
-        if not fields: raise ValueError(m[1])
-        return 'create view opt_api.'+m[1]+' with (security_invoker=true) as select '+', '.join(
-            'null::'+ty+' as '+col for col,ty in fields)+' where false;'
-    sql=re.sub(r'^create view opt_api\.(\w+) .*?;$',adapter,sql,flags=re.M)
-    sql=re.sub(r'^create (?:unique index|index|constraint trigger|trigger) [^;]*? on (\w+)\b[^;]*;\n',
-               lambda m:'' if m[1] in gone else m[0],sql,flags=re.M)
-    sql=re.sub(r"^ \('(\w+)','O',[^\n]*\n",lambda m:'' if m[1] in gone else m[0],sql,flags=re.M)
-    sql=sql.replace(",\n ) as manifest","\n ) as manifest")
-    if set(gone).intersection(re.findall(r'\breferences (\w+)',sql)): raise ValueError('仍有外鍵引用停用表')
-    rules=sorted({str(UUID(str(x))) for x in approved_rules})
-    permitted='rule_version_id in ('+', '.join("'"+x+"'" for x in rules)+')' if rules else 'false'
-    guards=['alter table adjudication.claim_calculations add constraint approved_profile check ('+permitted+');']
-    if 'coordination' in off:
-        guards.append("alter table product.benefit_coordination_rules add check (mode_code<>'EXCLUSIVE');")
-    if 'finance' in off:
-        guards+=["alter table entitlement.awarded_benefits add check (benefit_kind<>'WAIVER');",
-                 "alter table settlement.settlement_adjustments add check (adjustment_code<>'OFFSET');",
-                 "alter table settlement.settlement_authorizations add check (adjustment_code<>'OFFSET');"]
-    return sql.rstrip().removesuffix('commit;')+'\n'+'\n'.join(guards)+'\ncommit;\n'
-
-def build_L(ddl, disabled=(), approved_rules=()):
-    """回傳全新資料庫用 SQL 文字。無資料庫或網路操作。"""
-    off=set(disabled)
-    if not off: return ddl
-    blocks=re.compile(r'^-- @module (\w+)\ncreate table (\w+)\.(\w+) \(\n([\s\S]*?)^\);\n',re.M)
-    available={m[1] for m in blocks.finditer(ddl)}
-    if off-available: raise ValueError('未知或本版沒有的模組')
-    gone={m[3]:m[4] for m in blocks.finditer(ddl) if m[1] in off}
-    for block in blocks.finditer(ddl):
-        if block[3]=='encounter_objects' and 'loss' in off:
-            gone[block[3]]=block[4]
-    sql=blocks.sub(lambda m:'' if m[3] in gone else m[0],ddl)
-    if 'reserves' in off:
-        sql=re.sub(r'(?ms)^-- BEGIN RES21.*?^-- END RES21\n','',sql)
-        sql=re.sub(r'(?m)^-- 13b .*\n','',sql)
-    if 'medical' in off:
-        sql=re.sub(r'(?ms)^-- BEGIN MED22.*?^-- END MED22\n','',sql)
-    def adapter(m):
-        if m[1] not in gone: return m[0]
-        fields=re.findall(r'^ +(\w+) +(uuid|text|integer|bigint|boolean|timestamptz|date|time|numeric(?:\(\d+, *\d+\))?)(?= |,|\n|$)',gone[m[1]],re.M)
-        if not fields: raise ValueError(m[1])
-        return 'create view opt_api.'+m[1]+' with (security_invoker=true) as select '+', '.join(
-            'null::'+ty+' as '+col for col,ty in fields)+' where false;'
-    sql=re.sub(r'^create view opt_api\.(\w+) .*?;$',adapter,sql,flags=re.M)
-    sql=re.sub(r'^create (?:unique index|index|constraint trigger|trigger) [^;]*? on (\w+)\b[^;]*;\n',
-               lambda m:'' if m[1] in gone else m[0],sql,flags=re.M)
-    sql=re.sub(r"^ \('(\w+)','O',[^\n]*\n",lambda m:'' if m[1] in gone else m[0],sql,flags=re.M)
-    sql=sql.replace(",\n ) as manifest","\n ) as manifest")
-    if set(gone).intersection(re.findall(r'\breferences (\w+)',sql)): raise ValueError('仍有外鍵引用停用表')
-    rules=sorted({str(UUID(str(x))) for x in approved_rules})
-    permitted='rule_version_id in ('+', '.join("'"+x+"'" for x in rules)+')' if rules else 'false'
-    guards=['alter table adjudication.claim_calculations add constraint approved_profile check ('+permitted+');']
-    if 'coordination' in off:
-        guards.append("alter table product.benefit_coordination_rules add check (mode_code<>'EXCLUSIVE');")
-    if 'finance' in off:
-        guards+=["alter table entitlement.awarded_benefits add check (benefit_kind<>'WAIVER');",
-                 "alter table settlement.settlement_adjustments add check (adjustment_code<>'OFFSET');",
-                 "alter table settlement.settlement_authorizations add check (adjustment_code<>'OFFSET');"]
-    return sql.rstrip().removesuffix('commit;')+'\n'+'\n'.join(guards)+'\ncommit;\n'
-
-results=['版本,停用模組,表數,語法']
-for k,fn,f in [('I',build_I,'insurance_claims_v0_1_9.md'),('L',build_L,'life_claims_simple_v0_1_9.md')]:
- txt=(root/f).read_text()
- ddl=txt.split(chr(96)*3+'sql\n')[-1].split(chr(96)*3)[0]
- modules=sorted(set(re.findall(r'^-- @module (\w+)',ddl,re.M)))
- done=set()
- for n in range(len(modules)+1):
-  for off in combinations(modules,n):
-   q=fn(ddl,off)
-   for statement in parse_sql(q):
-    if isinstance(statement.stmt,ast.CreateStmt):verify_uuid_defaults(statement.stmt)
-   for g in re.findall(r'(?ims)^create (?:or replace )?function .*?\$\$;',q):
-    if 'plpgsql' in g[:350] and g not in done:
-     parse_plpgsql(g)
-     done.add(g)
-   if k=='I' and {'loss','medical'} & set(off):
-    assert 'join encounter_objects o using(change_id)' not in q
-   assert 'expense_rate numeric' in q and 'if new.suspended then' in q
-   results.append(','.join([k,'+'.join(off) or '完整',str(q.count('create table ')),'OK']))
- print(k,modules,len(done),len(results)-1)
-assert len(results)==97
+sys.path.insert(0,str(root))
+from build_pg18 import CAPABILITIES,build
+results=['核心,啟用能力,表數,語法']
+done=set()
+for n in range(len(CAPABILITIES)+1):
+ for enabled in combinations(CAPABILITIES,n):
+  q=build('claims',enabled)
+  for statement in parse_sql(q):
+   if isinstance(statement.stmt,ast.CreateStmt):
+    verify_uuid_defaults(statement.stmt)
+  for g in re.findall(r'(?ims)^create (?:or replace )?function .*?\$\$;',q):
+   if 'plpgsql' in g[:350] and g not in done:
+    parse_plpgsql(g)
+    done.add(g)
+  if not {'medical','loss'}<=set(enabled):
+   assert 'join encounter_objects o using(change_id)' not in q
+  assert 'expense_rate numeric' in q and 'if new.suspended then' in q
+  results.append(','.join(['claims','+'.join(enabled) or 'base',str(q.count('create table ')),'OK']))
+assert len(results)==1+2**len(CAPABILITIES)
+print('Unified combinations',len(results)-1)
 if output:(output/'profiles.csv').write_text('\n'.join(results)+'\n',encoding='utf-8-sig')
 
 # Exercise the actual domain implementation, not a copy of the algorithm.

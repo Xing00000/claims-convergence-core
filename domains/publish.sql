@@ -76,3 +76,19 @@ $$;
 revoke all on function catalog.capture_v1() from public;
 create trigger ship_v1 after insert on catalog.rule_release_events
  for each row execute function catalog.capture_v1();
+
+-- Emit a fixed product contract. JSONB bytes are pinned at publication.
+create function catalog.offer_v1() returns trigger language plpgsql security definer set search_path=pg_catalog as $$
+declare contract jsonb:=new.payload#>'{package,catalog.calculation_rule_versions,0}';
+begin
+ insert into catalog.outbox(topic,object_id,revision,body)
+ values('offer',new.object_id,new.revision,jsonb_build_object(
+ 'state',new.payload->>'event','product',new.payload#>>'{package,catalog.benefit_rules,0,product_ref}',
+ 'from',contract->'valid_from','until',contract->'valid_until',
+ 'unit_price',contract->'unit_price','currency',contract->'price_currency',
+ 'terms_hash',encode(sha256(convert_to(new.payload::text,'UTF8')),'hex')));
+ return new;
+end;
+$$;
+revoke all on function catalog.offer_v1() from public;
+create trigger relay_offer after insert on catalog.deliveries for each row execute function catalog.offer_v1();

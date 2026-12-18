@@ -3,26 +3,32 @@
 import argparse
 import re
 from pathlib import Path
+from ports_pg18 import ports
 
 ROOT = Path(__file__).resolve().parent
-CORES = ["insurance_claims_v0_1_9.md", "life_claims_simple_v0_1_9.md"]
+CORE = "insurance_claims_v0_1_9.md"
+CAPABILITIES = ("benefit_checks", "medical", "loss", "reserves", "payment_options")
 LIFECYCLE = (
     "applications",
     "underwriting",
     "billing",
     "endorsements",
     "reinsurance",
-    "mutual",
-    "notary",
+    "membership",
 )
-PARTNERS = LIFECYCLE + (
-    "catalog",
-    "directory",
-    "policy_admin",
-    "documents",
-    "clinical",
-    "registry",
-    "finance",
+ADAPTERS = ("mutual", "notary")
+PARTNERS = (
+    LIFECYCLE
+    + ADAPTERS
+    + (
+        "catalog",
+        "directory",
+        "policy_admin",
+        "documents",
+        "clinical",
+        "registry",
+        "finance",
+    )
 )
 MOVED = ("unit_names", "organization_unit_relations", "party_roles", "party_preferences")
 
@@ -32,7 +38,8 @@ def blocks(name, lang="sql"):
 
 
 def sql(name):
-    return (ROOT / "domains" / (name + ".sql")).read_text()
+    folder = "adapters" if name in ADAPTERS else "domains"
+    return (ROOT / folder / (name + ".sql")).read_text()
 
 
 def section(source, start, end):
@@ -59,12 +66,11 @@ def directory_guard(core):
     )
 
 
-def claims(core, index):
+def claims(core):
     # Omit definitions, their local guards and indexes before emitting any DDL.
     core = core.replace(directory_guard(core), "")
     moved = ["party." + t for t in MOVED]
-    if index == 0:
-        moved.append("property.catastrophe_codes")
+    moved.append("property.catastrophe_codes")
     for name in moved:
         core = core.replace(section(core, "create table " + name + " (", "\n);"), "")
         table = name.split(".")[1]
@@ -169,7 +175,15 @@ begin
  end if;
 end;
 $protect$;"""
-    if name in LIFECYCLE:
+    if name == "policy_admin":
+        code += ports(name) + sql("sections")
+    if name == "membership":
+        code += """do $acl$ begin
+          if to_regrole('membership_service') is not null then
+           revoke insert on membership.roll,membership.allocations,membership.votes from membership_service;
+          end if;
+        end; $acl$;"""
+    if name in LIFECYCLE + ADAPTERS:
         return f"create schema {name};\nset local search_path={name},pg_temp;\n" + code
     code += f"""
 do $access$
@@ -183,49 +197,136 @@ $access$;"""
     return f"create schema {name};\nset local search_path={name},pg_temp;\n" + code
 
 
-def build(profile):
+def select_claims(ddl, enabled):
+    """Remove optional storage and its guards. Keep typed opt_api contracts."""
+    off = set(CAPABILITIES) - set(enabled) - {"benefit_checks"}
+    if "payment_options" in off:
+        off.remove("payment_options")
+        off.add("finance")
+    blocks = re.compile(r"^-- @module (\w+)\ncreate table (\w+)\.(\w+) \(\n([\s\S]*?)^\);\n", re.M)
+    available = {m[1] for m in blocks.finditer(ddl)}
+    if off - available:
+        raise ValueError("未知或本版沒有的模組")
+    gone = {m[3]: m[4] for m in blocks.finditer(ddl) if m[1] in off}
+    for block in blocks.finditer(ddl):
+        if block[3] == "encounter_objects" and "loss" in off:
+            gone[block[3]] = block[4]
+    sql = blocks.sub(lambda m: "" if m[3] in gone else m[0], ddl)
+    if "loss" in off:
+        sql = re.sub(r"(?m)^-- (?:6p|9p|10p|19p) .*\n", "", sql)
+        sql = re.sub(r"(?ms)^-- BEGIN LOSS18.*?^-- END LOSS18\n", "", sql)
+    if "reserves" in off:
+        sql = re.sub(r"(?ms)^-- BEGIN RES21.*?^-- END RES21\n", "", sql)
+        sql = re.sub(r"(?m)^-- 13b .*\n", "", sql)
+    if "medical" in off:
+        sql = re.sub(r"(?ms)^-- BEGIN MED22.*?^-- END MED22\n", "", sql)
+    if off & {"medical", "loss"}:
+        sql = re.sub(r"(?ms)^-- BEGIN OBJECT15.*?^-- END OBJECT15\n", "", sql)
+
+    def adapter(m):
+        if m[1] not in gone:
+            return m[0]
+        fields = re.findall(
+            r"^ +(\w+) +(uuid|text|integer|bigint|boolean|timestamptz|date|time|numeric(?:\(\d+, *\d+\))?)(?= |,|\n|$)",
+            gone[m[1]],
+            re.M,
+        )
+        if not fields:
+            raise ValueError(m[1])
+        return (
+            "create view opt_api."
+            + m[1]
+            + " with (security_invoker=true) as select "
+            + ", ".join("null::" + ty + " as " + col for col, ty in fields)
+            + " where false;"
+        )
+
+    sql = re.sub(r"^create view opt_api\.(\w+) .*?;$", adapter, sql, flags=re.M)
+    sql = re.sub(
+        r"^create (?:unique index|index|constraint trigger|trigger) [^;]*? on (\w+)\b[^;]*;\n",
+        lambda m: "" if m[1] in gone else m[0],
+        sql,
+        flags=re.M,
+    )
+    sql = re.sub(r"^ \('(\w+)','O',[^\n]*\n", lambda m: "" if m[1] in gone else m[0], sql, flags=re.M)
+    sql = sql.replace(",\n ) as manifest", "\n ) as manifest")
+    if set(gone).intersection(re.findall(r"\breferences (\w+)", sql)):
+        raise ValueError("仍有外鍵引用停用表")
+    guards = []
+    if "finance" in off:
+        guards.extend(
+            [
+                "alter table entitlement.awarded_benefits add check (benefit_kind<>'WAIVER');",
+                "alter table settlement.settlement_adjustments add check (adjustment_code<>'OFFSET');",
+                "alter table settlement.settlement_authorizations add check (adjustment_code<>'OFFSET');",
+            ]
+        )
+    if "benefit_checks" not in enabled:
+        guards.append("alter table product.benefit_criteria add check (check_scope='NONE');")
+    return sql.removesuffix("commit;") + "\n" + "\n".join(guards)
+
+
+def build(profile, capabilities=None):
     if profile == "finance":
-        return blocks(CORES[0])[-2]
+        return (
+            blocks(CORE)[-2].strip().removesuffix("commit;")
+            + "\n"
+            + ports("finance")
+            + sql("ledger")
+            + "\ncommit;"
+        )
     replay = blocks("claims_rule_engine_review.md")
     models = blocks("claims_rule_definitions.md")[0]
+    core = blocks(CORE)[-1].strip()
     if profile in PARTNERS:
-        body = partner(profile, blocks(CORES[0])[-1], replay[-1], models)
-        return "begin;\n" + body + "\ncommit;"
-    reference = profile.startswith("reference-")
-    index = ["general", "life"].index(profile.removeprefix("reference-"))
-    core = blocks(CORES[index])[-1].strip()
-    if not core.startswith("begin;") or not core.endswith("commit;") or len(replay) != 3:
+        body = partner(profile, core, replay[-1], models)
+        return (
+            "begin;\n"
+            + body
+            + "\n"
+            + (ports(profile) if profile != "policy_admin" else "")
+            + "\ncommit;"
+        )
+    if profile != "claims":
+        raise ValueError("unknown domain: " + profile)
+    enabled = sorted(set(CAPABILITIES if capabilities is None else capabilities))
+    if set(enabled) - set(CAPABILITIES):
+        raise ValueError("unknown capability")
+    if not core.startswith("begin;") or not core.endswith("commit;") or len(replay) != 2:
         raise ValueError("unexpected DDL layout")
-    if not reference:
-        core = claims(core, index)
+    options = ",".join("'" + n + "'" for n in enabled)
     return "\n".join(
         [
-            core.removesuffix("commit;"),
+            select_claims(claims(core), enabled),
+            sql("benefit_checks") if "benefit_checks" in enabled else "",
             "set local search_path = public, pg_temp;",
-            replay[index],
-            replay[-1],
-            models if reference else sql("receive") + "\n" + sql("release"),
+            *replay,
+            f"create function claim.capabilities_v1() returns text[] language sql immutable as $$ select array[{options}]::text[] $$;",
+            ports("claim"),
+            sql("receive"),
+            sql("release"),
             (ROOT / "acceptance/verifier_grants.sql").read_text(),
             "commit;",
         ]
     )
 
 
-def compose(profiles):
-    if (
-        len(set(profiles)) != len(profiles)
-        or sum(p not in PARTNERS for p in profiles) > 1
-        or (len(profiles) > 1 and any(p.startswith("reference-") for p in profiles))
-    ):
-        raise ValueError("choose distinct domains with at most one claims core")
-    return "\n".join(build(p) for p in profiles)
+def compose(profiles, capabilities=None):
+    if not profiles or len(set(profiles)) != len(profiles):
+        raise ValueError("choose distinct domains")
+    if capabilities is not None and "claims" not in profiles:
+        raise ValueError("claims capabilities need the claims domain")
+    return "\n".join(build(p, capabilities if p == "claims" else None) for p in profiles)
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("profiles", nargs="+", choices=("claims", *PARTNERS))
     cli.add_argument(
-        "profiles",
-        nargs="+",
-        choices=("general", "life", "reference-general", "reference-life", *PARTNERS),
+        "--capabilities",
+        nargs="*",
+        choices=CAPABILITIES,
+        help="select claims capabilities, omit for all, pass no values for base only",
     )
-    print(compose(cli.parse_args().profiles))
+    args = cli.parse_args()
+    print(compose(args.profiles, args.capabilities))

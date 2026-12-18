@@ -8,10 +8,13 @@ from uuid import uuid4
 import json
 
 from postgres18 import cluster, one, rejects, money_cases, accept, publish
-from build_pg18 import build, compose, ROOT, PARTNERS, LIFECYCLE
+from build_pg18 import build, compose, ROOT, PARTNERS, LIFECYCLE, ADAPTERS
 from services.delivery import Key, transfer
 from journey import journey, settle, invalid
-from services.pg_delivery import Claims, Published
+from scenarios import governance, shared_limit, compare_terms, benefit_guards
+from services.pg_delivery import Claims, Published, Channel
+from services.exchange import forward, EventKey
+from ports_pg18 import ROUTES
 
 FEEDS = ("directory", "policy_admin", "documents", "clinical", "registry", "catalog")
 
@@ -20,8 +23,7 @@ def check_ownership():
     def tables(profile):
         return set(re.findall(r"^create table (\w+\.\w+)", build(profile), re.M))
 
-    legacy = tables("reference-general") | tables("reference-life") | tables("finance")
-    current = tables("general") | tables("life")
+    current = tables("claims")
     inventory = {}
     for line in (ROOT / "domains/ownership.md").read_text().splitlines():
         if line.startswith(("|本地|", "|外置|", "|投影|", "|回執|")):
@@ -30,8 +32,18 @@ def check_ownership():
                 key = schema + "." + table
                 assert key not in inventory, key
                 inventory[key] = kind
-    assert set(inventory) == legacy | current
-    assert {k for k, v in inventory.items() if v == "外置"} == legacy - current
+    legacy = set(inventory) - {
+        "claim.inbox",
+        "claim.loss_cover",
+        "claim.inbox_v1",
+        "claim.outbox",
+        "finance.outbox",
+        "finance.inbox_v1",
+        "accounting.payment_postings",
+    }
+    assert len(legacy) == 422 and current <= set(inventory)
+    assert tables("finance") <= set(inventory)
+    assert {k for k, v in inventory.items() if v == "外置"} == set(inventory) - current
     print(
         "Ownership",
         len(legacy),
@@ -49,7 +61,7 @@ def install(connect, name, bundled):
                 admin.execute(f"create database {n} owner builder")
             admin.execute(f"grant create on database {names[n]} to {n}_owner")
     with connect(name) as db:
-        db.execute(build(name))
+        db.execute(build("claims"))
         for t in (
             "rules.nodes",
             "party.unit_names",
@@ -59,9 +71,7 @@ def install(connect, name, bundled):
             "property.catastrophe_codes",
         ):
             assert one(db, "select to_regclass(%s)", t) is None
-        assert one(db, "select count(*) from pg_tables where tableowner=current_user") == (
-            391 if name == "general" else 331
-        )
+        assert one(db, "select count(*) from pg_tables where tableowner=current_user") == (398)
     for n in PARTNERS:
         with connect(names[n], n + "_owner") as db:
             db.execute(build(n))
@@ -92,7 +102,7 @@ def release(db, author, verifier, checker, source, sink, proof):
         author.execute("insert into catalog.clause_benefits values(%s,'TEST')", (version,))
         author.execute(
             """insert into catalog.calculation_rule_versions
-            values(%s,'T','1',current_date,null,now(),'sha256:'||repeat('a',64))""",
+            values(%s,'T','1',current_date-30,null,now(),'sha256:'||repeat('a',64),1000,'USD')""",
             (rule,),
         )
         author.execute(
@@ -146,6 +156,18 @@ def run(connect, name, bundled, evm):
         def open_db(n, login):
             return stack.enter_context(connect(n, login))
 
+        routes = {}
+
+        def relay(src, dest, topic, key, revision=1):
+            if (src, dest) not in routes:
+                who = f"relay_{src}_{dest}"
+                routes[src, dest] = tuple(
+                    Channel(open_db(names.get(n, name), who), n, dest) for n in (src, dest)
+                )
+            left, right = routes[src, dest]
+            return forward(left, right, EventKey(src, topic, key, revision))
+
+        reviewers = {n: open_db(names[n], n + "_reviewer") for n in ["underwriting", "endorsements"]}
         db = open_db(name, "builder")
         owners = {n: open_db(names[n], n + "_owner") for n in PARTNERS}
         sources = {n: Published(open_db(names[n], "claims_" + n + "_feed")) for n in FEEDS}
@@ -194,11 +216,7 @@ def run(connect, name, bundled, evm):
         owners["clinical"].execute("insert into clinical.metric_ids values(%s,'A','1','M')", (metric,))
         send("clinical", metric)
         owners["registry"].execute("insert into registry.catastrophes values(%s)", (cat,))
-        if name == "general":
-            send("registry", cat)
-        else:
-            with rejects(sinks["registry"].db, "No catastrophe port"):
-                send("registry", cat)
+        send("registry", cat)
         print(
             "  source ACL, field whitelist, lost ack, conflicting retry, ordered corrections and scope OK"
         )
@@ -213,8 +231,18 @@ def run(connect, name, bundled, evm):
             sinks["catalog"],
             proof,
         )
-        svc = {n: open_db(names[n], n + "_service") for n in (*LIFECYCLE, "policy_admin")}
+        svc = {n: open_db(names[n], n + "_service") for n in (*LIFECYCLE, *ADAPTERS, "policy_admin")}
+        for dest in ("applications", "policy_admin"):
+            relay("catalog", dest, "offer", refs[0])
+        governance(
+            owners["membership"],
+            svc["membership"],
+            open_db(names["membership"], "alice"),
+            open_db(names["membership"], "bob"),
+        )
         registered, treaty, offer = journey(
+            relay,
+            reviewers,
             svc,
             owners["mutual"],
             open_db(names["mutual"], "alice"),
@@ -226,17 +254,32 @@ def run(connect, name, bundled, evm):
             party,
             proof,
         )
+        compare_terms(db, registered[0])
+        left, right = routes["policy_admin", "reinsurance"]
+        sample = left.load(EventKey("policy_admin", "term", treaty.policy_id))
+        assert "schedule" not in sample.body and "application_id" not in sample.body
+        with rejects(left.db, "permission denied", "42501"):
+            left.db.execute("select * from policy_admin.outbox")
+        with rejects(right.db, "Conflicting event"):
+            right.accept(replace(sample, body="{}"))
+        with rejects(right.db, "Wrong event channel"):
+            right.accept(replace(sample, key=replace(sample.key, origin="finance", topic="paid")))
+        with rejects(right.db, "Missing predecessor"):
+            right.accept(replace(sample, key=replace(sample.key, revision=99)))
+        print("  relay ACL, purpose-limited payload, wrong sender, gap and conflicting retry OK")
         if evm:
             from chain import anchor
-            from services.proofs import Subject
+            from adapters.proofs import Subject
 
             digest = one(svc["mutual"], "select mutual.digest(%s)", offer.mandate)
             anchor(svc["notary"], Subject("mutual", offer.mandate, 1), bytes.fromhex(digest))
         rows = money_cases(
             connect, name, db, open_db(name, "claims_payment_verifier"), refs, registered
         )
+        benefit_guards(db, registered, refs)
+        shared_limit(connect, name, db, registered, refs)
         assert accept(owners["finance"], rows) == accept(owners["finance"], rows[::-1])
-        settle(svc, db, owners["finance"], rows, treaty, offer)
+        settle(svc, db, owners["finance"], rows, treaty, offer, relay)
         rule = refs[0]
         author.execute(
             """insert into catalog.rule_release_events values
@@ -262,8 +305,15 @@ def main():
     with cluster() as connect:
         with connect("postgres", "bootstrap") as admin:
             for role in (
-                ["catalog_release_verifier", "alice", "bob"]
-                + [n + "_service" for n in (*LIFECYCLE, "policy_admin")]
+                [
+                    "catalog_release_verifier",
+                    "alice",
+                    "bob",
+                    "underwriting_reviewer",
+                    "endorsements_reviewer",
+                ]
+                + sorted({f"relay_{t.split('.')[0]}_{d}" for d, ts in ROUTES.items() for t in ts})
+                + [n + "_service" for n in (*LIFECYCLE, *ADAPTERS, "policy_admin")]
                 + ["claims_" + n + "_feed" for n in FEEDS]
                 + [n + "_owner" for n in PARTNERS]
             ):
@@ -271,10 +321,26 @@ def main():
         with connect("postgres", "bootstrap") as admin:
             admin.execute("create database combined owner builder")
         with connect("combined") as db:
-            db.execute(compose(("general", *PARTNERS)))
+            base = ("claims", *(p for p in PARTNERS if p not in ADAPTERS))
+            db.execute(compose(base))
+
+            def signature():
+                return db.execute("""select n.nspname,c.relname,c.relkind,a.attname,a.atttypid,a.attnotnull,
+                  a.attnum,a.atttypmod from pg_class c join pg_namespace n on n.oid=c.relnamespace
+                  join pg_attribute a on a.attrelid=c.oid and a.attnum>0 and not a.attisdropped
+                  where n.nspname not in ('mutual','notary','information_schema') and n.nspname not like 'pg_%'
+                  order by 1,2,7""").fetchall()
+
+            before = signature()
+            assert not one(
+                db, "select exists(select from pg_namespace where nspname in ('mutual','notary'))"
+            )
+            db.execute(compose(ADAPTERS))
+            assert before == signature()
+            print("  unchanged domain columns after installing both optional mappings", len(before))
             print("Full same-owner composition OK")
-        run(connect, "general", False, args.evm)
-        run(connect, "life", True, args.evm)
+        run(connect, "split", False, args.evm)
+        run(connect, "bundled", True, args.evm)
 
 
 if __name__ == "__main__":

@@ -25,6 +25,11 @@ begin
  approval_key:=case v when 1 then k else (p->>'event_id')::uuid end;
  perform claim.require_approval84('RELEASE',approval_key,p);
  if v=1 then
+  if exists(select from jsonb_array_elements_text(pkg#>'{catalog.calculation_rule_versions,0,required_capabilities}') f
+            where (f=any(claim.capabilities_v1())) is not true)
+    or exists(select from jsonb_array_elements(coalesce(nullif(pkg->'catalog.rule_fact_inputs','null'),'[]')) f
+            where to_regclass(format('claim.%I','h_'||(f->>'entity_name'))) is null)
+  then raise exception 'Rule requires unavailable capability'; end if;
   is_benefit:=pkg->>'catalog.benefit_rules' is not null;
   if jsonb_array_length(pkg->'catalog.calculation_rule_versions') is distinct from 1
     or exists(select from product.calculation_rule_versions where rule_version_id=k)

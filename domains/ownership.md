@@ -1,6 +1,6 @@
 # 理賠資料的寫入權
 
-本表涵蓋原通用、壽險與財務 DDL 聯集的 422 張表，以及新增的 `claim.inbox` 與 `claim.loss_cover`。名稱採原有 schema。外置表在理賠建庫中必須不存在。其他三類都有理賠本地實體，且只允許受信任的本地命令寫入。
+本表涵蓋原通用、壽險與財務 DDL 聯集的 422 張表，以及理賠和財務新增的收送事件、保障依據與入帳核對表。名稱採原有 schema。外置表在理賠建庫中必須不存在。其他三類都有理賠本地實體，且只允許受信任的本地命令寫入。
 
 - **外置**由其他領域維護。規則在 catalog 部署的 rules schema，組織與偏好在 directory，巨災碼在 registry，帳務在 finance 和 accounting。
 - **投影**保存判定所需的外來資料。權威正本由上游維護，不能用理賠端的更正直接批改契約或反寫病歷。
@@ -71,3 +71,6 @@
 |本地|試算輸入與重播|adjudication|run_visibility|
 |本地|責任認定|liability|affected_parties claims_made_terms liability_demands liability_shares matter_claims mortgage_findings mortgage_proofs priority_settlements unit_demands|
 |本地|追償決定|recovery|claim_recoveries decision_recoveries recovery_applications recovery_releases recovery_sources|
+|本地|跨域投遞|claim|outbox inbox_v1|
+|外置|跨域投遞|finance|outbox inbox_v1|
+|外置|銀行撥款對帳|accounting|payment_postings|

@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from postgres18 import cluster, one
 from build_pg18 import build
-from services.proofs import Subject, Mappings, FinalizedEVM
+from adapters.proofs import Subject, Mappings, FinalizedEVM
 
 
 def anchor(db, subject, content):
@@ -56,7 +56,7 @@ def anchor(db, subject, content):
 
 
 if __name__ == "__main__":
-    with cluster() as connect, connect("general") as db:
+    with cluster() as connect, connect("split") as db:
         db.execute(build("notary"))
         anchor(db, Subject("mutual", uuid4(), 1), sha256(b"fixture signed mandate").digest())
         assert one(db, "select to_regnamespace('claim')") is None

@@ -59,3 +59,45 @@ end;
 $$;
 create trigger validate_debt before insert on reinsurance.recoverables
  for each row execute function reinsurance.validate_debt();
+
+create table reinsurance.treaties (
+ treaty_id uuid primary key, cedent_id uuid not null, reinsurer_id uuid not null,
+ effective_on date not null, expires date not null check(expires>effective_on),
+ currency text not null, max_ppm integer not null check(max_ppm between 1 and 1000000),
+ aggregate_cap numeric not null check(aggregate_cap>0 and aggregate_cap<'NaN'::numeric),
+ check(cedent_id<>reinsurer_id)
+);
+alter table reinsurance.cessions add foreign key(treaty_id) references reinsurance.treaties;
+create function reinsurance.confirm_v1() returns trigger language plpgsql security definer set search_path=pg_catalog as $$
+declare term jsonb:=reinsurance.fact('policy_admin','term',new.policy_id); p jsonb; r jsonb;
+ treaty reinsurance.treaties;
+begin
+ if current_setting('transaction_isolation')<>'serializable' then raise exception 'Serializable recovery required'; end if;
+ if tg_table_name='cessions' then
+  select * into strict treaty from reinsurance.treaties where treaty_id=new.treaty_id;
+  if new.share_ppm>treaty.max_ppm or new.cedent_id<>treaty.cedent_id
+   or (term->>'effective_on')::date<treaty.effective_on or (term->>'effective_on')::date>=treaty.expires
+  then raise exception 'Outside treaty'; end if;
+ elsif tg_table_name='bases' then
+  p:=reinsurance.fact('finance','paid',new.request_id);
+  r:=reinsurance.fact('claim','request',new.request_id);
+  if ((p->>'amount')::numeric,p->>'currency') is distinct from (new.gross,new.currency)
+    or ((r->>'amount')::numeric,r->>'currency',(r->>'policy')::uuid) is distinct from
+       (new.gross,new.currency,new.policy_id)
+  then raise exception 'Unmatched paid basis'; end if;
+ else
+  select t.* into strict treaty from reinsurance.treaties t join reinsurance.cessions c using(treaty_id)
+    where c.cedent_id=new.cedent_id and c.policy_id=new.policy_id for update of t;
+  if treaty.currency<>new.currency or
+   (select coalesce(sum(d.amount),0)+new.amount from reinsurance.recoverables d
+    join reinsurance.cessions c using(policy_id,cedent_id) where c.treaty_id=treaty.treaty_id
+    and d.request_id<>new.request_id)>treaty.aggregate_cap
+  then raise exception 'Treaty currency or aggregate exceeded'; end if;
+ end if;
+ return new;
+end;
+$$;
+revoke all on function reinsurance.confirm_v1() from public;
+create trigger confirm before insert on reinsurance.cessions for each row execute function reinsurance.confirm_v1();
+create trigger confirm before insert on reinsurance.bases for each row execute function reinsurance.confirm_v1();
+create trigger z_cap before insert on reinsurance.recoverables for each row execute function reinsurance.confirm_v1();
