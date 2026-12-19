@@ -26,20 +26,20 @@ python build_pg18.py billing > billing.sql
 
 ## 資料表與欄位統計
 
-以 PostgreSQL 18.7 空庫實測。完整保險生命週期有 **541 張表、2,394 個欄位**。加裝聯合發單與區塊鏈存證後，共 **547 張表、2,420 個欄位**。
+以 PostgreSQL 18.7 空庫實測。完整保險生命週期有 **543 張表、2,411 個欄位**。加裝聯合發單與區塊鏈存證後，共 **549 張表、2,437 個欄位**。
 
 |部署組合|實體表|欄位|
 |---|---:|---:|
-|最小理賠核心（`claims --capabilities`）|310|1,355|
-|理賠全部能力（`claims`）|404|1,731|
-|完整保險生命週期（含理賠全部能力）|541|2,394|
-|完整保險生命週期及兩個外掛|547|2,420|
+|最小理賠核心（`claims --capabilities`）|310|1,358|
+|理賠全部能力（`claims`）|404|1,734|
+|完整保險生命週期（含理賠全部能力）|543|2,411|
+|完整保險生命週期及兩個外掛|549|2,437|
 
 各列為該組合的總數。下表按建庫模組拆分，包含各領域本地投影、事件收送及歷史表。欄位逐表計數，同名欄位分別計入。排除系統表、檢視表、索引及已刪除欄位。
 
 |領域|建庫模組|實體表|欄位|
 |---|---|---:|---:|
-|理賠全部能力|`claims`|404|1,731|
+|理賠全部能力|`claims`|404|1,734|
 |商品與規則|`catalog`|47|193|
 |投保|`applications`|13|74|
 |核保|`underwriting`|9|51|
@@ -47,7 +47,7 @@ python build_pg18.py billing > billing.sql
 |保單管理|`policy_admin`|8|46|
 |契約變更|`endorsements`|6|42|
 |再保險|`reinsurance`|9|54|
-|財務會計|`finance`|11|58|
+|財務會計|`finance`|13|72|
 |會員治理|`membership`|8|31|
 |當事人與組織|`directory`|10|39|
 |文件管理|`documents`|2|11|
@@ -55,7 +55,7 @@ python build_pg18.py billing > billing.sql
 |登錄資料|`registry`|3|8|
 |聯合發單外掛|`mutual`|5|20|
 |區塊鏈存證外掛|`notary`|1|6|
-|**合計**||**547**|**2,420**|
+|**合計**||**549**|**2,437**|
 
 依[驗證環境說明](#驗證與比較範圍)安裝依賴後，在專案根目錄執行 `python -m acceptance.schema_counts`。[統計程式](acceptance/schema_counts.py)會建立暫時叢集，依序輸出模組名稱、表數與欄位數。
 
@@ -66,6 +66,7 @@ python build_pg18.py billing > billing.sql
 |商品、核保、保費、契變、續保與再保|[業務命令](services/lifecycle.py)、[PostgreSQL 轉接器](services/pg_lifecycle.py)|
 |多標的、主附約和條件|[純 Python 查核](services/coverage.py)、[投保明細](domains/applications.sql)、[理賠依據](domains/receive.sql)|
 |雙時間軸與跨案重審|[查詢及操作流程](TEMPORAL.md)、[重算介面](services/convergence.py)、[財務差額](domains/ledger.sql)|
+|保障逆轉、補付及追回|[重審範圍](services/reassessment.py)、[財務介面](services/redress.py)、[核准及銀行入帳](domains/redress.sql)、[反例](acceptance/redress.py)|
 |自負額與理算順序|[商品、核保、契變及重審](DEDUCTIBLES.md)、[金額計算](services/deductibles.py)、[核賠防護](domains/deductible_claims.sql)|
 |跨域投遞|[事件介面](services/exchange.py)、[投遞方向與欄位](ports_pg18.py)、[收送與去重](domains/events.sql)|
 |會員、聯合發單及存證|[會員治理](domains/membership.sql)、[外部發單對照](adapters/federation.py)、[外部證明](adapters/proofs.py)|
@@ -76,6 +77,7 @@ python build_pg18.py billing > billing.sql
 - 各 `<領域>_service` 只在本地讀取及追加指定資料。商品、理賠和財務的業務寫入者需依職務另外授權。核保轉審及契變核准分別使用 `underwriting_reviewer`、`endorsements_reviewer`。
 - 各 `relay_<來源>_<目的>` 僅可讀取來源端指定檢視表並在目的端執行 deliver。角色名稱使用 schema 名，例如 `relay_policy_admin_claim`。跨庫可使用相同角色名稱和不同憑證，連線分開。投遞帳號是信任邊界，不能交給前端。
 - `claims_<來源>_feed` 用於 catalog、directory、documents、policy_admin、clinical、registry 的識別、證據與規則投影。保服識別與效力事件都到達後才能登錄事故日保障。交易採 SERIALIZABLE。
+- 追回核准用 `finance_recovery_reviewer`，實收入帳用 `finance_bank_feed`，回送理賠用 `relay_finance_claim`。詳見[停復效與差額結算](TEMPORAL.md)。這些角色須在建庫前按需建立。
 - 聯合發單簽署者各自取得 mutual schema 的 USAGE 及 `mutual.sign(uuid,text)` 的 EXECUTE。會員投票只需 membership schema 的 USAGE 與 votes 的 INSERT。兩者分開授權。
 
 ## BR-84 與 BR-85 的提交順序
@@ -104,6 +106,7 @@ python build_pg18.py billing > billing.sql
 - [參考服務](services/br84.py) 採 NET-CAP-1。倍率上限依契約金額和最大倍率以 cap_scale 取整，作用於協調後淨額。不同順序的商品須定義其他版本，不能直接套用。比例採同順位最簡共同分母。
 - FX-POSITIVE-1 適用於允許整單 HALF_UP、每個非零來源行須為正且限向下或向上取整的付款。先取下整與一單位的較大值，再按可增加行的小數餘額遞減分配。餘額相同時按已封存的 allocation_id 升序，同一分配內本金優先。來源鍵重建時要保留映射。三行 1、1、4 乘 0.7，付款精度 0，得到 1、1、2。沒有可行解就轉人工。
 - 付款匯率最多六位小數，費用及準備金匯率最多十四位，不得先隱式取整。明細 UUIDv4 必須明示且只用於傳輸及追蹤。每次重試保留指示、冪等與明細鍵。
+- 有採信契約的核定逐版送 `adjustment`，請款另送 `principal`。執行前確認決定、原幣本金、可付餘額及在途款，缺版或過期即拒絕。外部請款也要提供對應的理賠投影。利息及外幣實付分開核對。
 - 整合服務只需 payment 的 USAGE 及 `payment.export84(uuid)` 的 EXECUTE。這是受信任的內部投遞帳號，對外 API 另做請款與租戶授權。請款表兼作待送來源。[財務端範例](services/finance_intake.py) 接收完整的十欄資料列，以獨立連線原子寫入應付單、明細及 ACCEPTED。輸入來自驗證過的通道，UUID、帶時區時間、Decimal 須無損解碼。
 - 回覆遺失可重送同一內容，順序不同仍回原回執。同鍵異文隔離，併發唯一衝突時回滾並重讀原單核對。逾時保留在途預占。收到明確失敗或撤單回覆才釋放。外部付款、訊息排程、重試與對帳作業由整合服務負責。
 

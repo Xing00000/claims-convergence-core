@@ -303,7 +303,13 @@ def money_cases(connect,name,db,checker,refs,registered=None):
         add('adjudication.claim_decisions',"%s,100,null,%s,now(),'APPROVED',null,'reviewer'",decision,run)
         add('entitlement.allocation_decisions',"%s,%s,null,now(),'reviewer','INITIAL'",split,decision)
         obligation = uuid4()
+        # Keep the actual projection trigger active for this pre-existing
+        # award fixture. Restore its mode before leaving the seed transaction.
+        if registered:
+            seed.execute("alter table adjudication.decision_seals enable always trigger send_adjustment")
         add('adjudication.decision_seals','%s,now()',decision)
+        if registered:
+            seed.execute("alter table adjudication.decision_seals enable trigger send_adjustment")
         add('entitlement.allocation_evidence','%s,%s',split,proof)
         add('entitlement.allocation_terms','%s,null,1,0,null',split)
         add('entitlement.beneficiary_findings',"%s,%s,'LEGAL','ELIGIBLE',100",split,party)

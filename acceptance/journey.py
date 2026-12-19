@@ -7,24 +7,25 @@ from decimal import Decimal
 from uuid import uuid4
 
 from postgres18 import one, rejects
+from scenarios import originate
+
+from adapters.federation import Federated
 from services.lifecycle import (
-    Renewal,
-    Remittance,
-    Change,
     Cession,
-    quote,
-    underwrite,
-    invoice,
-    collect,
-    issue,
-    changed,
+    Change,
+    Remittance,
+    Renewal,
     apply,
+    changed,
+    collect,
     coverage_at,
+    invoice,
+    issue,
+    quote,
     recover,
+    underwrite,
 )
 from services.pg_lifecycle import Local, PolicyBook, Released, paid_basis
-from adapters.federation import Federated
-from scenarios import originate
 
 
 @contextmanager
@@ -77,7 +78,7 @@ def journey(relay, reviewers, svc, owner, alice, bob, source, sink, send, rule, 
     start = day - timedelta(days=20)
     end = day + timedelta(days=345)
     key, policy, coverage, case = [uuid4() for _ in range(4)]
-    apps, uw, bill, changes, ri = [
+    apps, _uw, bill, changes, ri = [
         Local(svc[n])
         for n in ("applications", "underwriting", "billing", "endorsements", "reinsurance")
     ]
@@ -226,6 +227,19 @@ def settle(svc, db, finance, rows, treaty, offer, relay):
     assert relay("claim", "finance", "principal", request) == relay(
         "claim", "finance", "principal", request
     )
+    unit, decision, principal, original, ccy = finance.execute(
+        "select unit_id,decision_id,principal,award_principal,award_currency from finance.principal_units where request_id=%s",
+        (request,),
+    ).fetchone()
+    assert decision and (principal, original, ccy) == (2, 1, "USD")
+    with rejects(finance, "Unknown or stale"):
+        finance.execute(
+            """insert into finance.payable_events values
+            (%s,2,'approval','APPROVED',clock_timestamp(),'approver'),
+            (%s,3,'execution','EXECUTING',clock_timestamp(),'executor')""",
+            (request, request),
+        )
+    relay("claim", "finance", "adjustment", unit)
     relay("claim", "reinsurance", "request", request)
     with invalid("unconfirmed payment"):
         paid_basis(svc["reinsurance"], request)
@@ -241,17 +255,16 @@ def settle(svc, db, finance, rows, treaty, offer, relay):
         (request,),
     )
     relay("finance", "reinsurance", "paid", request)
-    with rejects(finance, "Unmatched payment posting"):
-        with finance.transaction():
-            wrong = uuid4()
-            finance.execute(
-                "insert into accounting.journal_lines values(%s,1,'CLAIMS_PAYABLE','TWD',4),(%s,2,'BANK','TWD',-4)",
-                (wrong, wrong),
-            )
-            finance.execute(
-                "insert into accounting.journal_entries values(%s,'bank',current_date)", (wrong,)
-            )
-            finance.execute("insert into accounting.payment_postings values(%s,%s)", (request, wrong))
+    with rejects(finance, "Unmatched payment posting"), finance.transaction():
+        wrong = uuid4()
+        finance.execute(
+            "insert into accounting.journal_lines values(%s,1,'CLAIMS_PAYABLE','TWD',4),(%s,2,'BANK','TWD',-4)",
+            (wrong, wrong),
+        )
+        finance.execute(
+            "insert into accounting.journal_entries values(%s,'bank',current_date)", (wrong,)
+        )
+        finance.execute("insert into accounting.payment_postings values(%s,%s)", (request, wrong))
     with finance.transaction():
         journal = uuid4()
         finance.execute(
@@ -262,6 +275,10 @@ def settle(svc, db, finance, rows, treaty, offer, relay):
             "insert into accounting.journal_entries values(%s,'bank',current_date)", (journal,)
         )
         finance.execute("insert into accounting.payment_postings values(%s,%s)", (request, journal))
+    assert finance.execute(
+        "select awarded,paid,outstanding from finance.unit_balances where unit_id=%s", (unit,)
+    ).fetchone() == (100, 1, 99)
+    print("  P0 USD 100 award, stale blocked, TWD 2 principal + 1 interest, USD 1 paid and 99 open OK")
     paid = paid_basis(svc["reinsurance"], request)
     ri = Local(svc["reinsurance"])
     with invalid("unknown cedent"):

@@ -31,6 +31,7 @@ from services.pg_lifecycle import Local, PolicyBook, Released
 START = date(2024, 2, 29)
 END = date(2027, 3, 1)
 PLANS = {
+    "POOL": ("POLICY", "TERM", Option("RATE", rate_ppm=100000, rate_basis="LOSS", limit_minor=100000)),
     "MAX": ("POLICY", "EVENT", Option("MAX", 50000, 100000, "LOSS")),
     "SITE": ("LOCATION", "EVENT", Option("MAX", 50000, 100000, "LOSS")),
     "FIX": ("POLICY", "POLICY_YEAR", Option("FIXED", 100000)),
@@ -359,6 +360,8 @@ def exercise(
     other,
     owners,
     finance_inbox,
+    reviewer,
+    bank,
 ):
     arithmetic(db)
     offer, clause, version = publish(author, verifier, checker, sources, sinks, relay, proof)
@@ -479,7 +482,7 @@ def exercise(
             db.execute("insert into adjudication.assessment_evidence values(%s,%s)", (finding, proof))
         return unit, cov, day, rev, unit_fact, link_fact, finding
 
-    def run(case, gross, net, negative=False, context=None):
+    def run(case, gross, net, negative=False, context=None, denial=None):
         unit, cov, day, rev, unit_fact, link_fact, finding = case
         term, link = terms[cov]
         k = uuid4()
@@ -503,7 +506,10 @@ def exercise(
             db.execute("insert into adjudication.run_clauses values(%s,%s)", (k, link))
             db.execute("insert into adjudication.run_coverage_terms values(%s,%s)", (k, term))
             db.execute("insert into adjudication.run_assessments values('CURRENT',%s,%s)", (k, finding))
-            db.execute("insert into adjudication.rule_conclusions values(%s,'APPROVED',%s)", (k, proof))
+            db.execute(
+                "insert into adjudication.rule_conclusions values(%s,%s,%s,%s)",
+                (k, "DENIED" if denial else "APPROVED", proof, denial),
+            )
         header = {
             "run_id": str(k),
             "engine_hash": "e" * 64,
@@ -543,22 +549,26 @@ def exercise(
                     "insert into adjudication.deductible_runs values(%s,%s,%s,%s,%s,0,1)",
                     (k, rogue, term, proof, gross),
                 )
-        if context is not None:
-            actual = port.record(k, term, proof, gross, context)
-        else:
-            actual = port.adjust(k, term, proof, gross)
-        if actual.payable != net:
-            archive()
-            raise AssertionError((actual, net))
-        assert actual == port.adjust(k, term, proof, gross)
-        if negative:
-            with rejects(db, "Missing or incorrect deductible"):
-                db.execute("insert into adjudication.calculation_items values(%s,8,'FAKE',1)", (k,))
+        if not denial:
+            if context is not None:
+                actual = port.record(k, term, proof, gross, context)
+            else:
+                actual = port.adjust(k, term, proof, gross)
+            if actual.payable != net:
                 archive()
+                raise AssertionError((actual, net))
+            assert actual == port.adjust(k, term, proof, gross)
+            if negative:
+                with rejects(db, "Missing or incorrect deductible"):
+                    db.execute("insert into adjudication.calculation_items values(%s,8,'FAKE',1)", (k,))
+                    archive()
         packet = one(db, "select claim.envelope84('RUN',%s,%s)::text", k, Jsonb(header))
-        expected = json.loads(packet)["deductible"]
-        assert expected["gross_minor"] == gross and expected["payable"] == net
-        assert json.loads(packet)["adoption"]["contract_revision"] == expected["contract_revision"]
+        if not denial:
+            expected = json.loads(packet)["deductible"]
+            assert expected["gross_minor"] == gross and expected["payable"] == net
+            assert json.loads(packet)["adoption"]["contract_revision"] == expected["contract_revision"]
+        else:
+            assert "deductible" not in json.loads(packet) and net == 0
         run_verifier.execute("select claim.approve84('RUN',%s,%s::jsonb)", (k, packet))
         archive()
         db.execute(
@@ -592,13 +602,23 @@ def exercise(
 
     port = Deductibles(db)
 
-    def prepare(cases, changes):
-        plan = replay(port, changes)
+    def prepare(cases, changes, denials=None):
+        plan = replay(port, changes, denials=denials)
         batch = []
         for item in plan:
-            outcome = run(cases[item.basis.unit], item.gross, item.result.payable, context=item.context)
+            outcome = run(
+                cases[item.basis.unit],
+                item.gross,
+                item.result.payable,
+                context=item.context,
+                denial=item.denial,
+            )
             k, _, loss, gross = outcome
-            batch.append(Approved("reviewer", k, item.replaces, ((loss, gross),)))
+            batch.append(
+                Approved(
+                    "reviewer", k, item.replaces, () if item.denial else ((loss, gross),), item.denial
+                )
+            )
         return plan, batch
 
     def awards(*cases):
@@ -751,8 +771,8 @@ def exercise(
 
     from temporal import bank_case, owner_clocks
 
-    reconcile(old_b[0], -20000, 450000)
-    bank_case(finance, finance_inbox, old_b[0])
+    relay("claim", "finance", "adjustment", old_b[0])
+    bank_case(finance, finance_inbox, old_b[0], relay)
     reconcile(old_a[0], 0, 250000)
     print(
         "  P0 finance adjustment 2/2/1/1/2, full reversal, -20000 and zero, no duplicate bank or journal OK"
@@ -945,3 +965,114 @@ def exercise(
     print(
         "  P0 backdated endorsement bounded by later segment, delayed underwriting, PAS/claims/python replay OK"
     )
+
+    # A first-position withdrawal must also replace the other unit.
+    day = date(2026, 10, 1)
+    v = amend(svc, reviewers, relay, book, retro, day, "MAX")
+    pair = event(day)
+    x = open_case(v, a, pair)
+    y = open_case(replace(v, coverage_id=flood), b, pair)
+    seal(run(x, 300000, 250000))
+    seal(run(y, 500000, 470000))
+    cases = {c[0]: c for c in (x, y)}
+    plan, batch = prepare(cases, {x[0]: 300000}, {x[0]: "EVIDENCE_REVOKED"})
+    assert [e.delta_minor for e in plan] == [-250000, -20000]
+    with rejects(db, "Unsigned denial reason"):
+        port.post([replace(batch[0], denial="OTHER"), batch[1]])
+    with rejects(db, "Stale deductible prefix"):
+        port.post(batch[:1])
+    assert awards(x, y) == [250000, 470000]
+    assert port.post(batch) == port.post(batch[::-1])
+    assert awards(y) == [450000]
+    print("  P0 revoked evidence releases first position, partial batch fails, second 470000→450000 OK")
+
+    def transition(current, operation):
+        cmd = Change(
+            uuid4(), current.policy_id, current.revision, operation, day, current.terms_hash, uuid4()
+        )
+        svc["endorsements"].execute(
+            """insert into endorsements.requests
+           values(%s,%s,%s,%s,%s,%s,'consent',uuidv7())""",
+            (cmd.change_id, cmd.policy_id, cmd.base_revision, operation, day, cmd.terms_hash),
+        )
+        Local(reviewers["endorsements"]).save(cmd)
+        relay("endorsements", "policy_admin", "approved", cmd.change_id)
+        state = apply(book, cmd)
+        for dest in ("endorsements", "claim"):
+            relay("policy_admin", dest, "term", state.policy_id, state.revision)
+        return state
+
+    day = date(2026, 11, 1)
+    late = open_case(v, a, event(day), day)
+    unit = late[0]
+    first = seal(run(late, 300000, 250000))
+    stale = run(late, 250000, 200000)
+    from services.pg_reassessment import ClaimsImpact
+    from services.reassessment import discover
+
+    impact = ClaimsImpact(db)
+    lapsed = transition(v, "LAPSE")
+    before = discover(impact, {unit})[unit]
+    assert before.needs_adoption and before.contract_changed and before.head == first
+    with rejects(sink.db, "No active cover"):
+        sink.register(uuid4(), lapsed, day, a, {})
+    with rejects(db, "Missing or stale deductible"):
+        seal(stale, first)
+    for _ in range(2):
+        assert sink.register(cid(late), lapsed, day, a, {}) == cid(late)
+    with rejects(db, "Missing deductible context"):
+        run(late, 300000, 250000)
+    changes = port.pending(v.policy_id)
+    assert changes == {unit: 300000}
+    adopted = discover(impact, {unit})[unit]
+    assert not adopted.needs_adoption and adopted.contract_changed and adopted.standing == "LAPSED"
+    plan, batch = prepare({unit: late}, changes)
+    assert plan[0].denial == "LAPSED" and plan[0].delta_minor == -250000
+    second = port.post(batch)[batch[0].run]
+    assert port.post(batch)[batch[0].run] == second
+    assert not port.pending(v.policy_id)
+    assert (
+        one(db, "select decision_code from adjudication.current_awards where review_unit_id=%s", unit)
+        == "DENIED"
+    )
+    assert (
+        one(db, "select count(*) from adjudication.ordered_deductibles where review_unit_id=%s", unit)
+        == 0
+    )
+    active = transition(lapsed, "REINSTATE")
+    assert sink.register(cid(late), active, day, a, {}) == cid(late)
+    changes = port.pending(v.policy_id)
+    assert changes == {unit: 300000}
+    plan, batch = prepare({unit: late}, {unit: 250000})
+    assert plan[0].replaces == second and plan[0].delta_minor == 200000
+    assert port.post(batch) == port.post(batch)
+    assert awards(late) == [200000]
+    print(
+        "  P0 same case ACTIVE 250000 → LAPSED denial 0 → REINSTATED revised 200000, stale and duplicate OK"
+    )
+    from redress import settle_reversal
+
+    settle_reversal(db, owners["finance"], finance_inbox, reviewer, bank, relay, unit, first, second)
+
+    pool = amend(svc, reviewers, relay, book, active, date(2026, 12, 1), "POOL")
+    days = [pool.effective_on + timedelta(days=i) for i in range(11)]
+    group = [open_case(pool, a, event(d), d) for d in days]
+    cases = {c[0]: c for c in group}
+    root = group[0][0]
+    amounts = {u: 10000 for u in cases}
+    amounts[root] = 120000
+    plan, batch = prepare(cases, amounts)
+    assert [r.result.payable for r in plan] == [100000] + [0] * 10
+    port.post(batch)
+    assert awards(*group) == [100000] + [0] * 10
+    scope = discover(impact, {root})
+    assert cases.keys() <= scope.keys()
+    assert all(scope[u].head and not scope[u].contract_changed for u in cases)
+    plan, batch = prepare(cases, {root: 120000}, {root: "EVIDENCE_REVOKED"})
+    assert [r.delta_minor for r in plan] == [-100000] + [9000] * 10
+    with rejects(db, "Stale deductible prefix"):
+        port.post(batch[:-1])
+    assert awards(*group) == [100000] + [0] * 10
+    assert port.post(batch[::-1]) == port.post(batch)
+    assert awards(*group[1:]) == [9000] * 10
+    print("  P0 11 cases shared 100000 cap, missing last rejected, full replacement 0 + 10 × 9000 OK")

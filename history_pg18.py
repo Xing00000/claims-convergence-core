@@ -39,6 +39,8 @@ FACTS = {
         "recovery.claim_recoveries registration",
     ),
     "finance": (
+        "recovery_orders recorded_at",
+        "recovery_receipts received_on",
         "payables submitted_at",
         "payable_events occurred_at",
         "disbursements paid_on",

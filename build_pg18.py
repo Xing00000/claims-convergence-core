@@ -276,6 +276,7 @@ def build(profile, capabilities=None):
             + "\n"
             + ports("finance")
             + sql("ledger")
+            + sql("redress")
             + history("finance")
             + "\ncommit;"
         )
@@ -311,6 +312,7 @@ def build(profile, capabilities=None):
             sql("deductible_options"),
             sql("receive"),
             sql("deductible_claims"),
+            sql("reassessment"),
             sql("release"),
             history("claim"),
             (ROOT / "acceptance/verifier_grants.sql").read_text(),

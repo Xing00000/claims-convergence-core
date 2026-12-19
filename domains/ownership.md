@@ -73,6 +73,7 @@
 |本地|追償決定|recovery|claim_recoveries decision_recoveries recovery_applications recovery_releases recovery_sources|
 |本地|跨域投遞|claim|outbox inbox_v1 deliveries_v2 fact_times|
 |外置|跨域投遞|finance|outbox inbox_v1 deliveries_v2 fact_times|
+|外置|追回授權與實收|finance|recovery_orders recovery_receipts|
 |外置|銀行撥款對帳|accounting|payment_postings|
 |投影|自負額商品選項及區段|product|deductible_options deductible_sections|
 |本地|核損與自負額累計順序|adjudication|deductible_runs|

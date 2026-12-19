@@ -51,7 +51,7 @@ class Deductibles:
         rows = list(
             self.db.execute(
                 """select review_unit_id,gross_minor,adopted_revision,required_revision
-            from adjudication.pending_reassessments where policy_id=%s""",
+            from adjudication.pending_reassessments where policy_id=%s and gross_minor is not null""",
                 (policy,),
             )
         )
@@ -84,12 +84,28 @@ class Deductibles:
               join adjudication.claim_decisions p using(decision_id,run_id)
             )
             select (ctx).review_unit_id,acct,adjudication.priority_key(ctx),(ctx).contract_revision,
-               to_jsonb((ctx).option_row),(ctx).base_minor,gross,prior,pos,decision,payable from portfolio
+               to_jsonb((ctx).option_row),(ctx).base_minor,gross,prior,pos,decision,payable,(ctx).standing,
+               (select a.decision_id from adjudication.current_awards a where a.review_unit_id=(ctx).review_unit_id)
+            from portfolio
             """,
             (list(units), list(units)),
         )
         proposals, active = [], []
-        for unit, key, priority, revision, data, base, gross, prior, pos, decision, payable in rows:
+        for (
+            unit,
+            key,
+            priority,
+            revision,
+            data,
+            base,
+            gross,
+            prior,
+            pos,
+            decision,
+            payable,
+            standing,
+            head,
+        ) in rows:
             basis = Exposure(
                 unit,
                 key,
@@ -97,6 +113,8 @@ class Deductibles:
                 revision,
                 Option(**{f.name: data[f.name] for f in fields(Option)}),
                 base,
+                standing,
+                head,
             )
             if decision is None:
                 proposals.append(basis)
@@ -120,17 +138,29 @@ class Deductibles:
             for a in sorted(approvals, key=lambda item: item.run):
                 row = self.db.execute(
                     """select p.decision_id,p.prior_decision_id,x.payable*x.unit,x.evidence_id,x.unit,
-                    s.sealed_at,p.decision_code,p.reviewer_ref
-                    from adjudication.deductible_results x join adjudication.run_archives h using(run_id)
+                    s.sealed_at,p.decision_code,p.reviewer_ref,p.reason,q.outcome
+                    from adjudication.run_archives h join adjudication.rule_conclusions q using(run_id)
+                    left join adjudication.deductible_results x using(run_id)
                     left join adjudication.claim_decisions p using(run_id)
-                    left join adjudication.decision_seals s using(decision_id) where x.run_id=%s""",
+                    left join adjudication.decision_seals s using(decision_id) where h.run_id=%s""",
                     (a.run,),
                 ).fetchone()
                 require(row, "missing approved calculation")
-                decision, prior, net, proof, scale, stamp, code, reviewer = row
+                decision, prior, net, proof, scale, stamp, code, reviewer, reason, outcome = row
+                requested = "DENIED" if a.denial is not None else "APPROVED"
+                require(outcome == requested, "unapproved outcome")
+                if a.denial is not None:
+                    require(not a.losses and net is None and a.denial.strip(), "invalid denial")
+                    net = 0
+                else:
+                    require(net is not None, "missing calculation")
                 if decision:
                     require(
-                        stamp and code == "APPROVED" and prior == a.previous and reviewer == a.reviewer,
+                        stamp
+                        and code == requested
+                        and reason == a.denial
+                        and prior == a.previous
+                        and reviewer == a.reviewer,
                         "conflicting decision",
                     )
                     if "loss" in enabled:
@@ -144,9 +174,9 @@ class Deductibles:
                 else:
                     decision = self.db.execute(
                         """insert into adjudication.claim_decisions
-                        values(uuidv7(),%s,%s,%s,clock_timestamp(),'APPROVED',null,%s)
+                        values(uuidv7(),%s,%s,%s,clock_timestamp(),%s,%s,%s)
                         returning decision_id""",
-                        (net, a.previous, a.run, a.reviewer),
+                        (net, a.previous, a.run, requested, a.denial, a.reviewer),
                     ).fetchone()[0]
                     for loss, amount in a.losses:
                         self.db.execute(
