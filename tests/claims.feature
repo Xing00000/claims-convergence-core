@@ -84,7 +84,7 @@ Feature: 保險給付與理賠履行逐案驗證
   Scenario: I120 BR-76 身故證據
     Given BR-76 身故證據
     When 核對第 3 階段寫入前提
-    Then 同筆交易先寫 death_finding_evidence 後寫 death_findings，每次查證至少一份已收到的憑證，證據集隨即封存。更正或撤銷追加較晚查證
+    Then 同筆交易先寫 fact_sources 後寫 fact_versions，每次查證至少一份已收到的憑證，證據集隨即封存。更正或撤銷追加較晚查證
 
   @I121 @family
   Scenario: I121 BR-78 額度
@@ -705,10 +705,10 @@ Feature: 保險給付與理賠履行逐案驗證
     Then 必須阻止 重複入帳、失敗後繼續占用、成功後直接刪款
 
   @I1762 @death @split
-  Scenario: I1762 一般身故、宣告死亡、喪葬費用，事件記死亡日，death_findings 逐次登錄通報、證明或宣告及撤銷。宣告所定死亡日與查證時間
-    Given 一般身故、宣告死亡、喪葬費用，事件記死亡日，death_findings 逐次登錄通報、證明或宣告及撤銷。宣告所定死亡日與查證時間分開
+  Scenario: I1762 一般身故、宣告死亡、喪葬費用，事件記死亡日，fact_versions 逐次登錄通報、證明或宣告及撤銷。宣告所定死亡日與查證時間
+    Given 一般身故、宣告死亡、喪葬費用，事件記死亡日，fact_versions 逐次登錄通報、證明或宣告及撤銷。宣告所定死亡日與查證時間分開
     When 核對該給付項目的履行方式
-    Then 用 decision_deaths 指定採信版本。喪葬若依實支核付，費用證明與限額計算回查理算來源
+    Then 用 decision_facts 指定採信版本。喪葬若依實支核付，費用證明與限額計算回查理算來源
 
   @I1763 @incident @death
   Scenario: I1763 意外身故或傷害，受傷和死亡可分兩個日期，incident_links 串聯事件，revision_causes 逐筆記成因
@@ -717,28 +717,28 @@ Feature: 保險給付與理賠履行逐案驗證
     Then 不同保障分案，decision_causes 分別記各原因是否採信，不能由身故分類直接推定意外責任
 
   @I1764 @dis @assess
-  Scenario: I1764 失能、加重、工作能力喪失，用 functional_findings 逐項記版本化判準、等級或能力結果、生效日及憑據
-    Given 失能、加重、工作能力喪失，用 functional_findings 逐項記版本化判準、等級或能力結果、生效日及憑據
+  Scenario: I1764 失能、加重、工作能力喪失，用 fact_versions 逐項記版本化判準、等級或能力結果、生效日及憑據
+    Given 失能、加重、工作能力喪失，用 fact_versions 逐項記版本化判準、等級或能力結果、生效日及憑據
     When 核對該給付項目的履行方式
-    Then 用 decision_findings 分別指向既往及本次認定，補差額以本次核定為準
+    Then 用 decision_facts 分別指向既往及本次認定，補差額以本次核定為準
 
   @I1765 @dis @inst
   Scenario: I1765 長期照護、失能扶助，保存起始資格與複評，每次複評可有多項結果
     Given 長期照護、失能扶助，保存起始資格與複評，每次複評可有多項結果
     When 核對該給付項目的履行方式
-    Then 每期以 installment_findings 連結實際採用的複評，未達續付條件不可撥款
+    Then 每期以 installment_facts 連結實際採用的複評，未達續付條件不可撥款
 
   @I1766 @due
   Scenario: I1766 滿期、生存、祝壽，用 benefit_due_events 保存條款到期日和受查人。需要生存條件時以 survival_check
-    Given 滿期、生存、祝壽，用 benefit_due_events 保存條款到期日和受查人。需要生存條件時以 survival_checks 留證
+    Given 滿期、生存、祝壽，用 benefit_due_events 保存條款到期日和受查人。需要生存條件時以 fact_versions 留證
     When 核對該給付項目的履行方式
-    Then 用 decision_survival 鎖定核定時證明，核准後按權利人分配
+    Then 用 decision_facts 鎖定核定時證明，核准後按權利人分配
 
   @I1767 @due @inst
   Scenario: I1767 年金、分期保險金，一個起領審理單元，benefit_installments 每期一列
     Given 年金、分期保險金，一個起領審理單元，benefit_installments 每期一列
     When 核對該給付項目的履行方式
-    Then 保證期與需查生存的期次依條款分開處理。installment_survival 保存當期查核
+    Then 保證期與需查生存的期次依條款分開處理。installment_facts 保存當期查核
 
   @I1768 @waiver
   Scenario: I1768 保費豁免，用 premium_waivers 逐筆記錄免繳的主附約保費項目與期間
@@ -1800,7 +1800,7 @@ Feature: 保險給付與理賠履行逐案驗證
   Scenario: P19 05 M 認定與免責／第十四、十五條
     Given 05 M 認定與免責／第十四、十五條
     When 依編號與條款逐項審查並核對對照與裁定
-    Then 輸入與預期結果為第二年度以後，輕度初次符合、生存且保額 100 萬，給 5 萬一次。後續符合中重度，已繳費期滿，持續滿 90 日仍生存，屆滿保額仍為 100 萬，給 105 萬。第 89 日中斷則本次未達門檻。，對照與裁定為完整支援，限兩次認定與給付基礎。assessment_results 存 CDR 整體值，assessment_relations 區分進展與更正，qualification_intervals、run_qualifications、survival_checks、run_basis_dates 保存不同時點。終止另測 06。
+    Then 輸入與預期結果為第二年度以後，輕度初次符合、生存且保額 100 萬，給 5 萬一次。後續符合中重度，已繳費期滿，持續滿 90 日仍生存，屆滿保額仍為 100 萬，給 105 萬。第 89 日中斷則本次未達門檻。，對照與裁定為完整支援，限兩次認定與給付基礎。fact_versions 存 CDR 整體值，assessment_relations 區分進展與更正，qualification_intervals、run_qualifications、fact_versions、run_basis_dates 保存不同時點。終止另測 06。
 
   @P20 @dis @term
   Scenario: P20 06 M 中重度給付後終止
@@ -2016,7 +2016,7 @@ Feature: 保險給付與理賠履行逐案驗證
   Scenario: I1822 同一份診斷書也支持確診
     Given 同一份診斷書也支持確診
     When 採用 E2 醫院診斷書
-    Then 由 diagnosis_evidence 連到實際確診，不再登錄一次 E2
+    Then 由 fact_sources 連到實際確診，不再登錄一次 E2
 
   @I1823 @death @version
   Scenario: I1823 補發修正版

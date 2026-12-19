@@ -418,6 +418,12 @@ def exercise(
         return key
 
     loss_ids = {}
+    damage_type = one(db, """insert into evidence.fact_types
+        (fact_scheme,fact_version,fact_code,fact_name,result_kind,unit_scheme,unit_code,minimum)
+        values('APPRAISAL','1','AREA','公證受損面積','NUMBER','UCUM','m2',0) returning fact_type_id""")
+    db.execute("""insert into evidence.fact_source_types select %s,type_scheme,type_version,type_code
+        from evidence.evidence_records where evidence_id=%s""",(damage_type,proof))
+    damage = {}
 
     def event(day):
         incident, rev = uuid4(), uuid4()
@@ -480,6 +486,13 @@ def exercise(
                 (fact("review_unit_losses", day), unit, loss),
             )
             loss_ids[unit] = loss
+            damage[unit] = uuid4()
+            series = one(db, """insert into evidence.fact_series(fact_type_id,subject_id)
+                values(%s,%s) returning fact_id""", damage_type,subject)
+            db.execute("insert into evidence.fact_sources values(%s,%s)",(damage[unit],proof))
+            db.execute("""insert into evidence.fact_versions(fact_version_id,fact_id,effective_on,
+                recorded_at,state_code,measurement) values(%s,%s,%s,now(),'ASSERTED',12.5)""",
+                (damage[unit],series,day))
             db.execute(
                 "insert into adjudication.assessment_cases values(%s,%s,'PROPERTY','loss')",
                 (assessment, unit),
@@ -489,6 +502,7 @@ def exercise(
                 (finding, assessment, day),
             )
             db.execute("insert into adjudication.assessment_evidence values(%s,%s)", (finding, proof))
+            db.execute("insert into adjudication.assessment_facts values(%s,%s)",(finding,damage[unit]))
         return unit, cov, day, rev, unit_fact, link_fact, finding
 
     def run(case, gross, net, negative=False, context=None, denial=None):
@@ -606,7 +620,7 @@ def exercise(
         )
         return k, net, loss_ids[unit], gross
 
-    def seal(result, previous=None, conn=db):
+    def seal(result, previous=None, conn=db, adopted=None):
         k, net, loss, gross = result
         with conn.transaction():
             decision = one(
@@ -624,6 +638,9 @@ def exercise(
                 "insert into property.loss_assessment_evidence values(%s,%s,%s)",
                 (decision, loss, proof),
             )
+            if adopted is not None:
+                conn.execute("insert into adjudication.decision_facts values(%s,%s,'CURRENT')",
+                             (decision,adopted))
             conn.execute(
                 "insert into adjudication.decision_seals values(%s,clock_timestamp())", (decision,)
             )
@@ -671,10 +688,43 @@ def exercise(
     day = site.effective_on
     old_storm = event(day)
     old_a = open_case(issued, a, old_storm, day)
+    with db.transaction(force_rollback=True):
+        patient = one(db, "select incident_party_id from claim.incident_parties where incident_id=%s",old_storm[0])
+        encounter = uuid4()
+        visit = fact("medical_encounters",day)
+        row = "insert into claim.h_medical_encounters values(%s,%s,%s,'VETERINARY',null,%s,null)"
+        with rejects(db,"Missing treated object"):
+            db.execute(row,(visit,encounter,patient,day))
+        db.execute("insert into medical.encounter_objects values(%s,%s,%s)",(visit,a,proof))
+        db.execute(row,(visit,encounter,patient,day))
+        measure = one(db, """insert into evidence.fact_types(fact_scheme,fact_version,fact_code,fact_name,result_kind)
+              values('EXAM','1','DATE','檢查日期','DATE') returning fact_type_id""")
+        link = "insert into evidence.fact_series(fact_type_id,incident_party_id,care_encounter_id) values(%s,%s,%s)"
+        db.execute(link,(measure,patient,encounter))
+        second = event(day)
+        other_patient = one(db,"select incident_party_id from claim.incident_parties where incident_id=%s",second[0])
+        with rejects(db,'foreign key','23503'):
+            db.execute(link,(measure,other_patient,encounter))
+        print("  veterinary source required and cross-incident fact rejected")
     old_b = open_case(replace(issued, coverage_id=flood), b, old_storm, day)
     pending = run(old_a, 300000, 250000)
     approved_a = run(old_a, 300000, 250000)
-    first_old = seal(approved_a)
+    with rejects(db, "Invalid, stale or unrelated decision fact"):
+        seal(approved_a, adopted=damage[old_b[0]])
+    first_old = seal(approved_a, adopted=damage[old_a[0]])
+    with db.transaction(force_rollback=True):
+        old = damage[old_a[0]]
+        corrected = uuid4()
+        db.execute("insert into evidence.fact_sources values(%s,%s)", (corrected, proof))
+        db.execute("""insert into evidence.fact_versions(fact_version_id,fact_id,effective_on,
+            recorded_at,state_code,measurement) select %s,fact_id,effective_on,clock_timestamp(),
+            'ASSERTED',14.5 from evidence.fact_versions where fact_version_id=%s""",(corrected,old))
+        assert one(db, """select exists(select from claim.v_impacted_units23
+            where kind='FACT' and event_id=%s and review_unit_id=%s)""",corrected,old_a[0])
+        assert one(db,"select fact_version_id from adjudication.decision_facts where decision_id=%s",
+                   first_old)==old
+        assert not one(db,"select evidence.usable(%s,%s,%s,clock_timestamp(),true)",old,approved_a[0],day)
+    print("  nonmedical document adopted, wrong property rejected, correction routed to sealed case")
     approved_b = run(old_b, 500000, 470000)
     seal(approved_b)
     assert awards(old_a, old_b) == [250000, 470000]

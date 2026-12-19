@@ -30,20 +30,20 @@ awk -f build_pg18.awk billing > billing.sql
 
 ## 資料表與欄位統計
 
-以 PostgreSQL 18.7 空庫實測。完整保險生命週期有 **543 張表、2,514 個欄位**。加裝聯合發單與區塊鏈存證後，共 **549 張表、2,540 個欄位**。
+以 PostgreSQL 18.7 空庫實測。完整保險生命週期有 **531 張表、2,473 個欄位**。加裝聯合發單與區塊鏈存證後，共 **537 張表、2,499 個欄位**。
 
 |部署組合|實體表|欄位|
 |---|---:|---:|
-|最小理賠核心（`claims --capabilities`）|310|1,412|
-|理賠全部能力（`claims`）|404|1,816|
-|完整保險生命週期（含理賠全部能力）|543|2,514|
-|完整保險生命週期及兩個外掛|549|2,540|
+|最小理賠核心（`claims --capabilities`）|308|1,423|
+|理賠全部能力（`claims`）|392|1,775|
+|完整保險生命週期（含理賠全部能力）|531|2,473|
+|完整保險生命週期及兩個外掛|537|2,499|
 
 各列為該組合的總數。下表按建庫模組拆分，包含各領域本地投影、事件收送及歷史表。欄位逐表計數，同名欄位分別計入。排除系統表、檢視表、索引及已刪除欄位。
 
 |領域|建庫模組|實體表|欄位|
 |---|---|---:|---:|
-|理賠全部能力|`claims`|404|1,816|
+|理賠全部能力|`claims`|392|1,775|
 |商品與規則|`catalog`|47|206|
 |投保|`applications`|13|74|
 |核保|`underwriting`|9|51|
@@ -59,7 +59,7 @@ awk -f build_pg18.awk billing > billing.sql
 |登錄資料|`registry`|3|8|
 |聯合發單外掛|`mutual`|5|20|
 |區塊鏈存證外掛|`notary`|1|6|
-|**合計**||**549**|**2,540**|
+|**合計**||**537**|**2,499**|
 
 依[驗證環境說明](#驗證與比較範圍)安裝依賴後，在專案根目錄執行 `python tests/schema_counts.py`。[統計程式](tests/schema_counts.py)會建立暫時叢集，依序輸出模組名稱、表數與欄位數。
 
@@ -77,6 +77,24 @@ awk -f build_pg18.awk billing > billing.sql
 
 **介面變更**　文件事件須帶 `type_scheme`、`type_version`，臨床事件須帶 `instrument_scheme`。請款明細增加 `benefit_scheme`、`benefit_version`。既有資料須依原始來源回填並重建相關鍵與投影，已簽核的歷史封包需保留原文。請同步更新發送與接收端，缺少來源依據時不可猜測預設版本。
 
+## 第三方文件與事實證據
+
+[原件與事實的關係圖](docs/claims.md#fig-14)　[欄位字典](docs/claims.md#dict-14)　[驗收案例](tests/boundaries.py)
+
+一份文件可以記載多項事實，同一項事實也可以引用多份文件。所有文件共用 `evidence_records`。原件由文件領域保管，理賠用 `fact_sources` 固定每版事實引用的原件。未啟用醫療模組仍可採信以下資料。
+
+|第三方文件範例|可供查核的事實|結構化結果|
+|---|---|---|
+|公證書|承保財物的受損面積|數值及計量單位|
+|診斷書、病理切片報告|疾病分類、病理分型|指定代碼表與版次的結果碼|
+|死亡診斷書、除戶戶籍謄本|死亡查證、登記日期|狀態碼與日期各自成項|
+|巴氏量表|分項與總分|每個指標一項數值，依量表版本限制範圍|
+|最新生存戶籍謄本|特定日期的生存狀態|狀態碼及適用日|
+
+新增文件類型時登錄 `evidence_types`，用 `fact_source_types` 指定可支持的事實。每個 `fact_id` 固定事實定義與一個對象。以 SERIALIZABLE 交易先寫來源，再寫 `fact_versions`。依定義填結果碼、數值或日期，撤回時三者留空。`evidence.as_of(事實鍵, 業務日, 知悉截止)` 先找當時已知的最後版本，撤回後不復用前版。
+
+條款評估、核賠、期款分別用 `assessment_facts`、`decision_facts`、`installment_facts` 採信確切版本。更正後由 `claim.v_impacted_units23` 列出重審候選。文件是否真實、出具人權限與「最新」的有效期限由接入服務及適用條款確認。除戶原因須另行查證。
+
 ## 裁定、理由與顯示名稱
 
 **BR-86**　以失能認定為例，`(criterion_ref, result_code)` 決定 `result_name`。兩版判準的「需照護」可以分別是 A 和 B。認定只存判準版本與代碼，顯示名稱可重複，不能反查代碼。判準封存後改版須另給識別。原始報告保留在憑據端。
@@ -87,7 +105,7 @@ awk -f build_pg18.awk billing > billing.sql
 |核賠與例外|核給的 `reason_code` 留空，部分核給和拒賠須填相容的原因碼。例外用 `exception_code` 交代改判依據，再檢查新結果與原因。核賠須與最終獲准組合一致。|
 |覆核及跨域|核保轉審、證據取捨、付款失敗等按用途限定內部代碼。外部原因碼與語系名稱由介面映射。文字備註 `change_note` 和 `request_note` 不決定狀態。|
 
-[判準字典](domains/catalog.sql)的候選鍵是 `(criterion_ref, result_code)`，兩欄缺一不可。[功能認定](domains/claims.sql)由 `finding_id` 決定，完整外鍵可無損查回名稱，避免將名稱重複存入認定。規則輸入由 `(rule_version_id, input_code)` 決定，不重存可從判準是否存在推得的型別。依這些相依符合 3NF。
+[判準字典](domains/catalog.sql)的候選鍵是 `(criterion_ref, result_code)`，兩欄缺一不可。第三方事實的名稱另從 `evidence.fact_codes` 依結果代碼表、版次與代碼取得。規則輸入由 `(rule_version_id, input_code)` 決定，不重存可從判準是否存在推得的型別。依這些相依符合 3NF。
 
 設計參照 [FHIR R5 Coding](https://hl7.org/fhir/R5/datatypes.html#Coding) 的代碼與顯示名稱、[ClaimResponse](https://hl7.org/fhir/R5/claimresponse-definitions.html#ClaimResponse.item.adjudication.reason) 的類別、原因、金額及數量，以及 X12 的[調整原因](https://x12.org/codes/claim-adjustment-reason-codes)和[補充說明](https://x12.org/codes/remittance-advice-remark-codes)。內部代碼表是本專案的設計，尚未涵蓋所有外部碼表。
 

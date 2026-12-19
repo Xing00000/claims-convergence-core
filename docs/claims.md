@@ -133,7 +133,7 @@ order by submitted_at, request_line_id;
 
 - `MULTIPLE` 指定金額種類及最大倍率。封存前由 `run_award_bases` 選取本批次已綁定的給付條件。核定額不得大於同幣別契約基礎乘倍率。100 萬 × 1 不得核定 500 萬，100 萬 × 5 可進一步核對其他條件。規則服務負責驗證選到契約指定的金額層級、進位與給付公式。資料庫以 `cap_scale` 將契約基礎乘最大倍率取整後，比對 `award_cap`、建議額與核定額。
 - `LIMIT` 必須有該項次及幣別的 NET 限額，逐帳戶檢查淨異動。`RULE` 僅用於無上述上限的給付，例如按事故次數議定的給付，需有條款依據。商品審核人員負責分類與覆核，不得以 RULE 作為缺資料的預設。無依據一律不得核定。
-- `death_basis` 為 NONE、DEATH 或 ACCIDENTAL。標準 DEATH 及 ACC_DEATH 給付代碼另有最低檢核。其他商品代碼由商品版明訂。核准或部分核准須採用查證時間不晚於知識截止、同一承保人及本批事故的 CERTIFIED 或 DECLARED，來源須在 `run_evidence`。截至決定時已有後續查證就要重新取證，REPORTED 或 REVOKED 不得採用。
+- `death_basis` 為 NONE、DEATH 或 ACCIDENTAL。身故事實定義為 `CLAIM / 1 / DEATH`，結果碼表為 `DEATH_STATUS / 1`。標準 DEATH 及 ACC_DEATH 給付代碼另有最低檢核。其他商品代碼由商品版明訂。核准或部分核准須採用查證時間不晚於知識截止、同一被保險人及本批事故的 CERTIFIED 或 DECLARED，來源須在 `run_evidence`。截至決定時已有後續查證就要重新取證，REPORTED 或 REVOKED 不得採用。
 - 近因 PROXIMATE、促成 CONTRIBUTING、排除 EXCLUDED、不採信 NOT_ADOPTED 按原因逐筆記錄。意外身故須在同一事故至少一個採信近因，其他原因可排除。是否符合保單的意外定義由準則與核賠決定。查證後另有新資料，按人及事故找出既有採信並另案重審，舊決定不變。
 
 ### 限額、改判與移轉
@@ -312,7 +312,7 @@ order by submitted_at desc, request_line_id;
 |契約／共用|Coverage|承保範圍|契約涵蓋的風險與條件。保單上的每筆投保明細稱承保項目，險種是分類|policy_coverages|N Policy Period、模型|
 |契約／共用|Rider、Endorsement|附約、批單或附加條款|BASE 主約、RIDER 附約、ENDORSEMENT 契約變更或附加條款。先辨識是否增設給付或只修改條件|policy_coverages.component_kind、benefit_term_applications|N Rider、Endorsement，分類為模型約定|
 |契約／共用|Benefit|保險給付項目|契約約定可請領的項目，與本次實際核給內容分開|coverage_benefits|模型|
-|事實／共用|Reported incident|申報事故|收到的事件或疾病資料，尚待查明及判斷是否承保|incidents、diagnosis_versions|F、模型|
+|事實／共用|Reported incident|申報事故|收到的事件或疾病資料，尚待查明及判斷是否承保|incidents、fact_versions|F、模型|
 |事實／產險|Occurrence|條款約定的事故單位|依商品判斷是否合併事故。模型的 occurrence_ref 也可識別手術等審理事由|benefit_occurrences|N Occurrence、模型|
 |風險／共用|Exposure|風險暴露|可能遭受損失的風險|本模型未另建風險暴露統計表|N Exposure|
 |受理／共用|Claim|理賠請求|請求保險給付的行為。一份理賠申請可含多項請求，按保單受理後形成理賠案件|claim_submissions、submission_items、policy_claims|N Claim、H、模型|
@@ -358,7 +358,7 @@ order by submitted_at desc, request_line_id;
 
 ### BR-25　重建當時看到的事實
 
-同一診斷來源用穩定 fact_ref，確診日描述醫療事件，recorded_at 表示理賠系統得知該版的時點。病理報告更正時新增 diagnosis_versions，引用當版 diagnosis_sources。撤回使用 WITHDRAWN，其他醫院的平行意見另開來源。既有 diagnosis_evidence 保留基礎診斷的文件集合，判斷當時採用何版須查 assessment_diagnoses。服務確認來源鍵、病患與原件一致。手術及量測沿用已引用資料凍結與新紀錄流程。
+病理切片報告、診斷書及其他第三方文件均以 `fact_sources` 連到結構化事實。更正時沿用 `fact_id`，新增有來源的版本。不同機構的獨立意見可各自建立事實。以 `assessment_facts` 查明條款評估採信的是哪一版。
 
 同一判準可同時有不同意見。原認定經更正或撤銷後僅供追溯。病況演變的適用期間見 BR-29。每次理算在核定前寫 rule_conclusions，引用包含必要條件、任一符合、除外與判準結果的版本化評估紀錄。例外須先寫 decision_exceptions 並採用授權結果。資料庫查核結果一致性，授權權限與條款語義由規則服務驗證。候選手術重審沿用原鍵並追加 reviewed_at 及審查者，結案依截至當時的最新版本檢查。
 
@@ -442,7 +442,7 @@ B2 申訴改判時，新增 B2 認定與理算，沿用 B1，透過 prior_decisi
 
 [測試範例 · replay](../tests/examples/replay.py)
 
-**BR-59　影響候選。** 以 kind 及 event_id 一起查詢。CHANGE、DIAGNOSIS、INCIDENT 沿用原鍵。TERM 指承保條件，CLAUSE 指實際條款適用，ENROLLMENT 指加保，IDENTITY 指身分資料項，EVIDENCE 指憑據，COMPLETENESS 與 DEADLINE 分別指齊備及期限認定。
+**BR-59　影響候選。** 以 kind 及 event_id 一起查詢。CHANGE、FACT、INCIDENT 沿用原鍵。TERM 指承保條件，CLAUSE 指實際條款適用，ENROLLMENT 指加保，IDENTITY 指身分資料項，EVIDENCE 指憑據，COMPLETENESS 與 DEADLINE 分別指齊備及期限認定。
 
 |查詢|用途與限制|
 |---|---|
@@ -473,13 +473,13 @@ B2 申訴改判時，新增 B2 認定與理算，沿用 B1，透過 prior_decisi
 
 ### 事實更正、版本採用與影響分析
 
-**BR-54　[異動](#fig-2h)與現況分離。** 每個 h_ 表保存其對應實體每次完整的強型別內容。原表供既有查詢、外鍵及業務檢核使用，僅投影最近登錄的內容。保單、案件、憑據來源及憑據類型不建立這套歷程。保單號碼與條款版本維持原規則。診斷與事故認定沿用 diagnosis_versions 及 incident_revisions。財務更正仍須另立差額或沖正。
+**BR-54　[異動](#fig-2h)與現況分離。** 每個 h_ 表保存其對應實體每次完整的強型別內容。原表供既有查詢、外鍵及業務檢核使用，僅投影最近登錄的內容。保單、案件、憑據來源及憑據類型不建立這套歷程。保單號碼與條款版本維持原規則。文件事實與事故認定使用 fact_versions 及 incident_revisions。財務更正仍須另立差額或沖正。
 
 |順序|SERIALIZABLE 交易內的操作與拒絕條件|
 |---|---|
 |一|先寫 fact_changes，entity_name 填原表名。ASSERT 初登無前版。其餘指定唯一前版，禁止分叉。登錄時間由資料庫覆寫，actor_ref 應由身分驗證服務提供。|
 |二|同交易寫 change_sources。除初登外至少一份依據，不能晚於異動。內容寫入後禁止補掛。|
-|三|再寫同鍵 h_ 明細。CORRECT 保持原主鍵，REISSUE 用於同一事實換發新鍵，例如已引用的量測改由新評估鍵重發。新一次實際評估應另行 ASSERT。舊列保留外鍵，業務讀取依 BR-79 的 v_projection_status 取 CURRENT。|
+|三|再寫同鍵 h_ 明細。CORRECT 保持原主鍵，REISSUE 用於同一事實換發新鍵。舊列保留外鍵，業務讀取依 BR-79 的 v_projection_status 取 CURRENT。文件所載事實另走第 14 組。|
 |四|關聯按完整欄位 REVOKE 或 RESTORE，不可覆寫。改掛先撤舊再建新。歷程永不刪除，撤銷僅移除現況投影。已凍結的審理範圍改開替代單元，已分攤收據另發新憑證及分攤，維持舊外鍵。|
 |五|資料庫檢查前版、內容類別、現況規則及完整性。衝突整筆回滾，重新讀取後重試。一般服務禁止建觸發器、停用約束、TRUNCATE 及直接變更投影。觸發深度防誤寫，權限另由部署控管。|
 
@@ -638,8 +638,6 @@ actor_id 是本人或機關，recipient_id 為相對人本人。代理時先登�
 |組織、單位與團員|移除組織子型會讓單位失去型別約束。員工轉調後不能以今日單位回推事故日|外部維護，理賠保留當時版本鍵。|
 |期限、餘額與在途|同一額度可有已付、應付及尚未申請三種金額|期限認定、保留及實際過帳存檔，現況由檢視表計算，不加狀態副本。|
 
-**淘汰候選，暫不刪除。** `diagnosis_evidence` 若只重複 `diagnosis_sources`，須先驗證每一件診斷憑據都能從版本回推，且無先收原件後歸版的時間差。`fund_redemptions` 若由交易系統完整留存交易鍵、單位、估值日、款項及當時核定，可移出本地。`incident_links` 若只用於分組，須先證明跨事故關係類型與方向可還原。以上三項均未取得足以刪除的業務證據。端點只反映文字與外鍵結構，不能證明使用頻率。
-
 **鍵與還原。** `run_id` 決定任職、加保與排除理由。`(run_id, step_no, operand_no)` 決定引用的前步或原始輸入。按這兩組相依，決定項都是候選鍵，符合 3NF 及 BCNF。空值只代表另一分支不適用。共用鍵不重疊且原外鍵有效時，可按理由或前步是否為空篩選，再投影回原欄位，兩個方向均不增加或遺失資料。禁止用內連接合併互斥分支。其餘表沿用逐表列出的業務假設，未證實全域相依完備。
 
 **靜態驗收。** 下列 Python 3 例子枚舉兩個三欄組合、測試還原、重複鍵與前步邊界。另見 [BR-34 條款試算](#audit15)。不執行資料庫。
@@ -659,7 +657,6 @@ actor_id 是本人或機關，recipient_id 為相對人本人。代理時先登�
 |分配|`allocation_decision_id` 識別分配，`claim_decision_id` 引用核賠的 `decision_id`。首次 INITIAL。核賠鍵改變用 REASSESSMENT。原核賠下未付移轉 TRANSFER、未付失權重分 DISQUALIFICATION 逐筆配對。已付追收用 RECOVERY，其他更正用 CORRECTION。服務核對原因與原件。|
 |結算|先配置批次 UUID，在同一交易寫入所有明細，明細對主檔的外鍵延至提交檢查。再用獨立的 INSERT 寫入核准主檔，此時逐行重讀餘額，確認無在途款、分配最新且已封存。空批次、缺主檔或核准後補行均拒絕。之後另發指令，付款再驗最新批次與餘額。|
 |外鍵|移除 8 條已由非空複合鍵保障的直接引用，涉及審理單元、量表觀察、候選手術結果、逐期權利、付款指令行及追收釋放。候選手術一旦指派，須當下符合相同案件與給付項次。|
-
 
 **反證範圍**　下方 Python 3 範例對應[原條款案例](#accept13)，共 15 組及四個移轉、抵銷與更正情境。固定樣例核對公式與邊界，詳見各案例的原文、假設及人工判斷。條款服務仍須驗證適用對象、等待期、憑據、除外與時序。靜態驗算未連線資料庫，不能證明併發、觸發器執行或服務整合通過。
 
@@ -828,7 +825,7 @@ flowchart TD
 **讀圖方式**　先辨識給付項目，再判斷歷次認定的關係。不同附約各自引用診斷和憑據。重度若屬同一附約的另一給付項次，也走右側的跨項流程。
 
 1. **定位標的。** 同一契約給付、承保對象及事由沿用原審理單元。後續申請透過案件關聯追到原單元，必要時重開。`assessment_cases` 依單元、判準版本和標的參照區分左右肢、不同病灶或其他評估對象。每個判準只有一個標的時使用穩定的整體參照。不同單元可共用憑據及診斷版本，各自判斷。判準版本變更須重新對應，禁止直接串接不同判準。
-2. **分清日期。** `confirmed_on` 是診斷事實，`effective_on` 是條款認定適用日，`assessed_at` 是認定作成時點，`decided_at` 是核賠時點。`v_assessments` 由標的鍵取得單元與判準。僅診斷事實本身有誤時才更正診斷版本。每次認定另掛一至多份來源憑據。
+2. **分清日期。** `fact_versions.effective_on` 是事實適用日，`effective_on` 是條款認定適用日，`assessed_at` 是認定作成時點，`decided_at` 是核賠時點。`v_assessments` 由標的鍵取得單元與判準。僅診斷事實本身有誤時才更正診斷版本。每次認定另掛一至多份來源憑據。
 3. **選擇依據。** 理算以 `knowledge_at` 截止已知資料，採 `run_basis_dates` 的 ASSESSMENT 日期，省略時沿用 `basis_on`。每個適用判準至少有一個標的，每個當時已有適用認定的標的恰選一筆 CURRENT。PRIOR 表示前次，BASELINE 表示比較基準，兩者須早於本次作成。COMPARATIVE 可記同時的其他意見。歷史依據不能單獨支持核賠。標的所需清單、評估人授權及意見衝突的裁決由審查服務核實。
 4. **保留歷程。** `assessment_relations` 從前次指向作成時間較晚的認定，先建立關係再採用後次結果。相同時刻的平行意見各自留存，可由稍後的裁決分別引用。審查服務須按實際登錄時點控管補登、拒絕倒填已知時間，並在新資料到達後重審受影響的決定。
 
@@ -858,7 +855,7 @@ flowchart TD
 ### BR-28　事實共用，認定逐項保存
 
 - 每個審理單元 固定一個保障、給付項目、承保對象及發生單位。benefit_criteria 列出該版項目必審的判準。判準引用不可變版本，criterion_outcomes 限定可用代碼。分類、等待期間、除外及因果關係分列。不同結果均保存為資料。
-- 先按 assessment_cases 建立認定標的，再寫 benefit_eligibility_assessments，再掛多份 assessment_evidence 與適用的診斷、手術、量測。determination_id 是給付要件認定鍵，assessment_id 是既有量測鍵。核定及拒賠都須逐判準、逐適用標的指定一筆本次認定，可附多筆歷史依據。claim_decisions.run_id 唯一，故可直接查核定採用的認定，不重複建相同連結。原有專項查證仍保存查證來源。
+- 先建立 assessment_cases 和 benefit_eligibility_assessments。assessment_evidence 引用原件，assessment_facts 指向可機讀的事實版本。核定與拒賠均須逐判準、逐適用標的指定本次認定，可附歷史依據。
 - 核定前檢查選用的審理單元、判準、事故、人員、證據收件時點。服務核對判準版本的法律適用性、必要的事實種類、身分角色是否齊備及各判準如何共同影響結果。變更商品定義須另建保障版本，既有判準清單不得補改。
 - 跨案件以 policy_id、coverage_no、benefit_ref、承保對象及 occurrence_ref 識別契約審理單元。服務需跨批改維持穩定鍵，發生鍵涵蓋實際事件、請求權對象與契約週期。不同附約可共用事實。相同單位已有決定時，後件以 DUPLICATE 或 TRANSFERRED 分流，補件回原審理單元重審。不同代碼指向同一事實仍需來源比對。
 - review_candidates 由獨立的手術清冊與保障規則產生。每筆 candidate_results 須綁定同案同項審理單元或列排除理由。合併計算可多筆指向同一審理單元。清冊完整性及對象、事故、手術對應仍須由服務與原件核對。
@@ -1135,12 +1132,12 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 
 |給付情境|要保存的獨立事實|核定與執行|
 |---|---|---|
-|一般身故、宣告死亡、喪葬費用|事件記死亡日，`death_findings` 逐次登錄通報、證明或宣告及撤銷。宣告所定死亡日與查證時間分開|用 `decision_deaths` 指定採信版本。喪葬若依實支核付，費用證明與限額計算回查理算來源|
+|一般身故、宣告死亡、喪葬費用|事件記死亡日，`fact_versions` 逐次登錄通報、證明或宣告及撤銷。宣告所定死亡日與查證時間分開|用 `decision_facts` 指定採信版本。喪葬若依實支核付，費用證明與限額計算回查理算來源|
 |意外身故或傷害|受傷和死亡可分兩個日期，`incident_links` 串聯事件，`revision_causes` 逐筆記成因|不同保障分案，`decision_causes` 分別記各原因是否採信，不能由身故分類直接推定意外責任|
-|失能、加重、工作能力喪失|用 `functional_findings` 逐項記版本化判準、等級或能力結果、生效日及憑據|用 `decision_findings` 分別指向既往及本次認定，補差額以本次核定為準|
-|長期照護、失能扶助|保存起始資格與複評，每次複評可有多項結果|每期以 `installment_findings` 連結實際採用的複評，未達續付條件不可撥款|
-|滿期、生存、祝壽|用 `benefit_due_events` 保存條款到期日和受查人。需要生存條件時以 `survival_checks` 留證|用 `decision_survival` 鎖定核定時證明，核准後按權利人分配|
-|年金、分期保險金|一個起領審理單元，`benefit_installments` 每期一列|保證期與需查生存的期次依條款分開處理。`installment_survival` 保存當期查核|
+|失能、加重、工作能力喪失|用 `fact_versions` 逐項記版本化判準、等級或能力結果、生效日及憑據|用 `decision_facts` 分別指向既往及本次認定，補差額以本次核定為準|
+|長期照護、失能扶助|保存起始資格與複評，每次複評可有多項結果|每期以 `installment_facts` 連結實際採用的複評，未達續付條件不可撥款|
+|滿期、生存、祝壽|用 `benefit_due_events` 保存條款到期日和受查人。需要生存條件時以 `fact_versions` 留證|用 `decision_facts` 鎖定核定時證明，核准後按權利人分配|
+|年金、分期保險金|一個起領審理單元，`benefit_installments` 每期一列|保證期與需查生存的期次依條款分開處理。`installment_facts` 保存當期查核|
 |保費豁免|用 `premium_waivers` 逐筆記錄免繳的主附約保費項目與期間|核准後通知保費系統。不建立零元本金、分配或銀行交易|
 |團險、眷屬保障|用 `policy_roles` 區別要保單位與成員，`member_eligibility` 定位個別憑證與適用保障期間|與身故、失能等審理單元組合。禁止直接拿團體保單期間取代個人資格|
 |投資型保單|用 `fund_redemptions` 逐筆記成交、評價日、標的、單位及淨額|投資部位可與保證給付併存，不能將贖回淨額直接當成總保險金|
@@ -1154,10 +1151,10 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 
 - **BR-01　身分查證。** 已確認自然人與組織共用識別，同號可以並存。假設本庫只保留目前核實的身分、來源申報及覆核決定。識別制度碼由管理目錄配發，範圍涵蓋法域、核發者及種類。證號單獨或加上生日與性別都不能作唯一鍵。
 - **BR-02　收件。** 已確認一份可申請多項，一次事故可有多種性質及成因。項目可重複，每項可跨事故和審理單元。申請角色只記在項目層。一次事故可有零至多名已辨識當事人，透過 incident_parties 及 incident_roles 記錄各方。原件申請人與事故責任方是不同事實。假設送件及項目鍵在首次匯入時固定，重送沿用原鍵。
-- **BR-03　事件證據。** 每一身故查證以事故關係人及查證時間識別。功能認定和生存查核均可多次作成。前後事件關係只說明事實次序，契約因果另由裁定記錄。
+- **BR-03　事件證據。** 每個事實固定一個對象與一種定義，依登錄時點追加版本。契約因果關係另由核賠裁定。
 - **BR-04　醫療。** 已確認一次事故可有多次住院，無須追蹤轉診流程。住院、評估及處置各自定位就醫者。費用依分攤對應就醫。量表版次只在量表內唯一，指標碼只在特定版本內有意義。數值的單位由該版指標規範決定。
 - **BR-05　契約與核定。** 每一案件適用一張保單，個案可另約理賠幣別。契約內一個保障可含多種給付。申請的給付與實際建立的審理單元可不同。同一審理單元限一個到期基準及一個適用成員期間，有多段資格需分案。成員憑證可跨多段期間。同一理算至多一筆裁定，改判新增裁定。
-- **BR-06　採信及履行。** 每次核定至多採信一份最終死亡查證及一份到期生存查核。兩位受查人應分案。成因、失能、長照、保費項目與投資成交均可多筆。單一成交限歸屬一次裁定。
+- **BR-06　採信及履行。** 核定與期款分別固定實際採用的版本。身故給付限用符合規則的當次查證。成因、失能及長照可引用多筆事實。
 - **BR-07　受益與支付。** 同一次裁定對每位權利人作一項最終資格認定。每一期對同一權利人一筆分配。已核定期款可分次撥付或合併撥付，單筆支付只有一名實收人。調整明細鍵僅在個別分配下唯一。
 
 - **BR-08　產險。** 受損者與責任方各自使用主體鍵。每項損失只屬一位受損者，至多指定一件受損財物。同一財物可有不同權利人的損失。列明標的由保單下各項保障的承保關聯取得，實際保障與除外條款仍以契約核對。核損額使用案件理賠幣別。
@@ -1181,7 +1178,7 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 
 |方式|適用對象|資料庫與寫入端的責任|
 |---|---|---|
-|更新鎖|policies、parties、persons、evidence_sources、evidence_types、claim_submissions、submission_items、incidents、incident_parties、medical_encounters、ward_segments、procedures、assessments、assessment_results、expense_documents、expense_lines、risk_objects、policy_claims、claim_review_units、benefit_due_events、member_eligibility、losses|其中 18 表由歷程投影，只允許直接遞增鎖。資料庫檢查初值及遞增值並禁止直接刪除。寫入端比對原版次、禁止修改識別鍵，結案後不得改寫已採信事實|
+|更新鎖|policies、parties、persons、evidence_sources、evidence_types、claim_submissions、submission_items、incidents、incident_parties、medical_encounters、ward_segments、procedures、expense_documents、expense_lines、risk_objects、policy_claims、claim_review_units、benefit_due_events、member_eligibility、losses|其中部分表由歷程投影，只允許直接遞增鎖。資料庫檢查初值及遞增值並禁止直接刪除。寫入端比對原版次、禁止修改識別鍵，結案後不得改寫已採信事實|
 |配對投影|以第 3 節列明的父列為準|只許透過歷程投影建立或撤銷。改掛涉及兩個父列時，依鍵排序並檢查兩者。incident_links 以 prior_id 對應的事故為管理端|
 |僅新增|來源版本、查證及核定歷程、契約依據、準備金異動、已核定款項及支付等|拒絕 UPDATE 和 DELETE。改判或改版須建立新紀錄，已定案的引用集合也不得任意補掛。舊交易的更正依業務沖正或外部帳務更正程序處理|
 
@@ -1189,16 +1186,16 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 
 ### 從查證結果追到多份來源
 
-以身故為例，`death_findings` 保存一次查證的結果，`death_finding_evidence` 保存該次查證引用的各份文件，`evidence_records` 指向可回查的原件版本。關聯表同時參照當事人與查證時間，避免日後補件改寫先前查證。第 2 組列出原件，各階段分列憑據關聯。
+原件版本由 `evidence_records` 識別。先在同一交易寫入所有 `fact_sources`，再寫 `fact_versions`。此後不能補掛來源。文件更正或補證時建立新版本並保留原採信鏈。
 
 |查證|引用的憑據|保存方式|
 |---|---|---|
 |第一次收到公會通報|E1 公會通報|查證結果 REPORTED，一列引用|
-|同一人完成複核|E1 公會通報、E2 醫院診斷書、E3 死亡證明書|另建一次查證，新增三列引用。E1 沿用原鍵|
-|同一份診斷書也支持確診|E2 醫院診斷書|由 diagnosis_evidence 連到實際確診，不再登錄一次 E2|
+|同一人完成複核|E2 死亡證明書、E3 除戶戶籍謄本|另建查證版本，引用兩份文件|
+|同一份死亡證明書也記載死亡日期|E2 死亡證明書|在日期事實的 fact_sources 重用 E2|
 |補發修正版|E4 為 E3 的新版|同一來源與外部紀錄鍵，使用新版本鍵。新查證引用 E4，舊查證仍指 E3|
 
-上例 E1 至 E4 為簡寫。通報與診斷書可提供線索，確認死亡仍須符合適用的查證規則。查證結果碼不代表文件類型，也不因收到某類文件自動轉為已確認。
+通報與死亡證明分屬不同證據。文件類型與查證結果各有代碼，收到文件不會自動觸發核准。
 
 **來源、內容與出具者分開。** `evidence_sources` 表示可以回查的通報或歸檔管道，`evidence_types` 表示文件或訊息的內容種類。公會系統轉送醫院出具的診斷書時，來源是公會管道，類型是診斷書，出具者是醫院。公會自行發出通報時則記通報類型。來源及類型均由目錄新增資料，不必修改表結構或枚舉值。
 
@@ -1296,8 +1293,8 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 |[12h4　案件版本明細 4](#fig-12h4)|[欄位](#dict-12h4)|[鍵](#nf-12h4)|
 |[13　準備金](#fig-13)|[欄位](#dict-13)|[鍵](#nf-13)|
 |[13b　準備金送核與換算](#fig-13b)|[欄位](#dict-13b)|[鍵](#nf-13b)|
-|[14　專項查證](#fig-14)|[欄位](#dict-14)|[鍵](#nf-14)|
-|[15　診療及臨床事實](#fig-15)|[欄位](#dict-15)|[鍵](#nf-15)|
+|[14　文件與事實證據](#fig-14)|[欄位](#dict-14)|[鍵](#nf-14)|
+|[15　就醫、處置與指標](#fig-15)|[欄位](#dict-15)|[鍵](#nf-15)|
 |[15a　事故時點、治療場次與部位](#fig-15a)|[欄位](#dict-15a)|[鍵](#nf-15a)|
 |[15r　非人身標的受診歸屬](#fig-15r)|[逐欄說明](#dict-15r)|[候選鍵](#nf-15r)|
 |[16　通用費用憑證與分攤](#fig-16)|[欄位](#dict-16)|[鍵](#nf-16)|
@@ -3301,64 +3298,37 @@ erDiagram
 
 <a id="fig-14"></a>
 
-### 14　專項查證
+### 14　文件與事實證據
 
-從查證紀錄回查所依事故和文件。 [查閱欄位](#dict-14)
+[欄位](#dict-14) · [相依](#nf-14) · [來源追溯](#tbl-fact_sources)
 
 ```mermaid
 erDiagram
-  direction TB
-  evidence_records["evidence_records　來源憑據"]
-  incident_parties["incident_parties　事故關係人"]
-  persons["persons　自然人"]
-  death_findings["death_findings　身故查證"] {
-    uuid incident_party_id PK, FK "身故當事人"
-    timestamptz checked_at PK "查證時點"
-    text finding_code "查證結果"
-  }
-  death_finding_evidence["death_finding_evidence　身故查證憑據"] {
-    uuid incident_party_id PK, FK "身故當事人"
-    timestamptz checked_at PK, FK "查證時點"
-    uuid evidence_id PK, FK "來源憑據鍵"
-  }
-  functional_findings["functional_findings　失能及長照認定"] {
-    uuid finding_id PK "認定鍵"
-    uuid incident_party_id FK "事件鍵"
-    text criterion_ref FK "版本化判準"
-    text result_code FK "認定結果碼"
-    date effective_on "狀態生效日"
-  }
-  functional_finding_evidence["functional_finding_evidence　失能及長照認定憑據"] {
-    uuid finding_id PK, FK "認定鍵"
-    uuid evidence_id PK, FK "來源憑據鍵"
-  }
-  survival_checks["survival_checks　生存查證"] {
-    uuid check_id PK "查核鍵"
-    uuid party_id FK "查核對象"
-    date as_of_date "生存基準日"
-    text result_code "查核結論"
-  }
-  survival_check_evidence["survival_check_evidence　生存查證憑據"] {
-    uuid check_id PK, FK "查核鍵"
-    uuid evidence_id PK, FK "來源憑據鍵"
-  }
-  incident_parties ||--o{ death_findings : "身故當事人"
-  evidence_records ||--o{ death_finding_evidence : "來源憑據鍵"
-  death_findings ||--o{ death_finding_evidence : "身故查證複合鍵"
-  incident_parties ||..o{ functional_findings : "事件鍵"
-  criterion_outcomes ||..o{ functional_findings : "限定結果碼"
-  functional_findings ||--o{ functional_finding_evidence : "認定鍵"
-  evidence_records ||--o{ functional_finding_evidence : "來源憑據鍵"
-  persons ||..o{ survival_checks : "查核對象"
-  survival_checks ||--o{ survival_check_evidence : "查核鍵"
-  evidence_records ||--o{ survival_check_evidence : "來源憑據鍵"
+  evidence_types ||--o{ evidence_records : "文件類別"
+  evidence_types ||--o{ fact_source_types : "允許的原件類別"
+  fact_types ||--o{ fact_source_types : "可用來源"
+  fact_types ||..o{ fact_series : "事實定義"
+  incident_parties |o..o{ fact_series : "事故關係人"
+  parties |o..o{ fact_series : "當事人"
+  insured_subjects |o..o{ fact_series : "承保標的"
+  fact_series ||..o{ fact_versions : "更正或撤回"
+  fact_versions ||--|{ fact_sources : "證據集合"
+  evidence_records ||--o{ fact_sources : "原件版本"
+  fact_versions ||--o{ assessment_facts : "條款採信"
+  benefit_eligibility_assessments ||--o{ assessment_facts : "要件"
+  fact_versions ||--o{ decision_facts : "本次或既往"
+  claim_decisions ||--o{ decision_facts : "核賠"
+  fact_versions ||--o{ installment_facts : "逐期驗證"
+  benefit_installments ||--o{ installment_facts : "期款"
 ```
+
+事實定義指定結果代碼表與版次。寫入時由 `evidence.validate_fact` 核對 `fact_codes`。代碼名稱不進入事實版本。
 
 <a id="fig-15"></a>
 
-### 15　診療及臨床事實
+### 15　就醫、處置與指標
 
-一次事故可多次就醫，診斷版本和量測結果分別留存。 [查閱欄位](#dict-15)
+就醫與處置可選配。診斷、量表和其他文件事實均見[文件與事實證據](#fig-14)。[查閱欄位](#dict-15)
 
 ```mermaid
 erDiagram
@@ -3388,37 +3358,6 @@ erDiagram
     uuid item_id PK, FK "理賠請求項目鍵"
     uuid encounter_id PK, FK "住院鍵"
   }
-  diagnoses["diagnoses　診斷"] {
-    uuid incident_party_id PK, FK "事故鍵"
-    text diagnosis_scheme PK "代碼表識別"
-    text diagnosis_version PK "代碼表版本"
-    text diagnosis_code PK "診斷碼"
-    date confirmed_on PK "確診日"
-  }
-  diagnosis_evidence["diagnosis_evidence　診斷憑據"] {
-    uuid incident_party_id PK, FK "事故關係人鍵"
-    text diagnosis_scheme PK, FK "代碼表識別"
-    text diagnosis_version PK, FK "代碼表版本"
-    text diagnosis_code PK, FK "診斷碼"
-    date confirmed_on PK, FK "確診日"
-    uuid evidence_id PK, FK "來源憑據鍵"
-  }
-  diagnosis_versions["diagnosis_versions　診斷版本"] {
-    uuid care_encounter_id "受診就醫鍵，物件型核付須連到所採獸醫就醫"
-    uuid fact_version_id PK "固定當時採信的診斷版本"
-    text fact_ref UK "同一診斷歷次更正共用來源鍵"
-    uuid incident_party_id FK "定位事故關係人"
-    text diagnosis_scheme FK "代碼表識別"
-    text diagnosis_version FK "代碼表版本"
-    text diagnosis_code FK "回查當時醫療診斷"
-    date confirmed_on FK "定位確診日期"
-    timestamptz recorded_at UK "限制可採用的知悉時點"
-    text state_code "區分有效聲明與撤回"
-  }
-  diagnosis_sources["diagnosis_sources　診斷版本來源"] {
-    uuid fact_version_id PK, FK "固定當時採信的診斷版本"
-    uuid evidence_id PK, FK "來源憑據鍵"
-  }
   procedures["procedures　手術及處置"] {
     uuid procedure_id PK "處置鍵"
     uuid incident_party_id FK "事故鍵"
@@ -3428,42 +3367,18 @@ erDiagram
     date performed_on "實施日"
     bigint lock_version "更新鎖版次"
   }
-  assessments["assessments　臨床評估"] {
-    uuid care_encounter_id "受診就醫鍵，物件型核付須連到所採獸醫就醫"
-    uuid assessment_id PK "評估鍵"
-    uuid incident_party_id FK "事故鍵"
-    date assessed_on "評估日"
-    bigint lock_version "更新鎖版次"
-  }
   assessment_metrics["assessment_metrics　量表指標"] {
+    uuid metric_id UK "臨床指標識別"
     text instrument_scheme PK "代碼表識別"
     text instrument_code PK "量表碼"
     text version_code PK "版次"
     text metric_code PK "指標碼"
   }
-  assessment_results["assessment_results　量測結果"] {
-    uuid assessment_id PK, FK "評估鍵"
-    text instrument_scheme PK, FK "代碼表識別"
-    text instrument_code PK, FK "量表碼"
-    text version_code PK, FK "版次"
-    text metric_code PK, FK "指標碼"
-    numeric measurement "實測數值"
-    bigint lock_version "更新鎖版次"
-  }
   incident_parties ||..o{ medical_encounters : "事故鍵"
   medical_encounters ||--o{ ward_segments : "住院鍵"
   submission_items ||--o{ item_stays : "理賠請求項目鍵"
   medical_encounters ||--o{ item_stays : "住院鍵"
-  incident_parties ||--o{ diagnoses : "事故鍵"
-  evidence_records ||--o{ diagnosis_evidence : "來源憑據鍵"
-  diagnoses ||--o{ diagnosis_evidence : "診斷複合鍵"
-  diagnoses ||..o{ diagnosis_versions : "診斷複合鍵"
-  diagnosis_versions ||--o{ diagnosis_sources : "固定當時採信的診斷版本"
-  evidence_records ||--o{ diagnosis_sources : "來源憑據鍵"
   incident_parties ||..o{ procedures : "事故鍵"
-  incident_parties ||..o{ assessments : "事故鍵"
-  assessments ||--o{ assessment_results : "評估鍵"
-  assessment_metrics ||--o{ assessment_results : "量表指標複合鍵"
 ```
 
 <a id="fig-15a"></a>
@@ -3640,13 +3555,6 @@ erDiagram
     text procedure_code  "處置碼"
     date performed_on  "實施日"
   }
-  h_assessments["h_assessments　臨床評估歷程"] {
-    uuid care_encounter_id "受診就醫鍵，物件型核付須連到所採獸醫就醫"
-    uuid change_id PK,FK "唯一異動"
-    uuid assessment_id  "評估鍵"
-    uuid incident_party_id FK "事故鍵"
-    date assessed_on  "評估日"
-  }
   fact_changes ||--o| h_medical_encounters : "唯一異動"
   incident_parties ||..o{ h_medical_encounters : "事故鍵"
   fact_changes ||--o| h_ward_segments : "唯一異動"
@@ -3656,8 +3564,6 @@ erDiagram
   medical_encounters ||..o{ h_item_stays : "住院鍵"
   fact_changes ||--o| h_procedures : "唯一異動"
   incident_parties ||..o{ h_procedures : "事故鍵"
-  fact_changes ||--o| h_assessments : "唯一異動"
-  incident_parties ||..o{ h_assessments : "事故鍵"
 ```
 
 <a id="fig-16h2"></a>
@@ -3670,22 +3576,6 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 erDiagram
   direction TB
   assessment_metrics["assessment_metrics　量表指標"]
-  assessments["assessments　臨床評估"]
-  fact_changes["fact_changes　事實異動"]
-  incident_parties["incident_parties　事故關係人"]
-  medical_encounters["medical_encounters　就醫紀錄"]
-  expense_documents["expense_documents　費用憑證"]
-  expense_lines["expense_lines　費用明細"]
-  submission_items["submission_items　理賠請求項目"]
-  h_assessment_results["h_assessment_results　量測結果歷程"] {
-    uuid change_id PK,FK "唯一異動"
-    uuid assessment_id FK "評估鍵"
-    text instrument_scheme FK "代碼表識別"
-    text instrument_code FK "量表碼"
-    text version_code FK "版次"
-    text metric_code FK "指標碼"
-    numeric measurement  "實測數值"
-  }
   h_expense_documents["h_expense_documents　費用憑證歷程"] {
     text external_key "開立者範圍的原件識別，跨通路共用"
     uuid change_id PK, FK "異動鍵"
@@ -3726,9 +3616,6 @@ erDiagram
     text receipt_ref FK "憑證鍵"
     integer line_no FK "原件行號"
   }
-  fact_changes ||--o| h_assessment_results : "唯一異動"
-  assessments ||..o{ h_assessment_results : "評估鍵"
-  assessment_metrics ||..o{ h_assessment_results : "量表碼"
   fact_changes ||--o| h_expense_documents : "唯一異動"
   parties ||..o{ h_expense_documents : "開立主體鍵"
   fact_changes ||--o| h_expense_lines : "唯一異動"
@@ -3804,18 +3691,6 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
-  assessment_results["assessment_results　量測結果"]
-  assessments["assessments　臨床評估"]
-  claim_review_units["claim_review_units　理賠審理單元"]
-  diagnosis_versions["diagnosis_versions　診斷版本"]
-  evidence_records["evidence_records　來源憑據"]
-  procedures["procedures　手術及處置"]
-  assessment_cases["assessment_cases　給付要件認定標的"] {
-    uuid assessment_case_id PK "跨次認定共用的標的鍵"
-    uuid review_unit_id FK, UK "審理單元鍵"
-    text criterion_ref UK "固定適用判準版本"
-    text assessment_ref UK "區別同判準下不同病灶"
-  }
   benefit_eligibility_assessments["benefit_eligibility_assessments　保險給付要件認定"] {
     uuid determination_id PK "區分同日甚至同時的判斷"
     uuid assessment_case_id FK "回查標的及判準"
@@ -3834,21 +3709,9 @@ erDiagram
     uuid determination_id PK, FK "引用認定版本"
     uuid evidence_id PK, FK "來源憑據鍵"
   }
-  assessment_diagnoses["assessment_diagnoses　採信診斷"] {
-    uuid determination_id PK, FK "引用條款認定"
-    uuid fact_version_id PK, FK "固定當時採信的診斷版本"
-  }
   assessment_procedures["assessment_procedures　採信手術"] {
     uuid determination_id PK, FK "引用認定版本"
     uuid procedure_id PK, FK "區分同次事故多次手術"
-  }
-  assessment_observations["assessment_observations　採信量測"] {
-    uuid determination_id PK, FK "引用認定版本"
-    uuid assessment_id PK, FK "原量測紀錄"
-    text instrument_scheme PK, FK "代碼表識別"
-    text instrument_code PK, FK "量表"
-    text version_code PK, FK "量表版本"
-    text metric_code PK, FK "量測項目"
   }
   claim_review_units ||..o{ assessment_cases : "審理單元鍵"
   assessment_cases ||..o{ benefit_eligibility_assessments : "回查標的及判準"
@@ -3856,12 +3719,8 @@ erDiagram
   benefit_eligibility_assessments ||--o{ assessment_relations : "後次認定鍵"
   benefit_eligibility_assessments ||--o{ assessment_evidence : "引用認定版本"
   evidence_records ||--o{ assessment_evidence : "來源憑據鍵"
-  benefit_eligibility_assessments ||--o{ assessment_diagnoses : "引用條款認定"
-  diagnosis_versions ||--o{ assessment_diagnoses : "固定當時採信的診斷版本"
   benefit_eligibility_assessments ||--o{ assessment_procedures : "引用認定版本"
   procedures ||--o{ assessment_procedures : "區分同次事故多次手術"
-  benefit_eligibility_assessments ||--o{ assessment_observations : "引用認定版本"
-  assessment_results ||--o{ assessment_observations : "量測結果複合鍵"
 ```
 
 <a id="fig-18a"></a>
@@ -4625,34 +4484,11 @@ erDiagram
 erDiagram
   direction TB
   claim_calculations["claim_calculations　理賠理算"]
-  death_findings["death_findings　身故查證"]
-  evidence_records["evidence_records　來源憑據"]
-  functional_findings["functional_findings　失能及長照認定"]
-  revision_causes["revision_causes　事故版本原因"]
-  limit_accounts["limit_accounts　限額帳戶"]
-  losses["losses　損失"]
-  parties["parties　主體"]
-  survival_checks["survival_checks　生存查證"]
-  claim_decisions["claim_decisions　理賠決定"] {
-    uuid decision_id PK "理賠決定鍵"
-    numeric cash_entitlement "裁定現金權利總額"
-    uuid prior_decision_id FK "前次核定鍵"
-    uuid run_id FK, UK "理算版本鍵"
-    timestamptz decided_at "核定時間"
-    text decision_code "裁定結果"
-    text reason_code "裁定理由"
-    text reviewer_ref "核定人"
-  }
   decision_evidence["decision_evidence　理賠決定憑據"] {
     uuid decision_id PK, FK "理賠決定鍵"
     uuid evidence_id PK, FK "來源憑據鍵"
     text weight_code "採信結果"
     text reason_code "取捨原因"
-  }
-  decision_deaths["decision_deaths　核賠採用身故查證"] {
-    uuid decision_id PK, FK "理賠決定鍵"
-    uuid incident_party_id FK "身故當事人"
-    timestamptz checked_at FK "查證時點"
   }
   decision_causes["decision_causes　核賠採用事故原因"] {
     uuid decision_id PK, FK "理賠決定鍵"
@@ -4661,15 +4497,6 @@ erDiagram
     text cause_version PK, FK "代碼表版本"
     text cause_code PK, FK "成因碼"
     text finding_code "判斷結果"
-  }
-  decision_findings["decision_findings　核賠採用失能與長照認定"] {
-    uuid decision_id PK, FK "理賠決定鍵"
-    uuid finding_id PK, FK "認定鍵"
-    text basis_role "採用方式"
-  }
-  decision_survival["decision_survival　核賠採用生存查證"] {
-    uuid decision_id PK, FK "理賠決定鍵"
-    uuid check_id FK "查核鍵"
   }
   decision_losses["decision_losses　核定損失"] {
     uuid decision_id PK, FK "理賠決定鍵"
@@ -4695,14 +4522,8 @@ erDiagram
   claim_decisions |o..o{ claim_decisions : "前次核定鍵"
   claim_decisions ||--o{ decision_evidence : "理賠決定鍵"
   evidence_records ||--o{ decision_evidence : "來源憑據鍵"
-  claim_decisions ||--o| decision_deaths : "理賠決定鍵"
-  death_findings ||..o{ decision_deaths : "身故查證複合鍵"
   claim_decisions ||--o{ decision_causes : "理賠決定鍵"
   revision_causes ||--o{ decision_causes : "事故版本與原因複合鍵"
-  claim_decisions ||--o{ decision_findings : "理賠決定鍵"
-  functional_findings ||--o{ decision_findings : "認定鍵"
-  claim_decisions ||--o| decision_survival : "理賠決定鍵"
-  survival_checks ||..o{ decision_survival : "查核鍵"
   claim_decisions ||--o{ decision_losses : "理賠決定鍵"
   losses ||--o{ decision_losses : "損失鍵"
   claim_decisions ||--o| decision_seals : "理賠決定鍵"
@@ -5059,26 +4880,6 @@ erDiagram
   awarded_benefits["awarded_benefits　核定給付內容"]
   benefit_obligations["benefit_obligations　保險給付義務"]
   evidence_records["evidence_records　來源憑據"]
-  functional_findings["functional_findings　失能及長照認定"]
-  parties["parties　主體"]
-  survival_checks["survival_checks　生存查證"]
-  benefit_installments["benefit_installments　保險給付期次"] {
-    uuid installment_id PK "應付鍵"
-    uuid benefit_id FK, UK "給付鍵"
-    integer installment_no UK "期次"
-    date due_on "應付日"
-    numeric approved_amount "本期核定額"
-    date entitlement_on "給付歸屬日"
-    uuid obligation_id FK "給付義務鍵"
-  }
-  installment_survival["installment_survival　期次生存查證"] {
-    uuid installment_id PK, FK "應付鍵"
-    uuid check_id PK, FK "生存查核"
-  }
-  installment_findings["installment_findings　期次失能與長照認定"] {
-    uuid installment_id PK, FK "應付鍵"
-    uuid finding_id PK, FK "功能認定"
-  }
   installment_events["installment_events　期次付款管制"] {
     uuid installment_id PK, FK "期款鍵"
     integer event_no PK "順序"
@@ -5099,10 +4900,6 @@ erDiagram
   }
   benefit_obligations ||..o{ benefit_installments : "給付義務鍵"
   awarded_benefits ||..o{ benefit_installments : "給付鍵"
-  benefit_installments ||--o{ installment_survival : "應付鍵"
-  survival_checks ||--o{ installment_survival : "生存查核"
-  benefit_installments ||--o{ installment_findings : "應付鍵"
-  functional_findings ||--o{ installment_findings : "功能認定"
   benefit_installments ||--o{ installment_events : "期款鍵"
   evidence_records ||..o{ installment_events : "來源憑據鍵"
   benefit_installments ||..o{ benefit_allocations : "應付鍵"
@@ -5841,23 +5638,20 @@ erDiagram
 |[`reserve_authorities`](#tbl-reserve_authorities)|準備金審批授權|13b|
 |[`reserve_rulings`](#tbl-reserve_rulings)|準備金批次決議|13b|
 |[`reserve_receipts`](#tbl-reserve_receipts)|準備金批次回執|13b|
-|[`death_findings`](#tbl-death_findings)|身故查證|14|
-|[`death_finding_evidence`](#tbl-death_finding_evidence)|身故查證憑據|14|
-|[`functional_findings`](#tbl-functional_findings)|失能及長照認定|14|
-|[`functional_finding_evidence`](#tbl-functional_finding_evidence)|失能及長照認定憑據|14|
-|[`survival_checks`](#tbl-survival_checks)|生存查證|14|
-|[`survival_check_evidence`](#tbl-survival_check_evidence)|生存查證憑據|14|
+|[`fact_types`](#tbl-fact_types)|事實種類|14|
+|[`fact_source_types`](#tbl-fact_source_types)|適用文件類型|14|
+|[`fact_codes`](#tbl-fact_codes)|結果代碼|14|
+|[`fact_series`](#tbl-fact_series)|事實與對象|14|
+|[`fact_versions`](#tbl-fact_versions)|事實版本|14|
+|[`fact_sources`](#tbl-fact_sources)|版本來源|14|
+|[`assessment_facts`](#tbl-assessment_facts)|條款評估採信|14|
+|[`decision_facts`](#tbl-decision_facts)|核賠採信|14|
+|[`installment_facts`](#tbl-installment_facts)|期款採信|14|
 |[`medical_encounters`](#tbl-medical_encounters)|就醫紀錄|15|
 |[`ward_segments`](#tbl-ward_segments)|病房區段|15|
 |[`item_stays`](#tbl-item_stays)|請求項目與住院|15|
-|[`diagnoses`](#tbl-diagnoses)|診斷|15|
-|[`diagnosis_evidence`](#tbl-diagnosis_evidence)|診斷憑據|15|
-|[`diagnosis_versions`](#tbl-diagnosis_versions)|診斷版本|15|
-|[`diagnosis_sources`](#tbl-diagnosis_sources)|診斷版本來源|15|
 |[`procedures`](#tbl-procedures)|手術及處置|15|
-|[`assessments`](#tbl-assessments)|臨床評估|15|
 |[`assessment_metrics`](#tbl-assessment_metrics)|量表指標|15|
-|[`assessment_results`](#tbl-assessment_results)|量測結果|15|
 |[`incident_windows`](#tbl-incident_windows)|事故時間區間|15a|
 |[`procedure_sessions`](#tbl-procedure_sessions)|診療場次|15a|
 |[`procedure_encounters`](#tbl-procedure_encounters)|處置場次歸屬|15a|
@@ -5873,8 +5667,6 @@ erDiagram
 |[`h_ward_segments`](#tbl-h_ward_segments)|病房區段歷程|16h1|
 |[`h_item_stays`](#tbl-h_item_stays)|請求項目與住院歷程|16h1|
 |[`h_procedures`](#tbl-h_procedures)|手術及處置歷程|16h1|
-|[`h_assessments`](#tbl-h_assessments)|臨床評估歷程|16h1|
-|[`h_assessment_results`](#tbl-h_assessment_results)|量測結果歷程|16h2|
 |[`h_expense_documents`](#tbl-h_expense_documents)|費用憑證歷程|16h2|
 |[`h_expense_lines`](#tbl-h_expense_lines)|費用明細歷程|16h2|
 |[`h_expense_encounters`](#tbl-h_expense_encounters)|費用分攤與就醫歷程|16h2|
@@ -5889,9 +5681,7 @@ erDiagram
 |[`benefit_eligibility_assessments`](#tbl-benefit_eligibility_assessments)|保險給付要件認定|18|
 |[`assessment_relations`](#tbl-assessment_relations)|認定前後關係|18|
 |[`assessment_evidence`](#tbl-assessment_evidence)|給付要件認定憑據|18|
-|[`assessment_diagnoses`](#tbl-assessment_diagnoses)|採信診斷|18|
 |[`assessment_procedures`](#tbl-assessment_procedures)|採信手術|18|
-|[`assessment_observations`](#tbl-assessment_observations)|採信量測|18|
 |[`benefit_event_groups`](#tbl-benefit_event_groups)|給付事件認定群組|18a|
 |[`benefit_event_encounters`](#tbl-benefit_event_encounters)|群組就醫明細|18a|
 |[`benefit_event_incidents`](#tbl-benefit_event_incidents)|群組事故明細|18a|
@@ -5954,10 +5744,7 @@ erDiagram
 |[`notice_routes`](#tbl-notice_routes)|決定通知途徑|21n|
 |[`claim_decisions`](#tbl-claim_decisions)|理賠決定|22|
 |[`decision_evidence`](#tbl-decision_evidence)|理賠決定憑據|22|
-|[`decision_deaths`](#tbl-decision_deaths)|核賠採用身故查證|22|
 |[`decision_causes`](#tbl-decision_causes)|核賠採用事故原因|22|
-|[`decision_findings`](#tbl-decision_findings)|核賠採用失能與長照認定|22|
-|[`decision_survival`](#tbl-decision_survival)|核賠採用生存查證|22|
 |[`decision_losses`](#tbl-decision_losses)|核定損失|22|
 |[`decision_seals`](#tbl-decision_seals)|理賠決定封存|22|
 |[`decision_notices`](#tbl-decision_notices)|理賠決定通知|22|
@@ -5988,8 +5775,6 @@ erDiagram
 |[`mortgage_findings`](#tbl-mortgage_findings)|抵押權保費資格認定|23r|
 |[`mortgage_proofs`](#tbl-mortgage_proofs)|抵押清償繳款證明|23r|
 |[`benefit_installments`](#tbl-benefit_installments)|保險給付期次|24|
-|[`installment_survival`](#tbl-installment_survival)|期次生存查證|24|
-|[`installment_findings`](#tbl-installment_findings)|期次失能與長照認定|24|
 |[`installment_events`](#tbl-installment_events)|期次付款管制|24|
 |[`benefit_allocations`](#tbl-benefit_allocations)|給付權利人分配明細|24|
 |[`benefit_recipient_assignments`](#tbl-benefit_recipient_assignments)|給付受領指定|24r|
@@ -9040,111 +8825,65 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 <a id="dict-14"></a>
 
-### 14　專項查證
+### 14　文件與事實證據
 
-<a id="tbl-death_findings"></a>
+<a id="tbl-fact_types"></a>
 
-#### `death_findings`　身故查證
+#### `fact_types`　事實種類
 
-一次死亡事件的一次查證
+主鍵 `(fact_type_id)`。fact_scheme、fact_version、fact_code 唯一識別事實定義。fact_name 供顯示。result_kind 限 CODE、NUMBER、DATE。代碼指定 result_scheme、result_version。數值指定 unit_scheme、unit_code，可限定 minimum、maximum。啟用醫療時可用 metric_id 對照臨床量表指標。
 
-追加。PK `(incident_party_id, checked_at)`
+<a id="tbl-fact_source_types"></a>
 
-|欄位|型別|必填|用途|風險|
-|---|---|---|---|---|
-|`incident_party_id` PK FK|`uuid`|是|身故當事人|定位特定死者及其死亡事件|
-|`checked_at` PK|`timestamptz`|是|查證時點|區分通報、確認及日後撤銷|
-|`finding_code`|`text`|是|查證結果|分辨未確認、死亡證明、宣告死亡與撤銷|
+#### `fact_source_types`　適用文件類型
 
-- `(incident_party_id)` → `incident_parties(incident_party_id)`
+主鍵 `(fact_type_id, type_scheme, type_version, type_code)`。每列授權一種文件版本支持一種事實。未登錄或版次不同均拒絕。
 
-<a id="tbl-death_finding_evidence"></a>
+<a id="tbl-fact_codes"></a>
 
-#### `death_finding_evidence`　身故查證憑據
+#### `fact_codes`　結果代碼
 
-一筆身故查證引用的一份憑據
+主鍵 `(result_scheme, result_version, result_code)`。result_name 供顯示。同碼跨版本可有不同名稱。
 
-追加。PK `(incident_party_id, checked_at, evidence_id)`
+<a id="tbl-fact_series"></a>
 
-|欄位|型別|必填|用途|風險|
-|---|---|---|---|---|
-|`incident_party_id` PK FK|`uuid`|是|身故當事人|避免將同一事故不同人的文件混用|
-|`checked_at` PK FK|`timestamptz`|是|查證時點|隔離初次通報與後續確認所採用的版本|
-|`evidence_id` PK FK|`uuid`|是|憑據鍵|當次查證實際引用的證明或通報|
+#### `fact_series`　事實與對象
 
-- `(evidence_id)` → `evidence_records(evidence_id)`
-- `(incident_party_id, checked_at)` → `death_findings(incident_party_id, checked_at)`
+主鍵 `(fact_id)`。fact_type_id 指向定義。incident_party_id、party_id、subject_id 恰選一個。啟用醫療後可用 care_encounter_id 連到同一事故關係人的就醫紀錄。
 
-<a id="tbl-functional_findings"></a>
+<a id="tbl-fact_versions"></a>
 
-#### `functional_findings`　失能及長照認定
+#### `fact_versions`　事實版本
 
-一次失能或照護狀態的事實認定。複合外鍵 `(criterion_ref,result_code)` 引用 `product.criterion_outcomes`，顯示時按完整鍵取 `result_name`。
+主鍵 `(fact_version_id)`。另有候選鍵 (fact_id, recorded_at)。effective_on 是該事實適用日。state_code 為 ASSERTED 時依定義恰填 result_code、measurement、observed_on 之一。WITHDRAWN 三欄留空。
 
-追加。PK `(finding_id)`
+<a id="tbl-fact_sources"></a>
 
-|欄位|型別|必填|用途|風險|
-|---|---|---|---|---|
-|`finding_id` PK|`uuid`|是|認定鍵|同一事件可多次複查或按多項標準判定|
-|`incident_party_id` FK|`uuid`|是|事件鍵|取得失能或照護對象|
-|`criterion_ref`|`text`|是|版本化判準|區分失能項別、工作能力與照護條件|
-|`result_code`|`text`|是|認定結果|記錄等級或是否符合該判準|
-|`effective_on`|`date`|是|狀態生效日|界定失能固定或照護起算時點|
+#### `fact_sources`　版本來源
 
-- `(incident_party_id)` → `incident_parties(incident_party_id)`
+主鍵 `(fact_version_id, evidence_id)`。每個版本至少引用一份已收到的原件版本。一份公證書或報告能支持多項事實。
 
-<a id="tbl-functional_finding_evidence"></a>
+<a id="tbl-assessment_facts"></a>
 
-#### `functional_finding_evidence`　失能及長照認定憑據
+#### `assessment_facts`　條款評估採信
 
-一筆功能認定引用的一份憑據
+主鍵 `(determination_id, fact_version_id)`。條款要件採信的事實版本。條款結論與文件內容分開。
 
-追加。PK `(finding_id, evidence_id)`
+<a id="tbl-decision_facts"></a>
 
-|欄位|型別|必填|用途|風險|
-|---|---|---|---|---|
-|`finding_id` PK FK|`uuid`|是|認定鍵|分開保存各次複評的採信依據|
-|`evidence_id` PK FK|`uuid`|是|憑據鍵|判定失能或照護狀態的依據|
+#### `decision_facts`　核賠採信
 
-- `(finding_id)` → `functional_findings(finding_id)`
-- `(evidence_id)` → `evidence_records(evidence_id)`
+主鍵 `(decision_id, fact_version_id)`。basis_role 區分 CURRENT 與 PRIOR，既往事實僅供比較。
 
-<a id="tbl-survival_checks"></a>
+<a id="tbl-installment_facts"></a>
 
-#### `survival_checks`　生存查證
+#### `installment_facts`　期款採信
 
-一人於一個基準日的一次生存查核
-
-追加。PK `(check_id)`
-
-|欄位|型別|必填|用途|風險|
-|---|---|---|---|---|
-|`check_id` PK|`uuid`|是|查核鍵|同日可有多份查證與更正|
-|`party_id` FK|`uuid`|是|查核對象|區分被保險人與年金受領人|
-|`as_of_date`|`date`|是|生存基準日|核對滿期、生存金或年金到期條件|
-|`result_code`|`text`|是|查核結論|未能證實時禁止視為生存|
-
-- `(party_id)` → `persons(party_id)`
-
-<a id="tbl-survival_check_evidence"></a>
-
-#### `survival_check_evidence`　生存查證憑據
-
-一筆生存查核引用的一份憑據
-
-追加。PK `(check_id, evidence_id)`
-
-|欄位|型別|必填|用途|風險|
-|---|---|---|---|---|
-|`check_id` PK FK|`uuid`|是|查核鍵|區別不同期次採用的生存證明|
-|`evidence_id` PK FK|`uuid`|是|憑據鍵|認定生存狀態的憑據|
-
-- `(check_id)` → `survival_checks(check_id)`
-- `(evidence_id)` → `evidence_records(evidence_id)`
+主鍵 `(installment_id, fact_version_id)`。按期款權利日與分配決定時點核對。來源須已列入理算或分配證據。
 
 <a id="dict-15"></a>
 
-### 15　診療及臨床事實
+### 15　就醫、處置與指標
 
 <a id="tbl-medical_encounters"></a>
 
@@ -9158,7 +8897,7 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 |---|---|---|---|---|
 |`encounter_id` PK|`uuid`|是|就醫鍵|區分同一事故的多次就醫|
 |`incident_party_id` FK|`uuid`|是|事故鍵|定位該次就醫的原因事件|
-|`encounter_type`|`text`|是|就醫類別|分辨住院、急診、門診或其他情境|
+|`encounter_type`|`text`|是|就醫類別|住院、急診、門診或其他情境。獸醫 VETERINARY 須同時啟用醫療與財損，並附受診標的證據|
 |`facility_ref`|`text`|否|院所參照|需核實院所資格時連到院所名錄|
 |`started_on`|`date`|是|就醫起日|判斷起算日|
 |`ended_on`|`date`|否|就醫迄日|計算已結束的期間，在院或待證時留空|
@@ -9202,74 +8941,6 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 - `(item_id)` → `submission_items(item_id)`
 - `(encounter_id)` → `medical_encounters(encounter_id)`
 
-<a id="tbl-diagnoses"></a>
-
-#### `diagnoses`　診斷
-
-一名事故關係人的一項確診
-
-追加。PK `(incident_party_id, diagnosis_scheme, diagnosis_version, diagnosis_code, confirmed_on)`
-
-|欄位|型別|必填|用途|風險|
-|---|---|---|---|---|
-|`incident_party_id` PK FK|`uuid`|是|事故鍵|指明診斷屬於哪一事件|
-|`diagnosis_scheme` PK|`text`|是|代碼表識別|界定碼值適用範圍|
-|`diagnosis_version` PK|`text`|是|代碼表版本|區分相同碼值的不同版本|
-|`diagnosis_code` PK|`text`|是|診斷碼|對照條款承保疾病|
-|`confirmed_on` PK|`date`|是|確診日|核對等待期及判定首次確診|
-
-- `(incident_party_id)` → `incident_parties(incident_party_id)`
-
-<a id="tbl-diagnosis_evidence"></a>
-
-#### `diagnosis_evidence`　診斷憑據
-
-一筆確診紀錄引用的一份憑據
-
-追加。PK `(incident_party_id, diagnosis_scheme, diagnosis_version, diagnosis_code, confirmed_on, evidence_id)`
-
-|欄位|型別|必填|用途|風險|
-|---|---|---|---|---|
-|`incident_party_id` PK FK|`uuid`|是|事故關係人鍵|同一事件可能有多名傷者|
-|`diagnosis_scheme` PK FK|`text`|是|代碼表識別|界定碼值適用範圍|
-|`diagnosis_version` PK FK|`text`|是|代碼表版本|區分相同碼值的不同版本|
-|`diagnosis_code` PK FK|`text`|是|診斷碼|限定文件支持的疾病項目|
-|`confirmed_on` PK FK|`date`|是|確診日|區分同一疾病不同日期的診斷|
-|`evidence_id` PK FK|`uuid`|是|憑據鍵|支持該項確診的診斷書或檢驗報告|
-
-- `(evidence_id)` → `evidence_records(evidence_id)`
-- `(incident_party_id, diagnosis_scheme, diagnosis_version, diagnosis_code, confirmed_on)` → `diagnoses(incident_party_id, diagnosis_scheme, diagnosis_version, diagnosis_code, confirmed_on)`
-
-<a id="tbl-diagnosis_versions"></a>
-
-#### `diagnosis_versions`　診斷版本
-
-同一來源診斷的聲明、更正或撤銷版本
-
-|欄位|型別|必填|必要性|
-|---|---|---|---|
-|`care_encounter_id`|`uuid`|否|受診就醫鍵，物件型核付須連到所採獸醫就醫|
-|`fact_version_id`|uuid|是|固定當時採信的診斷版本|
-|`fact_ref`|text|是|同一診斷歷次更正共用來源鍵|
-|`incident_party_id`|uuid|是|定位事故關係人|
-|`diagnosis_scheme`|text|是|代碼表識別|
-|`diagnosis_version`|text|是|代碼表版本|
-|`diagnosis_code`|text|是|回查當時醫療診斷|
-|`confirmed_on`|date|是|定位確診日期|
-|`recorded_at`|timestamptz|是|限制可採用的知悉時點|
-|`state_code`|text|是|區分有效聲明與撤回|
-
-<a id="tbl-diagnosis_sources"></a>
-
-#### `diagnosis_sources`　診斷版本來源
-
-支持某版診斷的一份原件
-
-|欄位|型別|必填|必要性|
-|---|---|---|---|
-|`fact_version_id`|uuid|是|固定當時採信的診斷版本|
-|`evidence_id`|uuid|是|連回不可變原件或判斷紀錄|
-
 <a id="tbl-procedures"></a>
 
 #### `procedures`　手術及處置
@@ -9290,24 +8961,6 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 - `(incident_party_id)` → `incident_parties(incident_party_id)`
 
-<a id="tbl-assessments"></a>
-
-#### `assessments`　臨床評估
-
-一次臨床評估
-
-現況由 [`h_assessments`](#tbl-h_assessments) 投影，只許直接遞增更新鎖。PK `(assessment_id)`
-
-|欄位|型別|必填|用途|風險|
-|---|---|---|---|---|
-|`care_encounter_id`|`uuid`|否|受診就醫鍵，物件型核付須連到所採獸醫就醫|
-|`assessment_id` PK|`uuid`|是|評估鍵|同日重測仍需區別|
-|`incident_party_id` FK|`uuid`|是|事故鍵|確認被評估人及事件|
-|`assessed_on`|`date`|是|評估日|判斷結果適用時點|
-|`lock_version`|`bigint`|是|更新鎖版次，初值 1|避免舊值覆寫|
-
-- `(incident_party_id)` → `incident_parties(incident_party_id)`
-
 <a id="tbl-assessment_metrics"></a>
 
 #### `assessment_metrics`　量表指標
@@ -9318,31 +8971,11 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 |欄位|型別|必填|用途|風險|
 |---|---|---|---|---|
+|`metric_id` UK|`uuid`|是|上游指標識別|對照數值事實定義|
 |`instrument_scheme` PK|`text`|是|代碼表識別|界定碼值適用範圍|
 |`instrument_code` PK|`text`|是|量表碼|辨別採用哪一套量表|
 |`version_code` PK|`text`|是|版次|避免不同計分規則混用|
 |`metric_code` PK|`text`|是|指標碼|區分各分項與報告總分|
-
-<a id="tbl-assessment_results"></a>
-
-#### `assessment_results`　量測結果
-
-一次評估的一項量測結果
-
-現況由 [`h_assessment_results`](#tbl-h_assessment_results) 投影，只許直接遞增更新鎖。PK `(assessment_id, instrument_scheme, instrument_code, version_code, metric_code)`
-
-|欄位|型別|必填|用途|風險|
-|---|---|---|---|---|
-|`assessment_id` PK FK|`uuid`|是|評估鍵|同次評估可有多項量測|
-|`instrument_scheme` PK FK|`text`|是|代碼表識別|界定碼值適用範圍|
-|`instrument_code` PK FK|`text`|是|量表碼|同一次評估可使用不同量表|
-|`version_code` PK FK|`text`|是|版次|指向當時適用的計分版本|
-|`metric_code` PK FK|`text`|是|指標碼|辨認這筆數值對應的量測項目|
-|`measurement`|`numeric(16,6)`|是|實測數值|保留報告所載分數供核定|
-|`lock_version`|`bigint`|是|更新鎖版次，初值 1|避免舊值覆寫|
-
-- `(assessment_id)` → `assessments(assessment_id)`
-- `(instrument_scheme, instrument_code, version_code, metric_code)` → `assessment_metrics(instrument_scheme, instrument_code, version_code, metric_code)`
 
 <a id="dict-15a"></a>
 
@@ -9602,41 +9235,11 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 |`procedure_code`|`text`|是|處置碼|—|
 |`performed_on`|`date`|是|實施日|—|
 
-<a id="tbl-h_assessments"></a>
-
-#### `h_assessments`　臨床評估歷程
-
-保存 assessments 每次完整事實。 僅新增。鍵 (change_id)。
-
-|欄位|型別|必填|用途|參照|
-|---|---|---|---|---|
-|`care_encounter_id`|`uuid`|否|受診就醫鍵，物件型核付須連到所採獸醫就醫|
-|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
-|`assessment_id`|`uuid`|是|評估鍵|—|
-|`incident_party_id`|`uuid`|是|事故鍵|incident_parties.incident_party_id|
-|`assessed_on`|`date`|是|評估日|—|
-
 <a id="dict-16h2"></a>
 
 ### 16h2　費用與就醫關聯歷程
 
 BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
-
-<a id="tbl-h_assessment_results"></a>
-
-#### `h_assessment_results`　量測結果歷程
-
-保存 assessment_results 每次完整事實。 僅新增。鍵 (change_id)。
-
-|欄位|型別|必填|用途|參照|
-|---|---|---|---|---|
-|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
-|`assessment_id`|`uuid`|是|評估鍵|assessments.assessment_id|
-|`instrument_scheme`|`text`|是|代碼表識別|界定碼值適用範圍|
-|`instrument_code`|`text`|是|量表碼|assessment_metrics.instrument_code|
-|`version_code`|`text`|是|版次|assessment_metrics.version_code|
-|`metric_code`|`text`|是|指標碼|assessment_metrics.metric_code|
-|`measurement`|`numeric(16,6)`|是|實測數值|—|
 
 <a id="tbl-h_expense_documents"></a>
 
@@ -9874,17 +9477,6 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 |`determination_id`|uuid|是|引用認定版本|
 |`evidence_id`|uuid|是|憑據版本，保留原件來源|
 
-<a id="tbl-assessment_diagnoses"></a>
-
-#### `assessment_diagnoses`　採信診斷
-
-給付要件認定採信的一個診斷版本
-
-|欄位|型別|必填|必要性|
-|---|---|---|---|
-|`determination_id`|uuid|是|引用條款認定|
-|`fact_version_id`|uuid|是|固定當時採信的診斷版本|
-
 <a id="tbl-assessment_procedures"></a>
 
 #### `assessment_procedures`　採信手術
@@ -9895,21 +9487,6 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 |---|---|---|---|
 |`determination_id`|uuid|是|引用認定版本|
 |`procedure_id`|uuid|是|區分同次事故多次手術|
-
-<a id="tbl-assessment_observations"></a>
-
-#### `assessment_observations`　採信量測
-
-給付要件認定引用的一筆量測
-
-|欄位|型別|必填|必要性|
-|---|---|---|---|
-|`determination_id`|uuid|是|引用認定版本|
-|`assessment_id`|uuid|是|原量測紀錄|
-|`instrument_scheme`|text|是|代碼表識別|
-|`instrument_code`|text|是|量表|
-|`version_code`|text|是|量表版本|
-|`metric_code`|text|是|量測項目|
 
 <a id="dict-18a"></a>
 
@@ -11042,23 +10619,6 @@ BR-60　逐次記錄通道及實際發送時刻。
 - `(decision_id)` → `claim_decisions(decision_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
 
-<a id="tbl-decision_deaths"></a>
-
-#### `decision_deaths`　核賠採用身故查證
-
-一次裁定採用的特定身故查證版本
-
-追加。PK `(decision_id)`
-
-|欄位|型別|必填|用途|風險|
-|---|---|---|---|---|
-|`decision_id` PK FK|`uuid`|是|理賠決定鍵|保留當次身故金裁定依據|
-|`incident_party_id` FK|`uuid`|是|身故當事人|同一事故分開核定各人的身故|
-|`checked_at` FK|`timestamptz`|是|查證時點|鎖定所採用的查證結論|
-
-- `(decision_id)` → `claim_decisions(decision_id)`
-- `(incident_party_id, checked_at)` → `death_findings(incident_party_id, checked_at)`
-
 <a id="tbl-decision_causes"></a>
 
 #### `decision_causes`　核賠採用事故原因
@@ -11078,39 +10638,6 @@ BR-60　逐次記錄通道及實際發送時刻。
 
 - `(decision_id)` → `claim_decisions(decision_id)`
 - `(revision_id, cause_scheme, cause_version, cause_code)` → `revision_causes(revision_id, cause_scheme, cause_version, cause_code)`
-
-<a id="tbl-decision_findings"></a>
-
-#### `decision_findings`　核賠採用失能與長照認定
-
-一次核定採用的一項失能或長照認定
-
-追加。PK `(decision_id, finding_id)`
-
-|欄位|型別|必填|用途|風險|
-|---|---|---|---|---|
-|`decision_id` PK FK|`uuid`|是|理賠決定鍵|保留當次適用的判斷版本|
-|`finding_id` PK FK|`uuid`|是|認定鍵|區分前次失能與此次加重|
-|`basis_role`|`text`|是|採用方式|標明本次依據或既往扣除基準|
-
-- `(decision_id)` → `claim_decisions(decision_id)`
-- `(finding_id)` → `functional_findings(finding_id)`
-
-<a id="tbl-decision_survival"></a>
-
-#### `decision_survival`　核賠採用生存查證
-
-一次核定採用的生存查核
-
-追加。PK `(decision_id)`
-
-|欄位|型別|必填|用途|風險|
-|---|---|---|---|---|
-|`decision_id` PK FK|`uuid`|是|理賠決定鍵|保留核准或拒賠時的生存依據|
-|`check_id` FK|`uuid`|是|查核鍵|多次查核只引用本次採信的紀錄|
-
-- `(decision_id)` → `claim_decisions(decision_id)`
-- `(check_id)` → `survival_checks(check_id)`
 
 <a id="tbl-decision_losses"></a>
 
@@ -11676,38 +11203,6 @@ BR-60　逐次記錄通道及實際發送時刻。
 |`obligation_id`|`uuid`|是|給付義務鍵|區分同日義務及跨版改判|
 
 - `(benefit_id)` → `awarded_benefits(benefit_id)`
-
-<a id="tbl-installment_survival"></a>
-
-#### `installment_survival`　期次生存查證
-
-一期付款採用的生存證明
-
-追加。PK `(installment_id, check_id)`
-
-|欄位|型別|必填|用途|風險|
-|---|---|---|---|---|
-|`installment_id` PK FK|`uuid`|是|應付鍵|界定查證適用期次|
-|`check_id` PK FK|`uuid`|是|生存查核|按期確認生存年金受領資格|
-
-- `(installment_id)` → `benefit_installments(installment_id)`
-- `(check_id)` → `survival_checks(check_id)`
-
-<a id="tbl-installment_findings"></a>
-
-#### `installment_findings`　期次失能與長照認定
-
-一期付款採用的持續失能或長照認定
-
-追加。PK `(installment_id, finding_id)`
-
-|欄位|型別|必填|用途|風險|
-|---|---|---|---|---|
-|`installment_id` PK FK|`uuid`|是|應付鍵|定位當期查驗結果|
-|`finding_id` PK FK|`uuid`|是|功能認定|支持多項照護或工作能力查驗|
-
-- `(installment_id)` → `benefit_installments(installment_id)`
-- `(finding_id)` → `functional_findings(finding_id)`
 
 <a id="tbl-installment_events"></a>
 
@@ -13021,34 +12516,31 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 <a id="nf-14"></a>
 
-### 14　專項查證
+### 14　文件與事實證據
 
-|表名|候選鍵|非主屬性|規則與 3NF|
-|---|---|---|---|
-|`death_findings`　身故查證|(incident_party_id, checked_at)|finding_code|BR-03 符合|
-|`death_finding_evidence`　身故查證憑據|(incident_party_id, checked_at, evidence_id)|全為主屬性|BR-10 符合|
-|`functional_findings`　失能及長照認定|(finding_id)|incident_party_id, criterion_ref, result_code, effective_on|BR-03 符合|
-|`functional_finding_evidence`　失能及長照認定憑據|(finding_id, evidence_id)|全為主屬性|BR-10 符合|
-|`survival_checks`　生存查證|(check_id)|party_id, as_of_date, result_code|BR-03 符合|
-|`survival_check_evidence`　生存查證憑據|(check_id, evidence_id)|全為主屬性|BR-10 符合|
+|表名|主鍵|相依與限制|
+|---|---|---|
+|[`fact_types`](#tbl-fact_types)|(fact_type_id)|fact_scheme、fact_version、fact_code 唯一識別事實定義|
+|[`fact_source_types`](#tbl-fact_source_types)|(fact_type_id, type_scheme, type_version, type_code)|每列授權一種文件版本支持一種事實|
+|[`fact_codes`](#tbl-fact_codes)|(result_scheme, result_version, result_code)|result_name 供顯示|
+|[`fact_series`](#tbl-fact_series)|(fact_id)|fact_type_id 指向定義|
+|[`fact_versions`](#tbl-fact_versions)|(fact_version_id)|另有候選鍵 (fact_id, recorded_at)|
+|[`fact_sources`](#tbl-fact_sources)|(fact_version_id, evidence_id)|每個版本至少引用一份已收到的原件版本|
+|[`assessment_facts`](#tbl-assessment_facts)|(determination_id, fact_version_id)|條款要件採信的事實版本|
+|[`decision_facts`](#tbl-decision_facts)|(decision_id, fact_version_id)|basis_role 區分 CURRENT 與 PRIOR，既往事實僅供比較|
+|[`installment_facts`](#tbl-installment_facts)|(installment_id, fact_version_id)|按期款權利日與分配決定時點核對|
 
 <a id="nf-15"></a>
 
-### 15　診療及臨床事實
+### 15　就醫、處置與指標
 
 |表名|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
 |`medical_encounters`　就醫紀錄|(encounter_id)|incident_party_id, encounter_type, facility_ref, started_on, ended_on, lock_version|BR-04 符合|
 |`ward_segments`　病房區段|(encounter_id, started_at)|ended_at, ward_scheme, ward_version, ward_code, lock_version|BR-04 符合|
 |`item_stays`　請求項目與住院|(item_id, encounter_id)|全為主屬性|BR-04 符合|
-|`diagnoses`　診斷|(incident_party_id, diagnosis_scheme, diagnosis_version, diagnosis_code, confirmed_on)|全為主屬性|BR-04 符合|
-|`diagnosis_evidence`　診斷憑據|(incident_party_id, diagnosis_scheme, diagnosis_version, diagnosis_code, confirmed_on, evidence_id)|全為主屬性|BR-10 符合|
-|`diagnosis_versions`　診斷版本|(fact_version_id) 或 (fact_ref,recorded_at)|incident_party_id, diagnosis_scheme, diagnosis_version, diagnosis_code, confirmed_on, state_code, care_encounter_id|通過¹|
-|`diagnosis_sources`　診斷版本來源|(fact_version_id,evidence_id)|全為主屬性|通過¹|
 |`procedures`　手術及處置|(procedure_id)|incident_party_id, procedure_scheme, procedure_version, procedure_code, performed_on, lock_version|BR-04 符合|
-|`assessments`　臨床評估|(assessment_id)|incident_party_id, assessed_on, lock_version, care_encounter_id|BR-04 符合|
-|`assessment_metrics`　量表指標|(instrument_scheme, instrument_code, version_code, metric_code)|全為主屬性|BR-04 符合|
-|`assessment_results`　量測結果|(assessment_id, instrument_scheme, instrument_code, version_code, metric_code)|measurement, lock_version|BR-04 符合|
+|`assessment_metrics`　量表指標|(instrument_scheme, instrument_code, version_code, metric_code) 或 (metric_id)|全為主屬性|BR-04 符合|
 
 <a id="nf-15a"></a>
 
@@ -13094,7 +12586,6 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |`h_ward_segments`　病房區段歷程|(change_id)|encounter_id, started_at, ended_at, ward_scheme, ward_version, ward_code|符合 3NF|
 |`h_item_stays`　請求項目與住院歷程|(change_id)|item_id, encounter_id|符合 3NF|
 |`h_procedures`　手術及處置歷程|(change_id)|procedure_id, incident_party_id, procedure_scheme, procedure_version, procedure_code, performed_on|符合 3NF|
-|`h_assessments`　臨床評估歷程|(change_id)|assessment_id, incident_party_id, assessed_on, care_encounter_id|符合 3NF|
 
 <a id="nf-16h2"></a>
 
@@ -13102,7 +12593,6 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |表名|候選鍵|非主屬性|結論|
 |---|---|---|---|
-|`h_assessment_results`　量測結果歷程|(change_id)|assessment_id, instrument_scheme, instrument_code, version_code, metric_code, measurement|符合 3NF|
 |[`h_expense_documents`　費用憑證歷程](#tbl-h_expense_documents)|(change_id)|receipt_ref, issuer_party_id, issued_on, currency_code, external_key|BR-82 各非鍵欄位依賴全鍵|
 |[`h_expense_lines`　費用明細歷程](#tbl-h_expense_lines)|(change_id)|receipt_ref, line_no, expense_scheme, expense_version, expense_code, line_amount|BR-82 各非鍵欄位依賴全鍵|
 |[`h_expense_encounters`　費用分攤與就醫歷程](#tbl-h_expense_encounters)|(change_id)|receipt_ref, line_no, split_no, encounter_id|BR-82 各非鍵欄位依賴全鍵|
@@ -13131,9 +12621,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |`benefit_eligibility_assessments`　保險給付要件認定|(determination_id)|assessment_case_id, effective_on, result_code, assessed_at, assessor_ref|BR-29 符合|
 |`assessment_relations`　認定前後關係|(previous_id,replacement_id)|relation_type, reason_code|BR-29 符合|
 |`assessment_evidence`　給付要件認定憑據|(determination_id,evidence_id)|全為主屬性|通過¹|
-|`assessment_diagnoses`　採信診斷|(determination_id,fact_version_id)|全為主屬性|通過¹|
 |`assessment_procedures`　採信手術|(determination_id,procedure_id)|全為主屬性|通過¹|
-|`assessment_observations`　採信量測|(determination_id,assessment_id,instrument_scheme, instrument_code,version_code,metric_code)|全為主屬性|通過¹|
 
 <a id="nf-18a"></a>
 
@@ -13319,10 +12807,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |---|---|---|---|
 |`claim_decisions`　理賠決定|(decision_id)、(run_id)|cash_entitlement, prior_decision_id, decided_at, decision_code, reason_code, reviewer_ref|BR-05 符合|
 |`decision_evidence`　理賠決定憑據|(decision_id, evidence_id)|weight_code, reason_code|BR-10 符合|
-|`decision_deaths`　核賠採用身故查證|(decision_id)|incident_party_id, checked_at|BR-06 符合|
 |`decision_causes`　核賠採用事故原因|(decision_id, revision_id, cause_scheme, cause_version, cause_code)|finding_code|BR-06 符合|
-|`decision_findings`　核賠採用失能與長照認定|(decision_id, finding_id)|basis_role|BR-06 符合|
-|`decision_survival`　核賠採用生存查證|(decision_id)|check_id|BR-06 符合|
 |`decision_losses`　核定損失|(decision_id, loss_id)|assessed_amount, liability_mode|BR-08 符合|
 |`decision_seals`　理賠決定封存|(decision_id)|sealed_at|BR-18 符合|
 |`decision_notices`　理賠決定通知|(decision_id, recipient_id, evidence_id)|全為主屬性|BR-21 符合|
@@ -13424,8 +12909,6 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |表名|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
 |`benefit_installments`　保險給付期次|(installment_id)、(benefit_id, installment_no)|due_on, approved_amount, entitlement_on, obligation_id|BR-07 符合|
-|`installment_survival`　期次生存查證|(installment_id, check_id)|全為主屬性|BR-07 符合|
-|`installment_findings`　期次失能與長照認定|(installment_id, finding_id)|全為主屬性|BR-07 符合|
 |`installment_events`　期次付款管制|(installment_id, event_no)|state_code, evidence_id|BR-21 符合|
 |`benefit_allocations`　給付權利人分配明細|(allocation_id)、(installment_id, beneficiary_id)|principal|BR-07 符合|
 |`settlement_adjustments`　給付結算調整|(allocation_id, adjustment_ref)|adjustment_code, amount|BR-07 符合|
@@ -13638,18 +13121,18 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 ### 來源憑據的完整性
 
 - 資料庫以外鍵拒絕不存在的憑據或業務紀錄，以複合主鍵阻擋同一業務紀錄重掛同一份憑據。相同來源版本重送但內容衝突時，服務須停止覆寫並送人工釐清。
-- 身故查證、功能認定、生存查核、成員資格、受益權認定及定損正式完成時，服務須鎖定該筆業務紀錄，核對至少一份可用且適用的憑據。尚待補件可暫無連結。一般外鍵無法保證最少一筆，刪除最後一筆關聯也須攔截。
+- 事實版本至少要有一份已收件且適用的憑據。只收到原件、尚未提取事實時，先登錄 evidence_records。成員資格、受益權及定損另依各流程檢查。
 - 服務須依授權查核文件對象、適用案件、來源可信度、收件時間與是否已撤回。跨案重用不會自動取得原件讀取權。已結案的引用應凍結，補證後新建查證或裁定版本。不得只靠文件數量核准。
-- 靜態驗收應確認前述兩次身故查證各自查出一份及三份來源，E1 只有一筆主檔。以下參數化查詢用兩個鍵精確選取一次查證，供建置後查閱，並非建表步驟。
+- 以下依事實版本查回原件、來源與出具者。
 
 ```sql
 select e.evidence_id, s.source_name, t.type_name, e.source_ref,
        e.version_ref, e.issuer_party_id, e.received_at
-from death_finding_evidence x
-join evidence_records e using (evidence_id)
-join evidence_sources s using (source_code)
-join evidence_types t using (type_scheme, type_version, type_code)
-where x.incident_party_id = $1 and x.checked_at = $2
+from evidence.fact_sources x
+join evidence.evidence_records e using (evidence_id)
+join evidence.evidence_sources s using (source_code)
+join evidence.evidence_types t using (type_scheme, type_version, type_code)
+where x.fact_version_id = $1
 order by e.received_at, e.evidence_id;
 ```
 

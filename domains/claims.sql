@@ -1226,64 +1226,122 @@ create table claim.reserve_reversals (
 );
 --@end
 
-create table claim.death_findings (
- incident_party_id uuid not null,
- checked_at timestamptz not null,
- finding_code text not null,
- primary key (incident_party_id, checked_at),
- foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
- check (btrim(finding_code) <> ''),
- check (finding_code in ('REPORTED','CERTIFIED','DECLARED','REVOKED'))
+-- One fact series fixes the meaning and subject. Evidence identifies the original documents.
+create table evidence.fact_types (
+ fact_type_id uuid primary key default uuidv7(),
+ fact_scheme text not null check (fact_scheme ~ '^[^[:space:]]+$'),
+ fact_version text not null check (fact_version ~ '^[^[:space:]]+$'),
+ fact_code text not null check (fact_code ~ '^[^[:space:]]+$'),
+ fact_name text not null check (fact_name ~ '[^[:space:]]'),
+ result_kind text not null check (result_kind in ('CODE','NUMBER','DATE')),
+ result_scheme text check (result_scheme ~ '^[^[:space:]]+$'),
+ result_version text check (result_version ~ '^[^[:space:]]+$'),
+ unit_scheme text check (unit_scheme ~ '^[^[:space:]]+$'),
+ unit_code text check (unit_code ~ '^[^[:space:]]+$'),
+ minimum numeric check (minimum > '-Infinity' and minimum < 'Infinity'),
+ maximum numeric check (maximum > '-Infinity' and maximum < 'Infinity'),
+ unique (fact_scheme,fact_version,fact_code),
+ check ((result_kind='CODE')=(result_scheme is not null) and (result_kind='CODE')=(result_version is not null)),
+ check ((result_kind='NUMBER')=(unit_scheme is not null) and (result_kind='NUMBER')=(unit_code is not null)),
+ check (result_kind='NUMBER' or (minimum is null and maximum is null)),
+ check (minimum<=maximum)
 );
 
-create table claim.death_finding_evidence (
- incident_party_id uuid not null,
- checked_at timestamptz not null,
- evidence_id uuid not null,
- primary key (incident_party_id, checked_at, evidence_id),
- foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
- foreign key (incident_party_id, checked_at) references death_findings (incident_party_id, checked_at) deferrable initially deferred
+create table evidence.fact_source_types (
+ fact_type_id uuid not null references fact_types,
+ type_scheme text not null,
+ type_version text not null,
+ type_code text not null,
+ primary key (fact_type_id,type_scheme,type_version,type_code),
+ foreign key (type_scheme,type_version,type_code) references evidence_types
 );
 
-create table claim.functional_findings (
- finding_id uuid not null default uuidv7(),
- incident_party_id uuid not null,
- criterion_ref text not null,
- result_code text not null,
- effective_on date not null,
- primary key (finding_id),
- foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
- foreign key (criterion_ref,result_code) references product.criterion_outcomes on delete restrict
+create table evidence.fact_codes (
+ result_scheme text not null check (result_scheme ~ '^[^[:space:]]+$'),
+ result_version text not null check (result_version ~ '^[^[:space:]]+$'),
+ result_code text not null check (result_code collate "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:/+-]*$'),
+ result_name text not null check (result_name ~ '[^[:space:]]'),
+ primary key (result_scheme,result_version,result_code)
 );
 
-create index ix_functional_criterion on claim.functional_findings(criterion_ref,result_code);
-
-create table claim.functional_finding_evidence (
- finding_id uuid not null,
- evidence_id uuid not null,
- primary key (finding_id, evidence_id),
- foreign key (finding_id) references functional_findings (finding_id) on delete restrict,
- foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+create table evidence.fact_series (
+--@if medical
+ care_encounter_id uuid check (care_encounter_id is null or incident_party_id is not null),
+--@end
+ fact_id uuid primary key default uuidv7(),
+ fact_type_id uuid not null references fact_types,
+ incident_party_id uuid references incident_parties,
+ party_id uuid references parties,
+ subject_id uuid references insured_subjects,
+ check (num_nonnulls(incident_party_id,party_id,subject_id)=1)
 );
 
-create table claim.survival_checks (
- check_id uuid not null default uuidv7(),
- party_id uuid not null,
- as_of_date date not null,
- result_code text not null,
- primary key (check_id),
- foreign key (party_id) references persons (party_id) on delete restrict,
- check (btrim(result_code) <> ''),
- check (result_code in ('ALIVE','DECEASED','UNVERIFIED'))
+create table evidence.fact_versions (
+ fact_version_id uuid primary key default uuidv7(),
+ fact_id uuid not null references fact_series,
+ effective_on date not null check (isfinite(effective_on)),
+ recorded_at timestamptz not null check (isfinite(recorded_at)),
+ state_code text not null check (state_code in ('ASSERTED','WITHDRAWN')),
+ result_code text,
+ measurement numeric check (measurement > '-Infinity' and measurement < 'Infinity'),
+ observed_on date check (isfinite(observed_on)),
+ unique (fact_id,recorded_at),
+ check (num_nonnulls(result_code,measurement,observed_on) = (state_code='ASSERTED')::int)
 );
 
-create table claim.survival_check_evidence (
- check_id uuid not null,
- evidence_id uuid not null,
- primary key (check_id, evidence_id),
- foreign key (check_id) references survival_checks (check_id) on delete restrict,
- foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
+-- Insert all sources before the version in the same transaction. No late attachments.
+create table evidence.fact_sources (
+ fact_version_id uuid not null references fact_versions deferrable initially deferred,
+ evidence_id uuid not null references evidence_records,
+ primary key (fact_version_id,evidence_id)
 );
+create index fact_sources_document on fact_sources(evidence_id);
+create index fact_series_incident on fact_series(incident_party_id);
+create index fact_series_party on fact_series(party_id);
+create index fact_series_subject on fact_series(subject_id);
+create index fact_series_type on fact_series(fact_type_id);
+
+create function evidence.validate_fact() returns trigger language plpgsql set search_path from current as $$
+declare t fact_types%rowtype; prior fact_versions%rowtype;
+begin
+ if tg_table_name='fact_sources' then
+  if exists(select from fact_versions where fact_version_id=new.fact_version_id)
+  then raise exception 'Fact sources sealed'; end if;
+  return new;
+ end if;
+ select ft.* into strict t from fact_series f join fact_types ft using(fact_type_id) where f.fact_id=new.fact_id;
+ if not exists(select from fact_sources where fact_version_id=new.fact_version_id)
+  or exists(select from fact_sources join evidence_records using(evidence_id)
+   where fact_version_id=new.fact_version_id and (not isfinite(received_at) or received_at>new.recorded_at))
+ then raise exception 'Missing or premature fact source'; end if;
+ if exists(select from fact_sources s join evidence_records d using(evidence_id)
+   where s.fact_version_id=new.fact_version_id and not exists(
+    select from fact_source_types a where a.fact_type_id=t.fact_type_id
+     and (a.type_scheme,a.type_version,a.type_code)=(d.type_scheme,d.type_version,d.type_code)))
+ then raise exception 'Document type cannot support this fact'; end if;
+ select * into prior from fact_versions where fact_id=new.fact_id order by recorded_at desc limit 1;
+ if prior.recorded_at>=new.recorded_at or (new.state_code='WITHDRAWN' and prior.state_code is distinct from 'ASSERTED')
+ then raise exception 'Invalid fact sequence'; end if;
+ if new.state_code='ASSERTED' and not (
+  (t.result_kind='CODE' and exists(select from fact_codes c where c.result_scheme=t.result_scheme
+   and c.result_version=t.result_version and c.result_code=new.result_code))
+  or (t.result_kind='NUMBER' and new.measurement is not null
+   and (t.minimum is null or new.measurement>=t.minimum) and (t.maximum is null or new.measurement<=t.maximum))
+  or (t.result_kind='DATE' and new.observed_on is not null))
+ then raise exception 'Invalid fact result'; end if;
+ return new;
+end;
+$$;
+create trigger validate_fact before insert on fact_sources for each row execute function evidence.validate_fact();
+create trigger validate_fact before insert on fact_versions for each row execute function evidence.validate_fact();
+
+-- The latest known correction replaces the whole assertion, including its effective date.
+create function evidence.as_of(p_fact uuid, p_day date, p_known timestamptz)
+returns setof evidence.fact_versions language sql stable set search_path from current as $$
+ select v.* from (select * from fact_versions where fact_id=p_fact and recorded_at<=p_known
+   order by recorded_at desc limit 1) v
+ where v.state_code='ASSERTED' and v.effective_on<=p_day
+$$;
 
 --@if medical
 -- @module medical
@@ -1298,7 +1356,8 @@ create table medical.medical_encounters (
  primary key (encounter_id),
  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
  check (btrim(encounter_type) <> ''),
- check (encounter_type in ('INPATIENT','EMERGENCY','OUTPATIENT','OTHER')),
+ check (encounter_type in ('INPATIENT','EMERGENCY','OUTPATIENT','OTHER')
+        or (encounter_type='VETERINARY' and 'loss'=any(array[@capabilities]::text[]))),
  check (btrim(facility_ref) <> ''),
  check (ended_on >= started_on),
  check (lock_version >= 1)
@@ -1327,54 +1386,6 @@ create table medical.item_stays (
  foreign key (encounter_id) references medical_encounters (encounter_id) on delete restrict
 );
 -- @module medical
-create table medical.diagnoses (
- incident_party_id uuid not null,
- diagnosis_scheme text not null check (diagnosis_scheme ~ '^[^[:space:]]+$'),
- diagnosis_version text not null check (diagnosis_version ~ '^[^[:space:]]+$'),
- diagnosis_code text not null,
- confirmed_on date not null,
- primary key (incident_party_id, diagnosis_scheme, diagnosis_version, diagnosis_code, confirmed_on),
- foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
- check (diagnosis_code ~ '^[^[:space:]](.*[^[:space:]])?$')
-);
--- @module medical
-create table medical.diagnosis_evidence (
- incident_party_id uuid not null,
- diagnosis_scheme text not null check (diagnosis_scheme ~ '^[^[:space:]]+$'),
- diagnosis_version text not null check (diagnosis_version ~ '^[^[:space:]]+$'),
- diagnosis_code text not null,
- confirmed_on date not null,
- evidence_id uuid not null,
- primary key (incident_party_id, diagnosis_scheme, diagnosis_version, diagnosis_code, confirmed_on, evidence_id),
- foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
- foreign key (incident_party_id, diagnosis_scheme, diagnosis_version, diagnosis_code, confirmed_on) references diagnoses (incident_party_id, diagnosis_scheme, diagnosis_version, diagnosis_code, confirmed_on) on delete restrict,
- check (diagnosis_code ~ '^[^[:space:]](.*[^[:space:]])?$')
-);
--- @module medical
-create table medical.diagnosis_versions (
- care_encounter_id uuid references medical_encounters (encounter_id),
- fact_version_id uuid not null default uuidv7(),
- fact_ref text not null check (btrim(fact_ref)<>''),
- incident_party_id uuid not null,
- diagnosis_scheme text not null check (diagnosis_scheme ~ '^[^[:space:]]+$'),
- diagnosis_version text not null check (diagnosis_version ~ '^[^[:space:]]+$'),
- diagnosis_code text not null,
- confirmed_on date not null,
- recorded_at timestamptz not null,
- state_code text not null check (state_code in ('ASSERTED','WITHDRAWN')),
- primary key (fact_version_id),
- unique (fact_ref,recorded_at),
- foreign key (incident_party_id,diagnosis_scheme, diagnosis_version, diagnosis_code,confirmed_on) references diagnoses (incident_party_id,diagnosis_scheme, diagnosis_version, diagnosis_code,confirmed_on) on delete restrict
-);
--- @module medical
-create table medical.diagnosis_sources (
- fact_version_id uuid not null,
- evidence_id uuid not null,
- primary key (fact_version_id,evidence_id),
- foreign key (fact_version_id) references diagnosis_versions (fact_version_id) on delete restrict,
- foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
-);
--- @module medical
 create table medical.procedures (
  procedure_id uuid not null default uuidv7(),
  incident_party_id uuid not null,
@@ -1389,18 +1400,8 @@ create table medical.procedures (
  check (lock_version >= 1)
 );
 -- @module medical
-create table medical.assessments (
- care_encounter_id uuid references medical_encounters (encounter_id),
- assessment_id uuid not null default uuidv7(),
- incident_party_id uuid not null,
- assessed_on date not null,
- lock_version bigint not null default 1,
- primary key (assessment_id),
- foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
- check (lock_version >= 1)
-);
--- @module medical
 create table medical.assessment_metrics (
+ metric_id uuid not null unique,
  instrument_scheme text not null check (instrument_scheme ~ '^[^[:space:]]+$'),
  instrument_code text not null,
  version_code text not null,
@@ -1410,24 +1411,11 @@ create table medical.assessment_metrics (
  check (btrim(version_code) <> ''),
  check (btrim(metric_code) <> '')
 );
--- @module medical
-create table medical.assessment_results (
- assessment_id uuid not null,
- instrument_scheme text not null check (instrument_scheme ~ '^[^[:space:]]+$'),
- instrument_code text not null,
- version_code text not null,
- metric_code text not null,
- measurement numeric(16,6) not null,
- lock_version bigint not null default 1,
- primary key (assessment_id, instrument_scheme, instrument_code, version_code, metric_code),
- foreign key (assessment_id) references assessments (assessment_id) on delete restrict,
- foreign key (instrument_scheme, instrument_code, version_code, metric_code) references assessment_metrics (instrument_scheme, instrument_code, version_code, metric_code) on delete restrict,
- check (instrument_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
- check (btrim(version_code) <> ''),
- check (btrim(metric_code) <> ''),
- check (measurement <> 'NaN'::numeric),
- check (lock_version >= 1)
-);
+alter table evidence.fact_types add column metric_id uuid unique references medical.assessment_metrics(metric_id)
+ check (metric_id is null or result_kind='NUMBER');
+alter table medical.medical_encounters add unique(encounter_id,incident_party_id);
+alter table evidence.fact_series
+ add foreign key (care_encounter_id,incident_party_id) references medical.medical_encounters(encounter_id,incident_party_id);
 --@end
 
 -- @module extensions
@@ -1616,15 +1604,15 @@ create table adjudication.assessment_evidence (
  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );
 
---@if medical
--- @module medical
-create table adjudication.assessment_diagnoses (
+create table adjudication.assessment_facts (
  determination_id uuid not null,
  fact_version_id uuid not null,
  primary key (determination_id,fact_version_id),
  foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
- foreign key (fact_version_id) references diagnosis_versions (fact_version_id) on delete restrict
+ foreign key (fact_version_id) references fact_versions (fact_version_id) on delete restrict
 );
+create index assessment_fact_version on assessment_facts(fact_version_id);
+--@if medical
 -- @module medical
 create table adjudication.assessment_procedures (
  determination_id uuid not null,
@@ -1632,18 +1620,6 @@ create table adjudication.assessment_procedures (
  primary key (determination_id,procedure_id),
  foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
  foreign key (procedure_id) references procedures (procedure_id) on delete restrict
-);
--- @module medical
-create table adjudication.assessment_observations (
- determination_id uuid not null,
- assessment_id uuid not null,
- instrument_scheme text not null check (instrument_scheme ~ '^[^[:space:]]+$'),
- instrument_code text not null check (instrument_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
- version_code text not null check (btrim(version_code) <> ''),
- metric_code text not null check (btrim(metric_code) <> ''),
- primary key (determination_id,assessment_id,instrument_scheme, instrument_code,version_code,metric_code),
- foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
- foreign key (assessment_id,instrument_scheme, instrument_code,version_code,metric_code) references assessment_results (assessment_id,instrument_scheme, instrument_code,version_code,metric_code) on delete restrict
 );
 --@end
 
@@ -2287,15 +2263,6 @@ create table adjudication.decision_evidence (
  check (reason_code in ('UNVERIFIED','REVOKED','CONFLICTING','DUPLICATE','OUT_OF_SCOPE','INSUFFICIENT_EVIDENCE'))
 );
 
-create table adjudication.decision_deaths (
- decision_id uuid not null,
- incident_party_id uuid not null,
- checked_at timestamptz not null,
- primary key (decision_id),
- foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
- foreign key (incident_party_id, checked_at) references death_findings (incident_party_id, checked_at) on delete restrict
-);
-
 create table adjudication.decision_causes (
  check (finding_code in ('PROXIMATE','CONTRIBUTING','EXCLUDED','NOT_ADOPTED')),
  decision_id uuid not null,
@@ -2311,24 +2278,13 @@ create table adjudication.decision_causes (
  check (btrim(finding_code) <> '')
 );
 
-create table adjudication.decision_findings (
- decision_id uuid not null,
- finding_id uuid not null,
- basis_role text not null,
- primary key (decision_id, finding_id),
- foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
- foreign key (finding_id) references functional_findings (finding_id) on delete restrict,
- check (btrim(basis_role) <> ''),
- check (basis_role in ('CURRENT','PRIOR'))
+create table adjudication.decision_facts (
+ decision_id uuid not null references claim_decisions,
+ fact_version_id uuid not null references fact_versions,
+ basis_role text not null check (basis_role in ('CURRENT','PRIOR')),
+ primary key (decision_id,fact_version_id)
 );
-
-create table adjudication.decision_survival (
- decision_id uuid not null,
- check_id uuid not null,
- primary key (decision_id),
- foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
- foreign key (check_id) references survival_checks (check_id) on delete restrict
-);
+create index decision_fact_version on decision_facts(fact_version_id);
 
 --@if loss
 -- @module loss
@@ -2638,21 +2594,12 @@ create table entitlement.benefit_installments (
  check (installment_no > 0 and approved_amount > 0)
 );
 
-create table entitlement.installment_survival (
- installment_id uuid not null,
- check_id uuid not null,
- primary key (installment_id, check_id),
- foreign key (installment_id) references benefit_installments (installment_id) on delete restrict,
- foreign key (check_id) references survival_checks (check_id) on delete restrict
+create table entitlement.installment_facts (
+ installment_id uuid not null references benefit_installments,
+ fact_version_id uuid not null references fact_versions,
+ primary key (installment_id,fact_version_id)
 );
-
-create table entitlement.installment_findings (
- installment_id uuid not null,
- finding_id uuid not null,
- primary key (installment_id, finding_id),
- foreign key (installment_id) references benefit_installments (installment_id) on delete restrict,
- foreign key (finding_id) references functional_findings (finding_id) on delete restrict
-);
+create index installment_fact_version on installment_facts(fact_version_id);
 
 create table entitlement.installment_events (
  installment_id uuid not null,
@@ -3522,14 +3469,10 @@ create index ix_item_parties_party_id on item_parties (party_id);
 create index ix_incident_parties_party_id on incident_parties (party_id);
 create index ix_item_incidents_incident_id on item_incidents (incident_id);
 create index ix_incident_links_subsequent_id on incident_links (subsequent_id);
-create index ix_functional_findings_incident_party_id on functional_findings (incident_party_id);
-create index ix_survival_checks_party_id on survival_checks (party_id);
 --@if medical
 create index ix_medical_encounters_incident_party_id on medical_encounters (incident_party_id);
 create index ix_item_stays_encounter_id on item_stays (encounter_id);
 create index ix_procedures_incident_party_id on procedures (incident_party_id);
-create index ix_assessments_incident_party_id on assessments (incident_party_id);
-create index ix_assessment_results_instrument_code on assessment_results (instrument_scheme, instrument_code, version_code, metric_code);
 --@end
 create index ix_expense_documents_issuer on expense_documents (issuer_party_id);
 --@if medical
@@ -3546,16 +3489,11 @@ create index ix_claim_decisions_prior_decision_id on claim_decisions (prior_deci
 create index ix_claim_reserve_lines_category_code on claim_reserve_lines (category_scheme, category_version, category_code);
 create index ix_reserve_movements_reserve_line_id on reserve_movements (reserve_line_id);
 --@end
-create index ix_decision_deaths_incident_party_id on decision_deaths (incident_party_id, checked_at);
 create index ix_decision_causes_revision_id on decision_causes (revision_id, cause_scheme, cause_version, cause_code);
-create index ix_decision_findings_finding_id on decision_findings (finding_id);
-create index ix_decision_survival_check_id on decision_survival (check_id);
 --@if payment_options
 create index ix_fund_redemptions_decision_id on fund_redemptions (decision_id);
 --@end
 create index ix_beneficiary_findings_beneficiary_id on beneficiary_findings (beneficiary_id);
-create index ix_installment_survival_check_id on installment_survival (check_id);
-create index ix_installment_findings_finding_id on installment_findings (finding_id);
 create index ix_benefit_allocations_beneficiary_id on benefit_allocations (beneficiary_id);
 create index ix_payouts_payee_id on payouts (payee_id);
 create index ix_payout_lines_allocation_id on payout_lines (allocation_id);
@@ -3571,12 +3509,6 @@ create index ix_evidence_records_type_code on evidence_records (type_scheme, typ
 create index ix_evidence_records_issuer_party_id on evidence_records (issuer_party_id);
 create index ix_identity_review_evidence_evidence_id on identity_review_evidence (evidence_id);
 create index ix_item_evidence_evidence_id on item_evidence (evidence_id);
-create index ix_death_finding_evidence_evidence_id on death_finding_evidence (evidence_id);
-create index ix_functional_finding_evidence_evidence_id on functional_finding_evidence (evidence_id);
-create index ix_survival_check_evidence_evidence_id on survival_check_evidence (evidence_id);
---@if medical
-create index ix_diagnosis_evidence_evidence_id on diagnosis_evidence (evidence_id);
---@end
 create index ix_member_eligibility_evidence_evidence_id on member_eligibility_evidence (evidence_id);
 create index ix_beneficiary_finding_evidence_evidence_id on beneficiary_finding_evidence (evidence_id);
 --@if loss
@@ -3672,24 +3604,9 @@ create view opt_api.affected_parties with (security_invoker=true) as select * fr
 create view opt_api.affected_parties with (security_invoker=true) as select null::uuid as review_unit_id, null::uuid as incident_party_id where false;
 --@end
 --@if medical
-create view opt_api.assessment_diagnoses with (security_invoker=true) as select * from adjudication.assessment_diagnoses offset 0;
---@else
-create view opt_api.assessment_diagnoses with (security_invoker=true) as select null::uuid as determination_id, null::uuid as fact_version_id where false;
---@end
---@if medical
-create view opt_api.assessment_observations with (security_invoker=true) as select * from adjudication.assessment_observations offset 0;
---@else
-create view opt_api.assessment_observations with (security_invoker=true) as select null::uuid as determination_id, null::uuid as assessment_id, null::text as instrument_scheme, null::text as instrument_code, null::text as version_code, null::text as metric_code where false;
---@end
---@if medical
 create view opt_api.assessment_procedures with (security_invoker=true) as select * from adjudication.assessment_procedures offset 0;
 --@else
 create view opt_api.assessment_procedures with (security_invoker=true) as select null::uuid as determination_id, null::uuid as procedure_id where false;
---@end
---@if medical
-create view opt_api.assessments with (security_invoker=true) as select * from medical.assessments offset 0;
---@else
-create view opt_api.assessments with (security_invoker=true) as select null::uuid as care_encounter_id, null::uuid as assessment_id, null::uuid as incident_party_id, null::date as assessed_on, null::bigint as lock_version where false;
 --@end
 create view opt_api.benefit_election_items with (security_invoker=true) as select * from adjudication.benefit_election_items offset 0;
 create view opt_api.benefit_elections with (security_invoker=true) as select * from adjudication.benefit_elections offset 0;
@@ -3723,16 +3640,6 @@ create view opt_api.coordination_shares with (security_invoker=true) as select *
 create view opt_api.decision_losses with (security_invoker=true) as select * from property.decision_losses offset 0;
 --@else
 create view opt_api.decision_losses with (security_invoker=true) as select null::uuid as decision_id, null::uuid as loss_id, null::numeric(22,4) as assessed_amount, null::text as liability_mode where false;
---@end
---@if medical
-create view opt_api.diagnosis_sources with (security_invoker=true) as select * from medical.diagnosis_sources offset 0;
---@else
-create view opt_api.diagnosis_sources with (security_invoker=true) as select null::uuid as fact_version_id, null::uuid as evidence_id where false;
---@end
---@if medical
-create view opt_api.diagnosis_versions with (security_invoker=true) as select * from medical.diagnosis_versions offset 0;
---@else
-create view opt_api.diagnosis_versions with (security_invoker=true) as select null::uuid as care_encounter_id, null::uuid as fact_version_id, null::text as fact_ref, null::uuid as incident_party_id, null::text as diagnosis_scheme, null::text as diagnosis_version, null::text as diagnosis_code, null::date as confirmed_on, null::timestamptz as recorded_at, null::text as state_code where false;
 --@end
 create view opt_api.expense_allocations with (security_invoker=true) as select * from evidence.expense_allocations offset 0;
 --@if payment_options
@@ -3987,10 +3894,8 @@ begin
   join encounter_objects o using(change_id) join run_evidence ev on ev.run_id=r.run_id and ev.evidence_id=o.evidence_id
   where r.run_id=batch and o.subject_id=subject_key and m.incident_party_id=party_key and m.encounter_type='VETERINARY'
    and ((kind='E' and m.encounter_id=fact_key)
-    or (kind='D' and exists(select 1 from diagnosis_versions v where v.fact_version_id=fact_key
+    or (kind='F' and exists(select 1 from fact_versions f join fact_series v using(fact_id) where f.fact_version_id=fact_key
       and v.care_encounter_id=m.encounter_id and v.incident_party_id=party_key))
-    or (kind='A' and exists(select 1 from run_fact_changes q join h_assessments v using(change_id)
-      where q.run_id=batch and v.assessment_id=fact_key and v.care_encounter_id=m.encounter_id and v.incident_party_id=party_key))
     or (kind='P' and exists(select 1 from run_fact_changes q join h_procedures v using(change_id)
       join procedure_encounters pc using(change_id) join procedure_sessions ps using(session_id)
       where q.run_id=batch and v.procedure_id=fact_key and v.incident_party_id=party_key and ps.encounter_id=m.encounter_id))));
@@ -4924,17 +4829,6 @@ $$;
 
 create unique index one_person_scope on limit_scopes(party_id) where scope_kind='PERSON';
 
-create function protect_observation7() returns trigger language plpgsql set search_path from current as $$
-begin
- if exists(select 1 from opt_api.assessment_observations where assessment_id=old.assessment_id) then raise exception 'Referenced observation'; end if;
- if tg_op='DELETE' then return old; end if;
- return new;
-end;
-$$;
---@if medical
-create trigger sealed_measure before update or delete on assessment_results for each row execute function protect_observation7();
-create trigger sealed_test before update or delete on assessments for each row execute function protect_observation7();
---@end
 create function protect_procedure7() returns trigger language plpgsql set search_path from current as $$
 begin
  if exists(select 1 from opt_api.assessment_procedures where procedure_id=old.procedure_id) or
@@ -5111,11 +5005,10 @@ begin
   where x.run_id=r.run_id and x.basis_role='CURRENT' and c.assessed_at<=r.knowledge_at
   and (t.relation_type in ('CORRECTION','REVOCATION') or
    (t.relation_type in ('PROGRESSION','REASSESSMENT') and c.effective_on<=run_day(r.run_id,'ASSESSMENT'))))
- or exists(select 1 from run_assessments x join opt_api.assessment_diagnoses j using(determination_id)
-  join benefit_eligibility_assessments c using(determination_id) join opt_api.diagnosis_versions v using(fact_version_id)
-  where x.run_id=r.run_id and x.basis_role='CURRENT' and (v.state_code='WITHDRAWN' or v.recorded_at>least(c.assessed_at,r.knowledge_at)
-   or not exists(select 1 from opt_api.diagnosis_sources h where h.fact_version_id=v.fact_version_id)
-   or exists(select 1 from opt_api.diagnosis_versions n where n.fact_ref=v.fact_ref and n.recorded_at>v.recorded_at and n.recorded_at<=r.knowledge_at)))
+ or exists(select from run_assessments x join assessment_facts j using(determination_id)
+  join benefit_eligibility_assessments c using(determination_id) join fact_versions v using(fact_version_id)
+  where x.run_id=r.run_id and (v.recorded_at>c.assessed_at or not evidence.usable(v.fact_version_id,
+   r.run_id,run_day(r.run_id,'ASSESSMENT'),r.knowledge_at,x.basis_role='CURRENT')))
  then raise exception 'Rule exception or superseded basis'; end if;
  if not exists(select 1 from run_assessments where run_id=r.run_id)
  or exists(select 1 from benefit_criteria b where b.rule_version_id=r.rule_version_id
@@ -5138,9 +5031,7 @@ begin
  where h.determination_id=a.determination_id and f.received_at>least(a.assessed_at,r.knowledge_at))))
  then raise exception 'Missing, duplicate, foreign or untimely finding'; end if;
  if exists(select 1 from run_assessments x join (
- select determination_id,incident_party_id,'D'::text as kind,fact_version_id as fact_key from opt_api.assessment_diagnoses join opt_api.diagnosis_versions using(fact_version_id)
- union all select determination_id,incident_party_id,'A'::text as kind,assessment_id as fact_key from opt_api.assessment_observations join opt_api.assessments using(assessment_id)
- union all select determination_id,incident_party_id,'P'::text as kind,procedure_id as fact_key from opt_api.assessment_procedures join opt_api.procedures using(procedure_id)
+ select determination_id,incident_party_id,'P'::text as kind,procedure_id as fact_key from opt_api.assessment_procedures join opt_api.procedures using(procedure_id)
  ) y using(determination_id) join incident_parties p on p.incident_party_id=y.incident_party_id
  where x.run_id=r.run_id and (((claim.vet83(r.run_id,e.subject_id,p.incident_party_id,y.kind,y.fact_key) or p.party_id=insured_person(e.review_unit_id) or exists(select 1 from opt_api.affected_parties h join subject_liabilities l on l.subject_id=e.subject_id where h.review_unit_id=e.review_unit_id and h.incident_party_id=p.incident_party_id))) is not true or not exists(
  select 1 from run_incidents z join incident_revisions f using(revision_id) where z.run_id=r.run_id and f.incident_id=p.incident_id)))
@@ -5196,9 +5087,8 @@ create trigger freeze7 before insert on limit_bases for each row execute functio
 create trigger freeze7 before insert on period_rights for each row execute function freeze7();
 create trigger freeze7 before insert on recovery_releases for each row execute function freeze7();
 create trigger freeze7 before insert on assessment_evidence for each row execute function freeze7();
+create trigger freeze7 before insert on assessment_facts for each row execute function freeze7();
 --@if medical
-create trigger freeze7 before insert on assessment_observations for each row execute function freeze7();
-create trigger freeze7 before insert on assessment_diagnoses for each row execute function freeze7();
 create trigger freeze7 before insert on assessment_procedures for each row execute function freeze7();
 create trigger freeze7 before insert on review_candidates for each row execute function freeze7();
 create trigger freeze7 before insert on candidate_results for each row execute function freeze7();
@@ -5360,13 +5250,13 @@ declare
 begin
   if tg_table_name in ('benefit_installments','premium_waivers') then
     select allocation_decision_id into strict did from awarded_benefits where benefit_id=new.benefit_id;
-  elsif tg_table_name in ('benefit_allocations','installment_survival','installment_findings','installment_checks') then
+  elsif tg_table_name in ('benefit_allocations','installment_facts','installment_checks') then
     select b.allocation_decision_id into strict did from awarded_benefits b join benefit_installments i using(benefit_id)
     where i.installment_id=new.installment_id;
   else
     did := coalesce((to_jsonb(new)->>'allocation_decision_id')::uuid,(to_jsonb(new)->>'decision_id')::uuid);
   end if;
-  if tg_table_name in ('beneficiary_findings','awarded_benefits','period_rights','decision_offsets','decision_recoveries','recovery_releases','priority_settlements','beneficiary_finding_evidence','premium_waivers','benefit_installments','installment_checks','installment_findings','installment_survival','benefit_allocations') then
+  if tg_table_name in ('beneficiary_findings','awarded_benefits','period_rights','decision_offsets','decision_recoveries','recovery_releases','priority_settlements','beneficiary_finding_evidence','premium_waivers','benefit_installments','installment_checks','installment_facts','benefit_allocations') then
     if exists(select 1 from allocation_seals where allocation_decision_id=did) then raise exception 'Allocation sealed'; end if;
   elsif exists(select 1 from decision_seals where decision_id=did) then
     raise exception 'Decision package sealed';
@@ -5636,16 +5526,10 @@ for each row execute function require_seal();
 create trigger v5_inspect_seal before insert on decision_seals
 for each row execute function inspect_seal();
 
-create trigger v5_freeze_decision_set before insert on decision_deaths
-for each row execute function freeze_decision_set();
-
 create trigger v5_freeze_decision_set before insert on decision_causes
 for each row execute function freeze_decision_set();
 
-create trigger v5_freeze_decision_set before insert on decision_findings
-for each row execute function freeze_decision_set();
-
-create trigger v5_freeze_decision_set before insert on decision_survival
+create trigger v5_freeze_decision_set before insert on decision_facts
 for each row execute function freeze_decision_set();
 
 create trigger v5_freeze_decision_set before insert on awarded_benefits
@@ -5664,10 +5548,7 @@ for each row execute function freeze_decision_set();
 create trigger v5_freeze_decision_set before insert on benefit_installments
 for each row execute function freeze_decision_set();
 
-create trigger v5_freeze_decision_set before insert on installment_survival
-for each row execute function freeze_decision_set();
-
-create trigger v5_freeze_decision_set before insert on installment_findings
+create trigger v5_freeze_decision_set before insert on installment_facts
 for each row execute function freeze_decision_set();
 
 create trigger v5_freeze_decision_set before insert on benefit_allocations
@@ -6221,15 +6102,6 @@ begin
    and (new.relation_type<>'CONFIRMATION' or b.result_code=a.result_code)
    and (new.relation_type='REVOCATION')=(b.result_code='REVOKED'))
  then raise exception 'Invalid or frozen assessment relation'; end if;
- elsif tg_table_name='diagnosis_sources' then
- if exists(select 1 from opt_api.assessment_diagnoses where fact_version_id=new.fact_version_id)
-  or exists(select 1 from evidence_records f join opt_api.diagnosis_versions v on v.fact_version_id=new.fact_version_id
-    where f.evidence_id=new.evidence_id and f.received_at>v.recorded_at)
- then raise exception 'Frozen or premature source'; end if;
- elsif tg_table_name='diagnosis_versions' then
- if exists(select 1 from opt_api.diagnosis_versions where fact_ref=new.fact_ref and
-   (recorded_at>=new.recorded_at or incident_party_id<>new.incident_party_id))
- then raise exception 'Append fact versions in order'; end if;
  elsif tg_table_name='decision_exceptions' then
  if exists(select 1 from claim_decisions where run_id=new.run_id) then raise exception 'Already decided'; end if;
  elsif tg_table_name='document_requirements' then
@@ -6301,10 +6173,6 @@ create trigger validate8 before insert on candidate_results for each row execute
 --@end
 create trigger validate8 before insert on claim_deadlines for each row execute function validate_history8();
 create trigger validate8 before insert on assessment_relations for each row execute function validate_history8();
---@if medical
-create trigger validate8 before insert on diagnosis_versions for each row execute function validate_history8();
-create trigger validate8 before insert on diagnosis_sources for each row execute function validate_history8();
---@end
 create trigger validate8 before insert on decision_exceptions for each row execute function validate_history8();
 create trigger validate8 before insert on document_requirements for each row execute function validate_history8();
 create trigger validate8 before insert on requirement_assessments for each row execute function validate_history8();
@@ -7442,7 +7310,7 @@ create table claim.fact_changes (
  check ((operation='ASSERT')=(prior_id is null)),
  check (change_id<>prior_id),
  check (isfinite(effective_on)),
- check (entity_name in ('parties','persons','party_identifiers','claim_submissions','submission_items','item_parties','incidents','incident_parties','incident_roles','incident_categories','item_incidents','incident_links','medical_encounters','ward_segments','item_stays','procedures','assessments','assessment_results','expense_documents','expense_lines','expense_encounters','item_expenses','risk_objects','claim_review_units','item_review_units','benefit_due_events','member_eligibility','review_unit_claimants','review_unit_incidents','losses','item_losses','item_evidence','review_unit_losses','expense_losses'))
+ check (entity_name in ('parties','persons','party_identifiers','claim_submissions','submission_items','item_parties','incidents','incident_parties','incident_roles','incident_categories','item_incidents','incident_links','medical_encounters','ward_segments','item_stays','procedures','expense_documents','expense_lines','expense_encounters','item_expenses','risk_objects','claim_review_units','item_review_units','benefit_due_events','member_eligibility','review_unit_claimants','review_unit_incidents','losses','item_losses','item_evidence','review_unit_losses','expense_losses'))
 );
 
 create table claim.change_sources (
@@ -7780,31 +7648,6 @@ create table claim.h_procedures (
  foreign key (change_id) references fact_changes (change_id) on delete restrict,
  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict
 );
--- @module medical
-create table claim.h_assessments (
- care_encounter_id uuid references medical_encounters (encounter_id),
- change_id uuid not null,
- assessment_id uuid not null,
- incident_party_id uuid not null,
- assessed_on date not null,
- primary key (change_id),
- foreign key (change_id) references fact_changes (change_id) on delete restrict,
- foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict
-);
--- @module medical
-create table claim.h_assessment_results (
- change_id uuid not null,
- assessment_id uuid not null,
- instrument_scheme text not null check (instrument_scheme ~ '^[^[:space:]]+$'),
- instrument_code text not null check (instrument_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
- version_code text not null check (btrim(version_code)<>''),
- metric_code text not null check (btrim(metric_code)<>''),
- measurement numeric(16,6) not null,
- primary key (change_id),
- foreign key (change_id) references fact_changes (change_id) on delete restrict,
- foreign key (assessment_id) references assessments (assessment_id) on delete restrict,
- foreign key (instrument_scheme, instrument_code, version_code, metric_code) references assessment_metrics (instrument_scheme, instrument_code, version_code, metric_code) on delete restrict
-);
 --@end
 
 create table claim.h_expense_documents (
@@ -8129,11 +7972,6 @@ begin
    join (run_fact_changes d join h_expense_documents z using(change_id)) on d.run_id=a.run_id and z.receipt_ref=l.receipt_ref
    where a.run_id=k and l.receipt_ref=e.receipt_ref and l.line_no=e.line_no and l.split_no=e.split_no and l.encounter_id=cur.encounter_id
    and a.used_on=b.used_on and b.used_on=c.used_on and c.used_on=d.used_on))
- or exists(select 1 from run_assessments a join assessment_observations o using(determination_id)
-  where a.run_id=k and not exists(select 1 from run_fact_changes b join h_assessment_results v using(change_id)
-   join (run_fact_changes c join h_assessments t using(change_id)) on c.run_id=b.run_id and c.used_on=b.used_on and t.assessment_id=v.assessment_id
-   where b.run_id=k and v.assessment_id=o.assessment_id and v.instrument_scheme=o.instrument_scheme and v.instrument_code=o.instrument_code
-   and v.version_code=o.version_code and v.metric_code=o.metric_code))
  or exists(select 1 from run_assessments a join assessment_procedures o using(determination_id)
   where a.run_id=k and not exists(select 1 from run_fact_changes x join h_procedures p using(change_id)
    where x.run_id=k and p.procedure_id=o.procedure_id))
@@ -8574,8 +8412,6 @@ create view claim.v_policy_seeds23 with (security_invoker=true) as
  union select w.change_id,p.party_id from h_ward_segments w join h_medical_encounters e using(encounter_id) join h_incident_parties p using(incident_party_id)
  union select e.change_id,p.party_id from h_medical_encounters e join h_incident_parties p using(incident_party_id)
  union select e.change_id,p.party_id from h_procedures e join h_incident_parties p using(incident_party_id)
- union select e.change_id,p.party_id from h_assessments e join h_incident_parties p using(incident_party_id)
- union select w.change_id,p.party_id from h_assessment_results w join h_assessments e using(assessment_id) join h_incident_parties p using(incident_party_id)
 -- END MED22
 --@end
  ), seeds(kind,event_id,coverage_id) as (
@@ -8586,7 +8422,10 @@ create view claim.v_policy_seeds23 with (security_invoker=true) as
  union select 'CLAUSE',coverage_clause_id,coverage_id from coverage_clauses
  union select 'ENROLLMENT',enrollment_id,coverage_id from group_enrollments
  union select 'IDENTITY',i.identity_entry_id,p.coverage_id from identity_reviews i join v_party_coverages23 p using(party_id)
- union select 'DIAGNOSIS',e.fact_version_id,p.coverage_id from opt_api.diagnosis_versions e join h_incident_parties x using(incident_party_id) join v_party_coverages23 p on p.party_id=x.party_id
+ union select 'FACT',e.fact_version_id,p.coverage_id from fact_versions e join fact_series f using(fact_id)
+  left join h_incident_parties x using(incident_party_id) join v_party_coverages23 p on p.party_id=coalesce(x.party_id,f.party_id)
+ union select 'FACT',e.fact_version_id,p.coverage_id from fact_versions e join fact_series f using(fact_id)
+  join coverage_subjects p using(subject_id)
  )
  select distinct kind,event_id,l.related_id as policy_id from seeds join policy_coverages p using(coverage_id)
  join v_related_policies25 l on l.origin_id=p.policy_id
@@ -8599,14 +8438,19 @@ create view claim.v_impacted_units23 with (security_invoker=true) as
   join fact_changes f on f.change_id=p.descendant where f.effective_on<=r.used_on
   union select 'CHANGE',f.change_id,r.run_id from change_scopes c join fact_changes f using(change_id)
    join claim_calculations r using(review_unit_id) where (r.knowledge_at<f.recorded_at or not claim.seen79(r.run_id,f.change_id))
- union select 'DIAGNOSIS',n.fact_version_id,a.run_id from run_assessments a
-   join opt_api.assessment_diagnoses d using(determination_id) join opt_api.diagnosis_versions o using(fact_version_id)
-   join opt_api.diagnosis_versions n on n.fact_ref=o.fact_ref and n.recorded_at>o.recorded_at
+ union select 'FACT',n.fact_version_id,a.run_id from (
+   select run_id,fact_version_id from run_assessments join assessment_facts using(determination_id)
+   union all select run_id,fact_version_id from claim_decisions join decision_facts using(decision_id)
+   union all select d.run_id,f.fact_version_id from installment_facts f join benefit_installments using(installment_id)
+    join awarded_benefits using(benefit_id) join allocation_decisions a using(allocation_decision_id)
+    join claim_decisions d on d.decision_id=a.claim_decision_id
+  ) a join fact_versions o using(fact_version_id) join fact_versions n on n.fact_id=o.fact_id and n.recorded_at>o.recorded_at
   union select 'INCIDENT',n.revision_id,a.run_id from run_incidents a join incident_revisions o using(revision_id)
    join incident_revisions n on n.incident_id=o.incident_id and n.recorded_at>o.recorded_at
 
  ), seed(kind,event_id,review_unit_id) as (
  select d.kind,d.event_id,r.review_unit_id from direct d join claim_calculations r using(run_id)
+ union select 'FACT',v.fact_version_id,u.review_unit_id from fact_versions v join fact_series f using(fact_id) join claim_review_units u using(subject_id)
 --@if medical loss
 -- BEGIN OBJECT15
  union select 'CHANGE',x.change_id,u.review_unit_id from encounter_objects x
@@ -8712,7 +8556,7 @@ create view claim.v_unrouted23 with (security_invoker=true) as
  with events(kind,event_id) as (
  select 'CHANGE'::text,change_id from fact_changes
  union all select 'EVIDENCE',evidence_id from evidence_records
- union all select 'DIAGNOSIS',fact_version_id from opt_api.diagnosis_versions
+ union all select 'FACT',fact_version_id from fact_versions
  union all select 'INCIDENT',revision_id from incident_revisions
  union all select 'TERM',coverage_term_id from coverage_terms
  union all select 'CLAUSE',coverage_clause_id from coverage_clauses
@@ -8826,10 +8670,6 @@ create trigger apply22 after insert on h_item_stays for each row execute functio
 create trigger guard22 before insert or update or delete on item_stays for each row execute function projection_guard22();
 create trigger apply22 after insert on h_procedures for each row execute function project22('medical','procedures','VERSIONED','procedure_id');
 create trigger guard22 before insert or update or delete on procedures for each row execute function projection_guard22();
-create trigger apply22 after insert on h_assessments for each row execute function project22('medical','assessments','VERSIONED','assessment_id');
-create trigger guard22 before insert or update or delete on assessments for each row execute function projection_guard22();
-create trigger apply22 after insert on h_assessment_results for each row execute function project22('medical','assessment_results','VERSIONED','assessment_id,instrument_scheme,instrument_code,version_code,metric_code');
-create trigger guard22 before insert or update or delete on assessment_results for each row execute function projection_guard22();
 --@end
 create trigger apply22 after insert on h_expense_documents for each row execute function project22('evidence','expense_documents','VERSIONED','receipt_ref');
 create trigger guard22 before insert or update or delete on expense_documents for each row execute function projection_guard22();
@@ -9716,21 +9556,52 @@ create trigger award75 before insert on run_archives for each row execute functi
 create trigger award75 before insert on claim_decisions for each row execute function claim.award75();
 
 -- BR-76 查證按鍵與核對時間追加，憑證先寫，查證表頭封存。
-create function claim.death76() returns trigger language plpgsql set search_path from current as $$
+-- A document may contain facts about several people or objects. Check the exact fact.
+create function evidence.usable(p_version uuid, p_run uuid, p_day date, p_known timestamptz,
+ p_current boolean, p_allocation uuid default null)
+returns boolean language sql stable set search_path from current as $$
+ select exists(
+  select from fact_versions v join fact_series f using(fact_id)
+  join claim_calculations r on r.run_id=p_run join claim_review_units u using(review_unit_id)
+  left join incident_parties i on i.incident_party_id=f.incident_party_id
+  where v.fact_version_id=p_version and v.recorded_at<=p_known and v.effective_on<=p_day
+   and v.state_code='ASSERTED'
+   and (not p_current or exists(select from evidence.as_of(v.fact_id,p_day,p_known) z
+     where z.fact_version_id=v.fact_version_id))
+--@if medical
+   and (f.care_encounter_id is null or exists(
+    select from run_fact_changes a join h_medical_encounters m using(change_id)
+     where a.run_id=p_run and m.encounter_id=f.care_encounter_id
+      and m.incident_party_id=f.incident_party_id
+      and (m.encounter_type<>'VETERINARY' or claim.vet83(p_run,u.subject_id,i.incident_party_id,'F',v.fact_version_id))))
+--@end
+   and (f.subject_id=u.subject_id or f.party_id=insured_person(u.review_unit_id)
+    or (exists(select from run_incidents j join incident_revisions rev using(revision_id)
+      where j.run_id=p_run and rev.incident_id=i.incident_id)
+     and (i.party_id=insured_person(u.review_unit_id)
+      or claim.vet83(p_run,u.subject_id,i.incident_party_id,'F',v.fact_version_id)
+      or exists(select from opt_api.affected_parties h join subject_liabilities l on l.subject_id=u.subject_id
+       where h.review_unit_id=u.review_unit_id and h.incident_party_id=i.incident_party_id))))
+   and not exists(select from fact_sources s where s.fact_version_id=v.fact_version_id
+    and not exists(select from run_evidence e where e.run_id=p_run and e.evidence_id=s.evidence_id)
+    and not exists(select from allocation_evidence e where e.allocation_decision_id=p_allocation and e.evidence_id=s.evidence_id))
+ )
+$$;
+
+create function evidence.check_installment_facts() returns trigger language plpgsql set search_path from current as $$
 begin
- if tg_table_name='death_finding_evidence' then
-  if exists(select 1 from death_findings where incident_party_id=new.incident_party_id and checked_at=new.checked_at)
-   or not exists(select 1 from evidence_records where evidence_id=new.evidence_id and received_at<=new.checked_at)
-  then raise exception 'CLM76: late death evidence or sealed finding'; end if;
- elsif not isfinite(new.checked_at) or not exists(select 1 from death_finding_evidence
-     where incident_party_id=new.incident_party_id and checked_at=new.checked_at)
-  or exists(select 1 from death_findings where incident_party_id=new.incident_party_id and checked_at>=new.checked_at)
- then raise exception 'CLM76: missing proof or out-of-order finding'; end if;
+ if exists(select from allocation_decisions a join awarded_benefits b using(allocation_decision_id)
+    join benefit_installments i using(benefit_id) join installment_facts f using(installment_id)
+    join claim_decisions d on d.decision_id=a.claim_decision_id
+    where a.allocation_decision_id=new.allocation_decision_id
+     and not evidence.usable(f.fact_version_id,d.run_id,i.entitlement_on,a.decided_at,true,a.allocation_decision_id))
+ then raise exception 'Invalid installment fact'; end if;
  return new;
 end;
 $$;
-create trigger death76 before insert on death_finding_evidence for each row execute function claim.death76();
-create trigger death76 before insert on death_findings for each row execute function claim.death76();
+create trigger check_installment_facts before insert on allocation_seals
+ for each row execute function evidence.check_installment_facts();
+
 
 create function claim.adopt76() returns trigger language plpgsql set search_path from current as $$
 declare d record; incident_key uuid;
@@ -9738,21 +9609,21 @@ begin
  select x.run_id,x.decided_at,x.decision_code,r.knowledge_at,r.review_unit_id,a.death_basis
  into strict d from claim_decisions x join claim_calculations r using(run_id)
  join award_requirements a using(rule_version_id) where x.decision_id=new.decision_id;
- if exists(select 1 from decision_deaths where decision_id=new.decision_id) then
-  select i.incident_id into incident_key from decision_deaths y join death_findings f using(incident_party_id,checked_at)
-   join incident_parties i on i.incident_party_id=f.incident_party_id
-   join subject_parties sp on sp.party_id=i.party_id
-   join claim_review_units u on u.review_unit_id=d.review_unit_id and u.subject_id=sp.subject_id
-   where y.decision_id=new.decision_id and f.finding_code in ('CERTIFIED','DECLARED')
-    and f.checked_at<=least(d.decided_at,d.knowledge_at)
-    and not exists(select 1 from death_findings v where v.incident_party_id=f.incident_party_id
-      and v.checked_at>f.checked_at and v.checked_at<=d.decided_at)
-    and exists(select 1 from run_incidents j join incident_revisions v using(revision_id)
-      where j.run_id=d.run_id and v.incident_id=i.incident_id)
-    and not exists(select 1 from death_finding_evidence e where e.incident_party_id=f.incident_party_id and e.checked_at=f.checked_at
-      and not exists(select 1 from run_evidence w where w.run_id=d.run_id and w.evidence_id=e.evidence_id));
-  if incident_key is null then raise exception 'CLM76: invalid, stale or unrelated death evidence'; end if;
- end if;
+ if exists(select from decision_facts y where y.decision_id=new.decision_id
+  and not evidence.usable(y.fact_version_id,d.run_id,run_day(d.run_id,'ASSESSMENT'),
+    least(d.knowledge_at,d.decided_at),y.basis_role='CURRENT'))
+ then raise exception 'Invalid, stale or unrelated decision fact'; end if;
+ -- Only an explicitly adopted death status can satisfy the product requirement.
+ select case when count(*)=1 then (array_agg(i.incident_id))[1] end into incident_key
+  from decision_facts y join fact_versions v using(fact_version_id)
+  join fact_series f using(fact_id) join fact_types t using(fact_type_id) join incident_parties i using(incident_party_id)
+  where y.decision_id=new.decision_id and y.basis_role='CURRENT'
+   and (t.fact_scheme,t.fact_version,t.fact_code)=('CLAIM','1','DEATH')
+   and (t.result_scheme,t.result_version)=('DEATH_STATUS','1')
+   and v.result_code in ('CERTIFIED','DECLARED') and i.party_id=insured_person(d.review_unit_id)
+   and not exists(select from fact_versions n join fact_series s using(fact_id)
+     where s.incident_party_id=i.incident_party_id and s.fact_type_id=f.fact_type_id
+      and n.fact_version_id<>v.fact_version_id and n.recorded_at>=v.recorded_at and n.recorded_at<=d.decided_at);
  if d.decision_code in ('APPROVED','PARTIAL') and d.death_basis<>'NONE' then
   if incident_key is null then raise exception 'CLM76: missing adopted death finding'; end if;
   if d.death_basis='ACCIDENTAL' and not exists(
@@ -9933,16 +9804,10 @@ create index fk80_020_document_requirements_beneficiary_id on document_requireme
 create index fk80_021_requirement_evidence_evidence_id on requirement_evidence (evidence_id);
 create index fk80_022_completeness_assessments_beneficiary_id on completeness_assessments (beneficiary_id);
 create index fk80_023_deadline_evidence_evidence_id on deadline_evidence (evidence_id);
---@if medical
-create index fk80_024_diagnosis_versions_incident_party_id on diagnosis_versions (incident_party_id, diagnosis_scheme, diagnosis_version, diagnosis_code, confirmed_on);
-create index fk80_025_diagnosis_sources_evidence_id on diagnosis_sources (evidence_id);
---@end
 create index fk80_026_assessment_relations_replacement_id on assessment_relations (replacement_id);
 create index fk80_027_assessment_evidence_evidence_id on assessment_evidence (evidence_id);
 --@if medical
-create index fk80_028_assessment_diagnoses_fact_version_id on assessment_diagnoses (fact_version_id);
 create index fk80_029_assessment_procedures_procedure_id on assessment_procedures (procedure_id);
-create index fk80_030_assessment_observations_assessment_id on assessment_observations (assessment_id, instrument_scheme, instrument_code, version_code, metric_code);
 --@end
 create index fk80_031_benefit_event_groups_clause_version_id on benefit_event_groups (clause_version_id);
 create index fk80_032_benefit_event_groups_evidence_id on benefit_event_groups (evidence_id);
@@ -10106,9 +9971,6 @@ create index fk80_171_h_medical_encounters_incident_party_id on h_medical_encoun
 create index fk80_172_h_item_stays_item_id on h_item_stays (item_id);
 create index fk80_173_h_item_stays_encounter_id on h_item_stays (encounter_id);
 create index fk80_174_h_procedures_incident_party_id on h_procedures (incident_party_id);
-create index fk80_175_h_assessments_incident_party_id on h_assessments (incident_party_id);
-create index fk80_176_h_assessment_results_instrument_code on h_assessment_results (instrument_scheme, instrument_code, version_code, metric_code);
-create index fk80_177_h_assessment_results_assessment_id on h_assessment_results (assessment_id);
 --@end
 create index ix_h_expense_documents_issuer on h_expense_documents (issuer_party_id);
 create index fk80_179_h_expense_lines_receipt_ref on h_expense_lines (receipt_ref);
@@ -10197,19 +10059,19 @@ begin
  ('incident_roles','K','LINK','write',null),
  ('incident_categories','K','LINK','write',null),
  ('item_incidents','K','LINK','write',null),
- ('death_findings','K','APPEND','write','iso76'),
+ ('fact_types','K','APPEND','write','iso76'),
+ ('fact_source_types','K','APPEND','write','iso76'),
+ ('fact_codes','K','APPEND','write','iso76'),
+ ('fact_series','K','APPEND','write','iso76'),
+ ('fact_versions','K','APPEND','write','iso76'),
+ ('fact_sources','K','APPEND','write','iso76'),
  ('incident_links','K','LINK','write',null),
- ('functional_findings','K','APPEND','write',null),
- ('survival_checks','K','APPEND','write',null),
 --@if medical
  ('medical_encounters','O','VERSIONED','write',null),
  ('ward_segments','O','VERSIONED','write',null),
  ('item_stays','O','LINK','write',null),
- ('diagnoses','O','APPEND','write',null),
  ('procedures','O','VERSIONED','write',null),
- ('assessments','O','VERSIONED','write',null),
  ('assessment_metrics','O','APPEND','write',null),
- ('assessment_results','O','VERSIONED','write',null),
 --@end
  ('expense_documents','K','VERSIONED','write',null),
  ('expense_lines','K','VERSIONED','write',null),
@@ -10255,10 +10117,8 @@ begin
  ('claim_reserve_lines','O','APPEND','write',null),
  ('reserve_movements','O','APPEND','write','iso'),
 --@end
- ('decision_deaths','K','APPEND','write','iso'),
  ('decision_causes','K','APPEND','write','iso'),
- ('decision_findings','K','APPEND','write','iso'),
- ('decision_survival','K','APPEND','write','iso'),
+ ('decision_facts','K','APPEND','write','iso'),
  ('awarded_benefits','K','APPEND','write','iso'),
 --@if payment_options
  ('premium_waivers','O','APPEND','write','iso'),
@@ -10266,8 +10126,7 @@ begin
 --@end
  ('beneficiary_findings','K','APPEND','write','iso'),
  ('benefit_installments','K','APPEND','write','iso'),
- ('installment_survival','K','APPEND','write','iso'),
- ('installment_findings','K','APPEND','write','iso'),
+ ('installment_facts','K','APPEND','write','iso'),
  ('benefit_allocations','K','APPEND','write','iso'),
  ('settlement_adjustments','K','APPEND','write','iso'),
  ('payment_instructions','K','APPEND','write','iso'),
@@ -10285,12 +10144,6 @@ begin
 --@end
  ('identity_review_evidence','K','APPEND','write',null),
  ('item_evidence','K','LINK','write',null),
- ('death_finding_evidence','K','APPEND','write','iso76'),
- ('functional_finding_evidence','K','APPEND','write',null),
- ('survival_check_evidence','K','APPEND','write',null),
---@if medical
- ('diagnosis_evidence','O','APPEND','write',null),
---@end
  ('member_eligibility_evidence','O','APPEND','write',null),
  ('beneficiary_finding_evidence','K','APPEND','write','iso'),
 --@if loss
@@ -10347,10 +10200,9 @@ begin
  ('criterion_outcomes','E','APPEND','write7','iso7'),
  ('benefit_eligibility_assessments','K','APPEND','write7','iso7'),
  ('assessment_evidence','K','APPEND','write7','iso7'),
+ ('assessment_facts','K','APPEND','write7','iso7'),
 --@if medical
- ('assessment_diagnoses','O','APPEND','write7','iso7'),
  ('assessment_procedures','O','APPEND','write7','iso7'),
- ('assessment_observations','O','APPEND','write7','iso7'),
 --@end
  ('run_assessments','K','APPEND','write7','iso7'),
  ('benefit_deadline_rules','E','APPEND','write7','iso7'),
@@ -10394,10 +10246,6 @@ begin
  ('fx_confirmations','O','APPEND','write','iso'),
 --@end
  ('benefit_obligations','K','APPEND','append8','iso8'),
---@if medical
- ('diagnosis_versions','O','APPEND','append8','iso8'),
- ('diagnosis_sources','O','APPEND','append8','iso8'),
---@end
  ('assessment_relations','K','APPEND','append8','iso8'),
  ('rule_conclusions','K','APPEND','append8','iso8'),
  ('decision_exceptions','K','APPEND','append8','iso8'),
@@ -10555,8 +10403,6 @@ begin
  ('h_ward_segments','O','APPEND','write18','iso18'),
  ('h_item_stays','O','APPEND','write18','iso18'),
  ('h_procedures','O','APPEND','write18','iso18'),
- ('h_assessments','O','APPEND','write18','iso18'),
- ('h_assessment_results','O','APPEND','write18','iso18'),
 --@end
  ('h_expense_documents','K','APPEND','write18','iso18'),
  ('h_expense_lines','K','APPEND','write18','iso18'),
@@ -11917,7 +11763,7 @@ begin
   set constraints party.person80, claim.complete22 immediate;
   set constraints party.person80, claim.complete22 deferred;
  when 'clinical' then
-  insert into medical.assessment_metrics values(p->>'instrument_scheme',p->>'instrument',p->>'version',p->>'metric');
+  insert into medical.assessment_metrics values(k,p->>'instrument_scheme',p->>'instrument',p->>'version',p->>'metric');
  when 'registry' then
   insert into property.catastrophes values(k);
  when 'catalog' then

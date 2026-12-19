@@ -48,12 +48,12 @@ id GW party_identifiers persons identity_reviews identity_review_evidence|重號
 obj OM insured_subjects subject_parties subject_properties coverage_subjects|保障與標的一致
 incident OM incidents incident_revisions revision_causes revision_evidence run_incidents|採用哪一版事故及多因
 item GW submission_items item_review_units claim_review_units.occurrence_ref coverage_benefits.benefit_ref|漏審及錯派
-due FI benefit_due_events survival_checks decision_survival|無事故到期及生存認定
-death OM death_findings death_finding_evidence decision_deaths decision_causes.finding_code ~PROXIMATE ~EXCLUDED ~adopt76|死亡版本、證據時序及近因採信
-diagnosis FH diagnosis_versions diagnosis_sources assessment_diagnoses benefit_eligibility_assessments.result_code|診斷與各條款認定分離
+due FI benefit_due_events fact_versions decision_facts|無事故到期及生存認定
+death OM fact_versions fact_sources decision_facts decision_causes.finding_code ~PROXIMATE ~EXCLUDED ~adopt76|死亡版本、證據時序及近因採信
+diagnosis FH fact_series fact_versions fact_sources assessment_facts benefit_eligibility_assessments.result_code|診斷與各條款認定分離
 assess FI assessment_cases assessment_relations.relation_type run_assessments benefit_eligibility_assessments.effective_on|同日多次認定、差額及採用版
-dis FI functional_findings decision_findings qualification_intervals benefit_eligibility_periods|失能程度、持續期間及復工
-metric FH assessment_metrics assessment_results assessment_observations|量表門檻與單位
+dis FI fact_versions decision_facts qualification_intervals benefit_eligibility_periods|失能程度、持續期間及復工
+metric FH fact_types.unit_code fact_versions.measurement assessment_facts|量表門檻與單位
 stay FH medical_encounters.encounter_type ward_segments item_stays benefit_event_encounters|住院合併條件與日數
 surgery FH procedures procedure_sites procedure_sessions assessment_procedures|同場同部位與限次
 period OM incident_windows benefit_event_groups run_event_groups benefit_event_incidents|事故時間窗與群組
@@ -113,7 +113,7 @@ for x in rules.splitlines():
  require(k not in checks and src in refs,k)
  checks[k]=(src,tests,b)
 feature=(D/'claims.feature').read_text(encoding='utf-8')
-require(hashlib.sha256(feature.encode()).hexdigest()=='34ed0dd356375f6751558e2b444fb4f83ff038b800fee335ba178f153696c645','Gherkin 基準已變更，請先審查差異')
+require(hashlib.sha256(feature.encode()).hexdigest()=='23a9bb5b9357c40ba1d976d7e331744b6c7e3ff8670b68cec021fa751907b181','Gherkin 基準已變更，請先審查差異')
 parsed=Parser().parse(feature);parsed['uri']='claims.feature'
 pickles=Compiler().compile(parsed)
 metadata={line+1: json.loads(row[4:]) for line,row in enumerate(feature.splitlines(),1) if row.startswith('  # {')}
@@ -201,7 +201,7 @@ for k in 'IRD':
  for i,line in enumerate(sql.splitlines(),ln):
   if not line.strip().startswith('--'):literals[k+str(i)]=line
  catalogs[k]=tables,loc,fks,cols,pk,literals
-for k,internal,public in [('I',86,1),('R',1,0),('D',1,0)]:
+for k,internal,public in [('I',85,1),('R',1,0),('D',1,0)]:
  require(uuid_counts[k]==Counter(uuidv7=internal,uuidv4=public),(k,uuid_counts[k]))
  print(k,'UUID defaults',dict(uuid_counts[k]))
 @lru_cache(None)
@@ -241,7 +241,7 @@ for k in 'I':
  q=docs[k]
  for m in re.finditer(r'(?ms)^create function (?:\w+\.)?(\w+)\(.*?\$\$;',q):
   guards[k,m[1]]=m[0],q.count('\n',0,m.start())+1
-bindings="""policy:check_review_unit_policy term:verify_contract12 plan:check_run_context group:check_group_basis id:person80 obj:check_subject_subtype incident:check_run_context item:check_completion due:check_run_context death:adopt76 diagnosis:review7 assess:review7 dis:review7 metric:medical_basis22 stay:medical_basis22 surgery:session_check15 period:check_event_members13 elect:verify13 calc:reconcile_decision award:award75 exp:expense82 proof:project22 med:expense82 loss:inspect_seal repair:expense82 liab:check_pc18 legal:check_scope20 ded:guard_deductible18 other:check_expenses15 share:coordinate11 hold:hold78 family:member78 limit:check_limits restore:check_movement13 mort:mortgage_check15 prior:coordinate11 event:open77 doc:check_run_context interest:check_interest7 decision:review7 review:verify_review version:verify22 impact:check_impact22 split:shares71 ratio:shares71 recipient:assign81 inst:installment_payable waiver:verify_effect13 fund:verify_effect13 offset:check_direction settle:check_settlement14 pay:payment_guard request:submit72 finance:guard_payable refund:guard_returns15 recover:check_direction reserve:reserve21 rule:protect_rule17 source:check_inputs23 received:check_inputs23 scope:check_inputs23 fx:expense82 pet:vet83 joint:joint21 transfer:transfer14"""
+bindings="""policy:check_review_unit_policy term:verify_contract12 plan:check_run_context group:check_group_basis id:person80 obj:check_subject_subtype incident:check_run_context item:check_completion due:check_run_context death:adopt76 diagnosis:review7 assess:review7 dis:review7 metric:validate_fact stay:medical_basis22 surgery:session_check15 period:check_event_members13 elect:verify13 calc:reconcile_decision award:award75 exp:expense82 proof:project22 med:expense82 loss:inspect_seal repair:expense82 liab:check_pc18 legal:check_scope20 ded:guard_deductible18 other:check_expenses15 share:coordinate11 hold:hold78 family:member78 limit:check_limits restore:check_movement13 mort:mortgage_check15 prior:coordinate11 event:open77 doc:check_run_context interest:check_interest7 decision:review7 review:verify_review version:verify22 impact:check_impact22 split:shares71 ratio:shares71 recipient:assign81 inst:installment_payable waiver:verify_effect13 fund:verify_effect13 offset:check_direction settle:check_settlement14 pay:payment_guard request:submit72 finance:guard_payable refund:guard_returns15 recover:check_direction reserve:reserve21 rule:protect_rule17 source:check_inputs23 received:check_inputs23 scope:check_inputs23 fx:expense82 pet:vet83 joint:joint21 transfer:transfer14"""
 binding=dict(a.split(':') for a in bindings.split())
 require(binding.keys()==checks.keys(),'missing family')
 def extra(s,k):
@@ -302,7 +302,7 @@ for scenario,s in zip(pickles,specs):
   if s['given'] in ('PROGRESSION','CORRECTION','REVOCATION','CONFIRMATION','REASSESSMENT','COMPARISON'):tkn+=['~'+s['given']]
   if 'exp' in s['labels']:tkn+=['run_expenses>submission_items','run_expenses.expense_item_id','expense_documents.external_key','expense_allocations.replaces_split','run_expenses.expense_rate','run_expenses>run_evidence','h_expense_documents.external_key']
   if 'recipient' in s['labels']:tkn+=['benefit_recipient_assignments.suspended']
-  if 'pet' in s['labels']:tkn+=['diagnosis_versions.care_encounter_id','h_assessments.care_encounter_id']
+  if 'pet' in s['labels']:tkn+=['fact_series.care_encounter_id','fact_sources>evidence_records']
   if 'repair' in s['labels']:tkn+=['h_item_losses.loss_id','h_item_losses.item_id']
   for group,token in [('exp','run_expenses.converted_amount'),('award','run_award_bases.award_cap'),('reserve','reserve_conversions.target_amount'),('request','payment_request_sources.line_amount'),('calc','claim_calculations.suggested_amount')]:
    if group in s['labels']:tkn.append(token)
