@@ -1,3 +1,6 @@
+begin;
+create schema reinsurance;
+set local search_path=reinsurance,pg_temp;
 -- A cedent transfers a fraction of its own liability, never the insured's right.
 create table reinsurance.cessions (
  policy_id uuid not null,
@@ -103,3 +106,20 @@ revoke all on function reinsurance.confirm_v1() from public;
 create trigger confirm before insert on reinsurance.cessions for each row execute function reinsurance.confirm_v1();
 create trigger confirm before insert on reinsurance.bases for each row execute function reinsurance.confirm_v1();
 create trigger z_cap before insert on reinsurance.recoverables for each row execute function reinsurance.confirm_v1();
+--@include domains/shared/immutable.sql
+--@links 'policy_admin.term','finance.paid','claim.request'
+--@include domains/shared/events.sql
+do $routes$ begin
+if to_regrole('relay_claim_reinsurance') is not null then
+             grant usage on schema reinsurance to relay_claim_reinsurance;
+             grant execute on function reinsurance.deliver(text,text,uuid,integer,uuid,jsonb) to relay_claim_reinsurance; end if;
+if to_regrole('relay_finance_reinsurance') is not null then
+             grant usage on schema reinsurance to relay_finance_reinsurance;
+             grant execute on function reinsurance.deliver(text,text,uuid,integer,uuid,jsonb) to relay_finance_reinsurance; end if;
+if to_regrole('relay_policy_admin_reinsurance') is not null then
+             grant usage on schema reinsurance to relay_policy_admin_reinsurance;
+             grant execute on function reinsurance.deliver(text,text,uuid,integer,uuid,jsonb) to relay_policy_admin_reinsurance; end if;
+end; $routes$;
+do $read$ begin if to_regrole('reinsurance_service') is not null then grant select on reinsurance.inbox_v1 to reinsurance_service; end if; end; $read$;
+--@include domains/shared/history.sql
+commit;

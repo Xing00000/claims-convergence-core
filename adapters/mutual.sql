@@ -1,3 +1,6 @@
+begin;
+create schema mutual;
+set local search_path=mutual,pg_temp;
 -- Optional federation adapter. One mandate per immutable product version.
 create table mutual.mandates (
  mandate_id uuid primary key,
@@ -94,3 +97,5 @@ begin
 end;
 $members$;
 revoke all on function mutual.guard(), mutual.authorize() from public;
+--@include domains/shared/immutable.sql
+commit;

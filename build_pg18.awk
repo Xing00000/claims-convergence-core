@@ -39,8 +39,7 @@ function render(path,    row,status,part,n,j,active,branch) {
         gsub(/@owner/,owner,row)
         gsub(/@links/,links,row)
         gsub(/@capabilities/,selected,row)
-        if (owner == "catalog" && (path == "domains/models.sql" || path == "domains/deductible_options.sql"))
-            gsub(/(product|liability|evidence|claim)\./,"catalog.",row)
+        gsub(/@product/,owner == "catalog" ? "catalog" : "product",row)
         print row
     }
     if (status < 0 || branch) fail("unreadable or incomplete SQL: " path)
@@ -69,7 +68,8 @@ BEGIN {
     for (i=1; i<=total; i++) {
         owner = profiles[i] == "claims" ? "claim" : profiles[i]
         links = ""
-        render("install/" profiles[i] ".sql")
+        folder = (owner == "mutual" || owner == "notary") ? "adapters" : "domains"
+        render(folder "/" profiles[i] ".sql")
     }
     exit
 }

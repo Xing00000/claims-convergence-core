@@ -1,13 +1,13 @@
 # 理賠資料的寫入權
 
-本表涵蓋原通用、壽險與財務 DDL 聯集的 422 張表，以及理賠和財務新增的收送事件、保障依據與入帳核對表。名稱採原有 schema。外置表在理賠建庫中必須不存在。其他三類都有理賠本地實體，且只允許受信任的本地命令寫入。
+本表列出全部理賠能力的寫入責任，以及理賠需識別的外部依賴。外置表須存在於對應的上游模組，且不能出現在獨立建置的理賠庫。
 
 - **外置**由其他領域維護。規則在 catalog 部署的 rules schema，組織與偏好在 directory，巨災碼在 registry，帳務在 finance 和 accounting。
 - **投影**保存判定所需的外來資料。權威正本由上游維護，不能用理賠端的更正直接批改契約或反寫病歷。
 - **回執**記錄理賠收到的結果。原始匯率、贖回、撥款與入帳的執行權仍在外部。
 - **本地**是理賠負責的決定、證據、使用歷程與關聯。案件採信過的外來事實也要保留當時版本。
 
-此表界定責任。各領域本次實作的傳輸範圍見[生命週期](../LIFECYCLE.md)。例如契約關聯必須參與重播，但轉接器目前只涵蓋識別、版本和事故日保障依據，完整批改條款的匯入仍須擴充。
+此表界定責任。各領域的傳輸範圍見[生命週期](lifecycle.md)。例如契約關聯必須參與重播，但轉接器目前只涵蓋識別、版本和事故日保障依據，完整批改條款的匯入仍須擴充。
 
 |類型|資料責任|schema|表名|
 |---|---|---|---|
@@ -19,8 +19,8 @@
 |回執|保服、財務與投資|settlement|offset_debts|
 |外置|商品規則編輯與發布|rules|arguments benefit_inputs bindings call_arguments constants decision_rows decision_tables input_nodes model_calls model_versions|
 |外置|商品規則編輯與發布|rules|nodes operations output_overrides outputs release_manifests released_models row_fields|
-|外置|災害登錄|property|catastrophe_codes|
-|外置|組織與偏好|party|organization_unit_relations party_preferences party_roles unit_names|
+|外置|災害登錄|registry|catastrophe_codes|
+|外置|組織與偏好|directory|organization_unit_relations party_preferences party_roles unit_names|
 |外置|財務與會計|accounting|journal_entries journal_lines|
 |外置|財務與會計|finance|disbursements payable_events payable_lines payables|
 |投影|他保與外部給付|adjudication|external_payment_events other_coverage_versions other_insurance_coverages other_insurance_payments|

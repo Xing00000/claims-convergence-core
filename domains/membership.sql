@@ -1,3 +1,6 @@
+begin;
+create schema membership;
+set local search_path=membership,pg_temp;
 -- Member voting rights have no dependence on insurance shares or chain addresses.
 create table membership.members (
  member_id uuid primary key, joined_on date not null check(isfinite(joined_on)),
@@ -71,3 +74,11 @@ create trigger capture after insert on membership.meetings for each row execute 
 create trigger ballot before insert on membership.votes for each row execute function membership.guard();
 create trigger tally before insert on membership.resolutions for each row execute function membership.guard();
 create trigger distribution after insert on membership.resolutions for each row execute function membership.guard();
+--@include domains/shared/immutable.sql
+do $acl$ begin
+          if to_regrole('membership_service') is not null then
+           revoke insert on membership.roll,membership.allocations,membership.votes from membership_service;
+          end if;
+        end; $acl$;
+--@include domains/shared/history.sql
+commit;

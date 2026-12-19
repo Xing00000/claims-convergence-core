@@ -1,7 +1,10 @@
 # 獨立手算判準及鍵值反例，不執行 SQL
 from pathlib import Path
 from pglast import parse_sql, parse_plpgsql, ast
-ddl=(Path(__file__).resolve().parents[2]/'domains/replay.sql').read_text()
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from deployment import replay_sql
+ddl=replay_sql()
 stmts=[q.stmt for q in parse_sql(ddl)]
 keys={t.relation.relname:[tuple(k.sval for k in z.keys) for z in t.tableElts
       if isinstance(z,ast.Constraint) and z.keys] for t in stmts if isinstance(t,ast.CreateStmt)}

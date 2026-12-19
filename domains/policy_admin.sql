@@ -1,3 +1,7 @@
+begin;
+create schema policy_admin;
+set local search_path=policy_admin,pg_temp;
+--@include domains/shared/deductible_contract.sql
 create table policy_admin.policies (
  policy_id uuid not null default uuidv7(),
  policy_no text not null check (policy_no=btrim(policy_no) and policy_no<>''),
@@ -167,3 +171,66 @@ end;
 $$;
 revoke all on function policy_admin.certify_v1() from public;
 create trigger certify after insert on policy_admin.versions for each row execute function policy_admin.certify_v1();
+--@include domains/shared/immutable.sql
+--@links 'applications.submitted','underwriting.ruling','billing.premium','endorsements.approved','underwriting.amended','catalog.offer'
+--@include domains/shared/events.sql
+create view policy_admin.to_endorsements as select topic,object_id,revision,event_id,
+                    body-'schedule'-'application_id' as body from policy_admin.outbox where topic in ('term');
+create view policy_admin.to_claim as select topic,object_id,revision,event_id,
+                    body-'options'-'programs' as body from policy_admin.outbox where topic in ('term');
+create view policy_admin.to_reinsurance as select topic,object_id,revision,event_id,
+                    jsonb_build_object('effective_on',body->'effective_on','valid_until',body->'valid_until','status',body->'status') as body from policy_admin.outbox where topic in ('term');
+do $routes$ begin
+if to_regrole('relay_applications_policy_admin') is not null then
+             grant usage on schema policy_admin to relay_applications_policy_admin;
+             grant execute on function policy_admin.deliver(text,text,uuid,integer,uuid,jsonb) to relay_applications_policy_admin; end if;
+if to_regrole('relay_billing_policy_admin') is not null then
+             grant usage on schema policy_admin to relay_billing_policy_admin;
+             grant execute on function policy_admin.deliver(text,text,uuid,integer,uuid,jsonb) to relay_billing_policy_admin; end if;
+if to_regrole('relay_catalog_policy_admin') is not null then
+             grant usage on schema policy_admin to relay_catalog_policy_admin;
+             grant execute on function policy_admin.deliver(text,text,uuid,integer,uuid,jsonb) to relay_catalog_policy_admin; end if;
+if to_regrole('relay_endorsements_policy_admin') is not null then
+             grant usage on schema policy_admin to relay_endorsements_policy_admin;
+             grant execute on function policy_admin.deliver(text,text,uuid,integer,uuid,jsonb) to relay_endorsements_policy_admin; end if;
+if to_regrole('relay_underwriting_policy_admin') is not null then
+             grant usage on schema policy_admin to relay_underwriting_policy_admin;
+             grant execute on function policy_admin.deliver(text,text,uuid,integer,uuid,jsonb) to relay_underwriting_policy_admin; end if;
+if to_regrole('relay_policy_admin_endorsements') is not null then
+             grant usage on schema policy_admin to relay_policy_admin_endorsements;
+             grant select on policy_admin.to_endorsements to relay_policy_admin_endorsements; end if;
+if to_regrole('relay_policy_admin_claim') is not null then
+             grant usage on schema policy_admin to relay_policy_admin_claim;
+             grant select on policy_admin.to_claim to relay_policy_admin_claim; end if;
+if to_regrole('relay_policy_admin_reinsurance') is not null then
+             grant usage on schema policy_admin to relay_policy_admin_reinsurance;
+             grant select on policy_admin.to_reinsurance to relay_policy_admin_reinsurance; end if;
+end; $routes$;
+-- Contract identities only. A policy number alone never proves eligibility.
+create view policy_admin.outgoing as
+ select coverage_id as object_id, 1::bigint as revision,
+   jsonb_build_object('policy',policy_id,'number',policy_no,'scope',coverage_scope,
+    'coverage',coverage_no,'component',component_kind,'product',product_ref) as payload
+ from policy_admin.policy_coverages join policy_admin.policies using(policy_id)
+ where exists (select from policy_admin.versions v
+               where v.policy_id=policy_coverages.policy_id and v.revision=1 and exists(
+                select from policy_admin.inbox_v1 m, jsonb_array_elements(m.body->'schedule') b
+                where m.origin='applications' and m.object_id=v.application_id
+                   and (b->>'coverage_id')::uuid=policy_coverages.coverage_id));
+create view policy_admin.proposed_sections as
+ select distinct m.object_id as application_id,(b->>'coverage_id')::uuid as coverage_id,
+ b->>'scope' as scope,b->>'code' as code,b->>'kind' as kind,m.body#>>'{quote,product_ref}' as product_ref
+ from policy_admin.inbox_v1 m,jsonb_array_elements(m.body->'schedule') b where m.origin='applications';
+create view policy_admin.deductible_choices as
+ select object_id as policy_id,revision,body->'choices' as choices,body->'epochs' as epochs
+ from policy_admin.outbox where topic='term';
+do $read$
+begin
+ if to_regrole('policy_admin_service') is not null then
+   grant select on policy_admin.proposed_sections,policy_admin.deductible_choices to policy_admin_service;
+ end if;
+end;
+$read$;
+--@include domains/shared/feed.sql
+--@include domains/shared/history.sql
+commit;

@@ -22,9 +22,3 @@ awk -f build_pg18.awk claims > claims.sql
 ```
 
 以 `select claim.capabilities_v1()` 檢查安裝結果。商品發布者在 `catalog.calculation_rule_versions.required_capabilities` 明列依賴。理賠的獨立驗算者須核對必要能力、實際成品和取得的證據。缺少依賴、未知事實或不支援的元件時整筆收件回滾。沒有安裝實體表的地方，部分既有查詢使用唯讀空檢視表維持欄位型別。不能把空結果當成給付資格證明。
-
-## 舊模型的資料銜接
-
-[原始基準](https://github.com/Xing00000/claims-convergence-core/tree/76fb0a8fa5bdbd94d558532cb632b4b5d6721938)保留舊建置與說明。原先獨有的五張查核表已併入[給付查核能力](domains/benefit_checks.sql)。產品判準增加 check_scope。個人透過 subject_parties 對照人員，團體透過審理當次採用的投保名冊取得被保險人。標的 UUID 和當事人 UUID 分別管理，不能假設相同。
-
-舊資料庫須另做映射、移轉與核對。尤其是原始保單號、保障標的、名冊歷程、條款版本、查核證據、付款冪等鍵和已封存結果。建庫器只接受新庫，無就地升降級選項。切換前應按舊鍵核對歷史重播與未結金額，不能重新發布舊規則冒充歷史版本。

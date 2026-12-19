@@ -38,42 +38,19 @@ def check_ownership():
 
     current = tables("claims")
     inventory = {}
-    for line in (ROOT / "domains/ownership.md").read_text().splitlines():
+    for line in (ROOT / "docs/ownership.md").read_text().splitlines():
         if line.startswith(("|本地|", "|外置|", "|投影|", "|回執|")):
             _, kind, _, schema, names, _ = line.split("|")
             for table in names.split():
                 key = schema + "." + table
                 assert key not in inventory, key
                 inventory[key] = kind
-    legacy = set(inventory) - {
-        "adjudication.deductible_runs",
-        "product.deductible_options",
-        "product.deductible_sections",
-        "claim.inbox",
-        "claim.cover_adoptions",
-        "claim.run_cover",
-        "claim.inbox_v1",
-        "claim.outbox",
-        "claim.fact_times",
-        "finance.fact_times",
-        "claim.deliveries_v2",
-        "finance.deliveries_v2",
-        "finance.recovery_orders",
-        "finance.recovery_receipts",
-        "finance.outbox",
-        "finance.inbox_v1",
-        "accounting.payment_postings",
-    }
-    assert len(legacy) == 422 and current <= set(inventory)
-    assert tables("finance") <= set(inventory)
-    assert {k for k, v in inventory.items() if v == "外置"} == set(inventory) - current
-    print(
-        "Ownership",
-        len(legacy),
-        "original tables,",
-        len(legacy - current),
-        "outside claims including finance",
-    )
+    external = {k for k, v in inventory.items() if v == "外置"}
+    assert set(inventory) - external == current, set(inventory) ^ (current | external)
+    assert tables("finance") <= external
+    upstream = set().union(*(tables(p) for p in ("catalog", "directory", "registry", "finance")))
+    assert external <= upstream, external - upstream
+    print("Ownership", len(current), "claims tables,", len(external), "external dependencies")
 
 
 def install(connect, name, bundled):

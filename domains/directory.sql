@@ -1,3 +1,6 @@
+begin;
+create schema directory;
+set local search_path=directory,pg_temp;
 create table directory.evidence_records (evidence_id uuid primary key);
 create table directory.parties (
  party_id uuid not null default uuidv7(),
@@ -101,3 +104,7 @@ create view directory.outgoing as
    jsonb_build_object('kind',party_kind,'name',v.display_name,
      'effective_on',effective_on,'proof',evidence_id) as payload
  from directory.party_versions v join directory.parties p using(party_id);
+--@include domains/shared/immutable.sql
+--@include domains/shared/feed.sql
+--@include domains/shared/history.sql
+commit;

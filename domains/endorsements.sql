@@ -1,3 +1,6 @@
+begin;
+create schema endorsements;
+set local search_path=endorsements,pg_temp;
 create table endorsements.changes (
  change_id uuid primary key,
  policy_id uuid not null,
@@ -119,3 +122,33 @@ begin
  end if;
 end;
 $review$;
+--@include domains/shared/immutable.sql
+--@links 'policy_admin.term','underwriting.amended'
+--@include domains/shared/events.sql
+create view endorsements.to_underwriting as select topic,object_id,revision,event_id,
+                    body as body from endorsements.outbox where topic in ('proposed');
+create view endorsements.to_policy_admin as select topic,object_id,revision,event_id,
+                    body as body from endorsements.outbox where topic in ('approved');
+do $routes$ begin
+if to_regrole('relay_endorsements_underwriting') is not null then
+             grant usage on schema endorsements to relay_endorsements_underwriting;
+             grant select on endorsements.to_underwriting to relay_endorsements_underwriting; end if;
+if to_regrole('relay_endorsements_policy_admin') is not null then
+             grant usage on schema endorsements to relay_endorsements_policy_admin;
+             grant select on endorsements.to_policy_admin to relay_endorsements_policy_admin; end if;
+if to_regrole('relay_policy_admin_endorsements') is not null then
+             grant usage on schema endorsements to relay_policy_admin_endorsements;
+             grant execute on function endorsements.deliver(text,text,uuid,integer,uuid,jsonb) to relay_policy_admin_endorsements; end if;
+if to_regrole('relay_underwriting_endorsements') is not null then
+             grant usage on schema endorsements to relay_underwriting_endorsements;
+             grant execute on function endorsements.deliver(text,text,uuid,integer,uuid,jsonb) to relay_underwriting_endorsements; end if;
+end; $routes$;
+create view endorsements.deductible_menu as
+         select object_id,revision,body->'options' as options,body->'programs' as programs,
+                body->'choices' as choices,body->'state' as publication
+          from endorsements.inbox_v1 where origin='policy_admin' and topic='term';
+         do $read$ begin if to_regrole('endorsements_service') is not null then
+           grant select on endorsements.deductible_menu to endorsements_service;
+         end if; end; $read$;
+--@include domains/shared/history.sql
+commit;

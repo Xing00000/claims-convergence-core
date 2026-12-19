@@ -1,3 +1,6 @@
+begin;
+create schema billing;
+set local search_path=billing,pg_temp;
 create table billing.invoices (
  application_id uuid primary key,
  premium bigint not null check (premium>0),
@@ -90,3 +93,18 @@ end;
 $$;
 revoke all on function billing.post_v1(),billing.confirm_v1() from public;
 create trigger paid after insert on billing.collections for each row execute function billing.confirm_v1();
+--@include domains/shared/immutable.sql
+--@links 'underwriting.ruling'
+--@include domains/shared/events.sql
+create view billing.to_policy_admin as select topic,object_id,revision,event_id,
+                    body as body from billing.outbox where topic in ('premium');
+do $routes$ begin
+if to_regrole('relay_underwriting_billing') is not null then
+             grant usage on schema billing to relay_underwriting_billing;
+             grant execute on function billing.deliver(text,text,uuid,integer,uuid,jsonb) to relay_underwriting_billing; end if;
+if to_regrole('relay_billing_policy_admin') is not null then
+             grant usage on schema billing to relay_billing_policy_admin;
+             grant select on billing.to_policy_admin to relay_billing_policy_admin; end if;
+end; $routes$;
+--@include domains/shared/history.sql
+commit;

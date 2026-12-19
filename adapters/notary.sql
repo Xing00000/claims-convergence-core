@@ -1,3 +1,6 @@
+begin;
+create schema notary;
+set local search_path=notary,pg_temp;
 -- A private mapping with one anchor per network and version. Salts remain off-chain.
 create table notary.mappings (
  context text not null check(btrim(context)<>''),
@@ -9,3 +12,5 @@ create table notary.mappings (
  primary key(context,object_id,revision,network),
  unique(network,reference)
 );
+--@include domains/shared/immutable.sql
+commit;

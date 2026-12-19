@@ -1,4 +1,4 @@
-"""641 筆靜態驗證。Python 3.11+，不連資料庫。
+"""457 筆靜態驗證。Python 3.11+，不連資料庫。
 python -m pip install gherkin-official==32.2.0 pglast==8.9
 python tests/verify.py
 python tests/verify.py --output /tmp/claims-results
@@ -26,19 +26,15 @@ if output:output.mkdir(parents=True,exist_ok=True)
 def report(name):
  return (output/name).open('w',encoding='utf-8-sig',newline='') if output else nullcontext(StringIO())
 root=D.parent
-from deployment import CAPABILITIES, build
+from deployment import CAPABILITIES, build, replay_sql
 # Check installed SQL, including the real optional guards. Coordinates in the
 # witnesses refer to the assembled claims/finance SQL or the named SQL source.
-def source(name):
- return (root/'domains'/name).read_text()
-claims_spec=(root/'insurance_claims_v0_1_9.md').read_text()
-claims_core,separator,_=build('claims').partition('set local search_path = public, pg_temp;')
-assert separator, 'missing claims/replay boundary'
-docs={
- 'I':source('finance.sql')+'\n'+claims_core,
- 'R':source('replay.sql'),
- 'D':source('models.sql'),
-}
+claims_spec=(root/'docs/claims.md').read_text()
+claims_core=build('claims').split('set local search_path = public, pg_temp;')[0]
+finance=build('finance').split('create table finance.outbox (')[0]
+catalog=build('catalog')
+models=catalog[catalog.index('create schema rules;'):catalog.index('do $access$')]
+docs={'I':finance+'\n'+claims_core, 'R':replay_sql(), 'D':models}
 refs={'GW': ['Auto Body', 'lineItems', 'payees', 'Supplement'], 'GR': ['one coverage', 'one claimant', 'auto repair'], 'GM': ['multicurrency', 'claim currency', 'reserve currency'], 'GH': ['history-events', 'CustomHistory'], 'GP': ['GET /policy/v1/policies'], 'FI': ['Disability Insurance', 'Absence'], 'DC': ['Reserve', 'payments', 'audit trails'], 'OM': ['Expense Payment', 'Loss Payment', 'Expense Reserve', 'Expense Recovery', 'Loss Payee'], 'CM': ['line or claim level adjustment', 'CARC'], 'FH': ['Claim.item 0..*', 'Claim.item.encounter 0..*', 'Claim.item.net 0..1', 'Claim.payee 0..1'], 'FR': ['ClaimResponse.item.adjudication 1..*', 'ClaimResponse.payment 0..1'], 'FP': ['PaymentReconciliation.detail 0..*', 'PaymentReconciliation.detail.payee 0..1', 'PaymentReconciliation.detail.amount 0..1', 'PaymentReconciliation.detail.response 0..1']}
 def require(b,msg):
  if not b:raise ValueError(msg)
@@ -117,15 +113,19 @@ for x in rules.splitlines():
  require(k not in checks and src in refs,k)
  checks[k]=(src,tests,b)
 feature=(D/'claims.feature').read_text(encoding='utf-8')
-require(hashlib.sha256(feature.encode()).hexdigest()=='52ac328116d443c9bee84249306e103643924539a925d160ea5ceff3e7abdf5a','Gherkin 基準已變更，請先審查差異')
+require(hashlib.sha256(feature.encode()).hexdigest()=='34ed0dd356375f6751558e2b444fb4f83ff038b800fee335ba178f153696c645','Gherkin 基準已變更，請先審查差異')
 parsed=Parser().parse(feature);parsed['uri']='claims.feature'
 pickles=Compiler().compile(parsed)
-metadata=[json.loads(row[4:]) for row in feature.splitlines() if row.startswith('  # {')]
+metadata={line+1: json.loads(row[4:]) for line,row in enumerate(feature.splitlines(),1) if row.startswith('  # {')}
 specs=[]
-for case,meta in zip(pickles,metadata,strict=True):
+for case,child in zip(pickles,parsed['feature']['children'],strict=True):
+ line=child['scenario']['tags'][0]['location']['line']
+ meta=metadata.pop(line,{})
+ meta.setdefault('source',f'claims.feature#L{line}')
  i,*labels=[tag['name'][1:] for tag in case['tags']]
  g,w,goal=[step['text'] for step in case['steps']]
  specs.append(dict({'id':i,'labels':labels,'given':g,'when':w,'then':goal,'kind':'','args':'','out':''},**meta))
+require(not metadata,'試算與來源須緊鄰案例標籤')
 def fixed(*xs):return tuple(map(N,xs))
 def shares(cap,first,a,b):
  v=cap-first
@@ -295,7 +295,7 @@ for scenario,s in zip(pickles,specs):
  require(all(c in refs and refs[c] for c in codes),i)
  for k in ('I',):
   tkn=list(dict.fromkeys(t for x in s['labels'] for t in checks[x][1]))
-  if 'L' in s['scope'] and set(s['labels'])&{'dis','due','inst','survival'}:
+  if set(s['labels'])&{'dis','due','inst','survival'}:
    tkn+=['benefit_checks.criterion_ref','benefit_checks.result_code','check_evidence>benefit_checks',
          'decision_checks>benefit_checks','decision_checks.basis_role','installment_checks>benefit_checks',
          'benefit_checks.as_of_date','benefit_criteria.check_scope','benefit_checks>criterion_outcomes']
@@ -304,7 +304,6 @@ for scenario,s in zip(pickles,specs):
   if 'recipient' in s['labels']:tkn+=['benefit_recipient_assignments.suspended']
   if 'pet' in s['labels']:tkn+=['diagnosis_versions.care_encounter_id','h_assessments.care_encounter_id']
   if 'repair' in s['labels']:tkn+=['h_item_losses.loss_id','h_item_losses.item_id']
-  if set(s['labels'])&{'due','dis'}:tkn+=['benefit_criteria.check_scope','benefit_checks>criterion_outcomes']
   for group,token in [('exp','run_expenses.converted_amount'),('award','run_award_bases.award_cap'),('reserve','reserve_conversions.target_amount'),('request','payment_request_sources.line_amount'),('calc','claim_calculations.suggested_amount')]:
    if group in s['labels']:tkn.append(token)
   hits={t:probe(k,t) for t in tkn}
@@ -346,9 +345,9 @@ for scenario,s in zip(pickles,specs):
   ext=any(v.startswith(('R','D')) for v in hits.values())
   counts[k,ext]+=1
   detail.append([i,k,s['source'],s['given'],s['when'],s['then'],'+'.join(s['labels']),'含規則擴充' if ext else '主模型',' '.join(x+'@'+v for x,v in hits.items()),' '.join(x+'@'+v for x,v in guards_seen.items()),','.join(targets),' '.join(neg),len(neg),s['kind'],s['args'],s['out'],result,'未執行資料庫','、'.join(checks[g][2] for g in s['labels'])])
-require(len(specs)==len(seen)==641 and len(detail)==641 and sum(bool(s['kind']) for s in specs)==97,counts)
+require(len(specs)==len(seen)==457 and len(detail)==457 and sum(bool(s['kind']) for s in specs)==97,counts)
 with report('results.csv') as f:
- w=csv.writer(f);w.writerow('情境 版本 原始來源 前提 操作 預期 群組 必要結構 證據定位 相關函式 修正檢查 逐一移除後均偵測 移除次數 演算 輸入 預期值 試算值 端到端 仍待驗證'.split());w.writerows(detail)
+ w=csv.writer(f);w.writerow('情境 模組 來源 前提 操作 預期 群組 必要結構 證據定位 相關函式 修正檢查 逐一移除後均偵測 移除次數 演算 輸入 預期值 試算值 端到端 仍待驗證'.split());w.writerows(detail)
 print('Gherkin',len(seen),'scopes',counts,'mutations',negative,'checks',chosen)
 
 # Inspect real SQL CHECK expressions using a small three-valued interpreter.

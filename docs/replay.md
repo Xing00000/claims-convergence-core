@@ -1,22 +1,10 @@
-# 理賠規則引擎 ERD 與資料字典｜v0.1.9 條款反驗修正版
+# 理算輸入與重播
 
-**適用範圍**　這是單一核心共用的規則來源與重播擴充設計。搭配 v0.1.9 的 [統一核心](./insurance_claims_v0_1_9.md)及[給付查核能力](./domains/benefit_checks.sql)。規則內容由[規則定義](./claims_rule_definitions.md)管理。文中固定行號連結指向 PR #28 的歷史基線。以下含本次擴充的完整 DDL，須搭配一份基線。本文未部署資料庫或發布規則。
+[理賠模型](claims.md) · [商品規則](rules.md) · [關聯圖](#diagrams) · [欄位字典](#dictionary) · [正規化](#normal) · [封存與追查](#review)
 
-**識別鍵**　`receipt_version_id` 由 PostgreSQL 18 預設 `uuidv7()`。服務預配或匯入時傳原值，版本依業務欄位判斷。
+**BR-85**　商品規則從發布起禁止追加協調條件、覆核要求、條款修飾及輸入宣告。詳見 [領域與驗算契約](../README.md)。
 
-**BR-84 計算責任**　規則引擎輸出金額、上限與採用版本。分配、準備金、請款各由權責服務計算並獨立保存原始輸入、結果和演算法版本。資料庫核對關聯、版本、金額守恆與授權。詳見[服務計算契約](./claims_rule_definitions.md#service84)。
-
-**BR-83 核對**　實支按申請項目及分攤鍵採用，原幣控額後逐行轉案件幣。受領停領不改變給付權利。給付查核模組須按判準指定查驗時點。詳見[逐案靜態反證](tests/claims.feature)。
-
-**通用費用（BR-82）**　[統一核心](./insurance_claims_v0_1_9.md#expense82)與[給付查核能力](./domains/benefit_checks.sql)共用憑證、費用行及分攤序號。規則輸入 `self_paid` 表示依證據核實的自付額，不可直接代入原列金額 `line_amount`。需要逐筆就醫的規則在核心 `rule_fact_inputs` 指定 `expense_encounters` 且 `allow_absence=false`。重播使用封存的版本與分攤鍵。
-
-**受領指定（BR-81）**　規則引擎保留給付認定及理算依據。分配封存後，由理賠端另行核定實際收款人。代領人更換沿用原核賠與分配，依受領明細鍵追查原付款。詳見[統一核心](./insurance_claims_v0_1_9.md#recipients)及[給付查核能力](./domains/benefit_checks.sql)。
-
-[設計範圍](#design) · [條款反驗](#cases) · [關聯圖](#diagrams) · [逐欄字典](#dictionary) · [正規化](#normal) · [封存與追查](#review) · [擴充 DDL](#ddl) · [驗證](#checks)
-
-**BR-85**　完整建置依序套用核心、本擴充及規則定義。商品規則從發布起禁止追加協調條件、覆核要求、條款修飾及輸入宣告。詳見 [領域與驗算契約](README.md)。
-
-**核心修訂 BR-75、79、80**　給付規則發布前須建立核心的 `product.award_requirements`，純計息規則不要求給付約束。核心與擴充需同時更新。一般發布以資料庫時鐘為準，受控移轉依核心的 `claim.record_time79` 保留原始登錄時刻。不存在的批次使用明確的業務錯誤。
+**發布約束 BR-75、79、80**　給付規則發布前須建立核心的 `product.award_requirements`，純計息規則不要求給付約束。核心與擴充需同時更新。一般發布以資料庫時鐘為準，受控移轉依核心的 `claim.record_time79` 保留原始登錄時刻。不存在的批次使用明確的業務錯誤。
 
 <a id="design"></a>
 ## 1　設計範圍與決策
@@ -51,16 +39,16 @@
 |流程|沿用的表與用途|應調整處|
 |---|---|---|
 |條款與適用|clause_versions、coverage_clauses、coverage_terms、benefit_rules、rule_modifiers|條款版、投保項次效期、規則版各自獨立。相同公式可共用原件摘要，避免因此誤共用商品適用範圍。|
-|規則身分|[calculation_rule_versions](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L13786-L13813) 以 UUID 或 (rule_code, version_code) 唯一識別，已有生效區間和 artifact_ref|保留既有版本表。規則代碼是穩定名稱，除非另有規則層屬性，不另建空殼主檔。|
+|規則身分|`calculation_rule_versions` 以 UUID 或 (rule_scheme, rule_code, version_code) 唯一識別，已有生效區間和 artifact_ref|保留既有版本表。規則代碼是穩定名稱，除非另有規則層屬性，不另建空殼主檔。|
 |事實與判準|rule_fact_inputs、run_fact_checks、run_fact_changes、benefit_criteria、criterion_outcomes、run_assessments|保留具型別的事實版本，事實和條款認定分離。全域 criterion_outcomes 只能做碼表，不能把「碼存在」當成該版本可判此結果。|
 |一次執行|claim_calculations、run_basis_dates、run_clauses、run_coverage_terms、run_evidence|沿用 run_id，避免另建一張成功執行表。失敗重試放服務操作紀錄，若失敗本身有法定留存要求再建業務實體。|
 |運算跡證|calculation_inputs、calculation_steps、step_operands、calculation_segments、calculation_items|輸入與步驟是本次執行記錄。公式定義仍在規則包。正式引用使用外鍵，禁止把來源 UUID 塞進 coded_input。|
-|建議與人核|[rule_conclusions、decision_exceptions](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L15326-L15346)、run_reviews、claim_decisions、decision_seals|規則結論、例外授權及人員決定分開保存。必須補件、待人工判斷時，不可偽造 DENIED。建議沿用審查事項、文件及完整性流程，待條件具備再產生最終建議。|
-|封存與重播|[run_archives](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L20931-L20944)、replay_attempts|核對引擎、規則、輸入、輸出四個摘要，外部原件缺失須回報無法重播。原案重播與更正後重新理算分開。|
+|建議與人核|`rule_conclusions、decision_exceptions`、run_reviews、claim_decisions、decision_seals|規則結論、例外授權及人員決定分開保存。必須補件、待人工判斷時，不可偽造 DENIED。建議沿用審查事項、文件及完整性流程，待條件具備再產生最終建議。|
+|封存與重播|`run_archives`、replay_attempts|核對引擎、規則、輸入、輸出四個摘要，外部原件缺失須回報無法重播。原案重播與更正後重新理算分開。|
 <a id="cases"></a>
-## 2　七份條款，十六組修正驗收
+## 2　條款與驗收情境
 
-以下引用 [Arcpoise 固定版本](https://github.com/Xing00000/Arcpoise/tree/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources) 正規化文本。三份富邦人壽商品條款、旅行業責任保險參考條款、商業火災保險基本條款與兩份附加條款。第 02–04、08、15、16 案驗通用版。數字為同幣別測試案例，其他資格假設成立。未複核原始 PDF 或個案批註。
+以下引用 [Arcpoise 固定版本](https://github.com/Xing00000/Arcpoise/tree/ae7f9cf8fd507848630124b14f48d89dd52b45c7/corpus/sources) 正規化文本。三份富邦人壽商品條款、旅行業責任保險參考條款、商業火災保險基本條款與兩份附加條款。數字為同幣別測試案例，其他資格假設成立。未複核原始 PDF 或個案批註。
 
 |案號及條文|輸入與預期結果|修正後應如何留證或追查|
 |---|---|---|
@@ -85,7 +73,6 @@
 ## 3　依業務流程排列的關聯圖
 
 圖中實線代表父鍵參與子表主鍵，虛線代表其他外鍵。圈表示可無，分岔表示可多筆。每圖只展開本組新增表。既有表與其他圖的父表顯示中英名稱。UK1 標記組合唯一鍵成員。圖上每條關聯均有對應外鍵，跨表檢核另見第 6 節。
-
 
 ### 圖 1　規則發布及給付依賴
 
@@ -428,7 +415,6 @@ erDiagram
 ## 4　逐表及逐欄字典
 
 欄位的「必要」表示資料是否必填。條件欄在對應情境才填。PK 是主鍵，UK 是其他候選鍵，FK 編號只在各表內有效。每表下方列出完整群組及外鍵順序。所有外鍵限制刪除。列序按業務採用順序，建表順序另依相依關係排列。
-
 
 ### 4.1　`product.rule_release_events`　規則發布事件
 
@@ -795,7 +781,7 @@ erDiagram
 - FK1 `(calculation_id)` → `settlement.interest_archives(calculation_id)`（計息截止點）
 - FK2 `(return_id)` → `payment.payment_returns(return_id)`（逐次退匯）
 
-### 4.21　既有付款事件補欄
+### 4.21　付款事件
 
 |表|欄位|型別|必要|用途與必要性|
 |---|---|---|---|---|
@@ -837,8 +823,7 @@ erDiagram
 - 同理，既有理算已決定規則版本及得知時點，查核行只留 run_id。查無資料從範圍列出發做左連接，不因沒有候選而消失。
 - 投保版本不重存原件上的被保險人、要保日與保額。other_id 決定原件列，依同鍵可接回該版。若保單下有多項給付，來源系統須逐項提供版本原件，不能把整張保單金額複製成每項保額。
 - 部分唯一索引只限制採用列。排除資料的 item_no 為空，無法當全表鍵。核給範圍與決定允許多對多的事實關係，同日不同手術不以日期去重。
-- 三個新增的 recorded_at 分別依賴各自的付款、退匯、沖回事件完整鍵。舊核心其餘表的函數相依未在本次逐一重證。
-
+- 三個新增的 recorded_at 分別依賴各自的付款、退匯、沖回事件完整鍵。舊核心其餘表的函數相依不在此節的驗證範圍。
 
 <a id="review"></a>
 ## 6　封存、更正與追查
@@ -876,63 +861,7 @@ erDiagram
 - 同一組輸入角色明確約定單筆、加總、取大或擇一。資料庫驗證關係鍵，引擎另驗來源值、款次、當日手術、同一事故、額度、混幣及跨角色重算。當適用「已支付」或「已受領」，核給涵蓋行仍須搭配實付證據，不得只依決定總額。
 - 實際受領資料透過同一寫入服務一次完成。必須核對付款人、受領人、證明、分項、幣別與付款行上限。外部先賠必須有外部履行證明及必要的例外約定。禁止因漏建內部付款對應就視為外部先賠。若證據允許一筆交易橫跨多項，先分項並驗總額。
 - 限制直接寫入、禁止 TRUNCATE。新增表納入原有 manifest、授權及隔離檢核。追加觸發器防直接改刪，受領子列在被封存的理算引用後鎖定，仍須限制此前的補寫及既有契約映射異動。事件登錄時間由受信任服務產生，禁止回填。對受領分項、他保版本、額度帳戶及封存主鍵串行寫入，並重試序列化衝突。應驗版本順序與占額終態不可重複轉銷。
-- 舊 `coordinate11`、`verify13`、`protect_rule17` 與 `check_interest7` 等仍在基線。切換前須將固定扣抵與現況金流投影改為角色及原封存來源，重播不得用今天的 v_payment_parts。資料品質、完整性、人員授權及分配守恆仍保留。新增檢視表是額外查詢入口，原有候選報表不會自動改讀。
+- 重播須讀取封存時採信的來源。使用目前的 v_payment_parts 會把後續金流帶入先前決定。候選報表與重播檢視表的時間基準須分別核對。
 - 待查清單須與既有 v_unrouted23 及 v_candidates23 合用。原本從未有查核範圍的外部新事件，須依人、保單、標的及授權範圍另找可能尚未建案的保障，無法辨識時列人工查找。不能據此保證所有外部資料已到齊或零漏列。
 
-### 既有核心的其他整合項目
-
-|原反證|規則引擎|資料庫、領域服務應負責|處置|
-|---|---|---|---|
-|百分比衍生給付|決定比例、基礎、上限、扣抵、四捨五入|保存輸入來源、結果、版本及下游關聯|採用本稿的核給明細。將來源依賴從四種協調模式解開。|
-|物件型寵物醫療|指定院、疾病、轉診文件、十四日及給付次數|按已採用就醫版對應標的，分清實際受診對象與飼主，分開就醫型態與受診類別|修改 [check_run_context](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L18819-L18828)、[review7](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L18081-L18088) 及 [v_receipt_care](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L17577-L17594)。不能把人身驗證全部移除。|
-|抵押權優先|代繳資格、通知期限及順位演算|核對核定權利、分配行與實付沖抵。抵押權人兼具其他受益權時保留各權利來源|[mortgage_check15](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L21700-L21746) 拆開。另需權利至分配、付款行的沖抵關係。單靠引擎無法防止分錯人。|
-|跨幣實支|選匯率日、幣別換算和取整|逐行留原幣、案件幣金額及匯率原件，僅同幣加總比較|[review7](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L18089-L18091) 應改用案件幣認列額。這是費用資料缺口。|
-|他保異動漏列|重算受影響利益|追查歷版與新版收據行的聯集，涵蓋只提出申請的單元，並記錄每行的待查結果|改 [v_impacted_units23](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L21393-L21407) 的申請行分支。新設來源紀錄不會自動補齊這段。|
-|手術必要資料|按條款宣告所需部位及場次，未知時補件|保留對應處置版本與就醫，確保已採用資料不變|[session_check15](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L21655-L21668) 保留歸屬檢查。不得一律要求所有醫療處置都有部位。|
-|退匯與利息重現|決定是否起息、歸責、利率、天數|銀行退回日、系統登錄時刻分開，利息計算須固定採用的退匯行|[payment_returns](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L17149-L17172) 與 [late_interest_calculations](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L15785-L15796) 採本稿計息來源表，舊檢核待整合。|
-|未申請額度占用|判斷哪項權利、何時占用多少|保留轉入過帳的分攤數量、同帳戶及上限，防重複釋放|[check_holds13](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L19426-L19452) 要核對逐筆沖抵。不可僅檢查存在正額過帳。|
-
-### v0.1.9 切換清單
-
-|物件|目前行為與改造方向|
-|---|---|
-|[validate_claim_chain](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L17025-L17035)、[protect_rule17](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L18007-L18029)|目前核對日期和商品，且主要在首次使用後才阻止補寫規則子表。新增明確發布門檻及撤回語意。|
-|[guard11](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L19230-L19253)、[coordinate11](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L19275-L19312)、v_prior_awards|保留封存、契約歸屬、有效版本及來源檢核。移出固定扣抵公式與「僅正額可為來源」的全域限制。四種協調模式仍可由舊商品引擎實作。|
-|[verify13](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L19498-L19564)、benefit_coordination_rules|拆開選擇權合法性和公式判斷。移除全域模式依賴前，同步處理 EXCLUSIVE 選擇檢核、停用模組限制與 protect_rule17 的引用。|
-|[check_inputs23](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L20973-L21009)、[run_archives](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L20931-L20944)|現有核對聚焦事實清單，新角色、來源值與執行原件要一併驗證。保留 run_fact_checks，避免將決定當成事故更正。|
-|[v_unit_edges23](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L21284-L21303)、v_impacted_units23、v_impacted_decisions22|改讀新來源表。另建立潛在影響查詢，涵蓋無正額、未曾採用及尚無理算的單元。直接採用與保守候選分開呈現。|
-|[check_interest7](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L17918-L17985)、[check_holds13](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L19426-L19452)、[mortgage_check15](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L21700-L21746)|引擎負責計息資格、期間算法、順位與額度政策。資料庫繼續驗證付款切點、來源時效、金額上限、重複過帳與分配守恆。|
-
-參照[單一核心與能力選配](CAPABILITIES.md)。跨險種以同一承保標的鍵回放。
-
-<a id="ddl"></a>
-## 7　PostgreSQL 18 擴充 DDL
-
-**只適用空白基線的設計整合。** 基線需啟用完整相依模組。先選一份核心完整 DDL，再選下列對應版本的一段標的檢視表，最後使用共用段。規則擴充並非可對既有資料直接執行的遷移檔。既有金流不能用部署時間充當歷史登錄時間。原件不足、時點未知或尚無來源關係的舊案保留原樣並列為無法完整重播。
-
-原 `policy.benefit_dependencies` 的五欄對應可於確認角色後，遷至 `policy.benefit_input_bindings`，新鍵再含 input_code。舊 `calculation_prior_awards.line_no` 是結果行，不能直接當成輸入行。只有取得來源證明後，才能轉入新採用明細。舊結構保留讀取至歷史重播驗收完成。舊五表草案的 `run_benefit_checks` 在本稿改由同名檢視表推導，不可先套用舊草案。
-
-參照 [PostgreSQL 18 約束](https://www.postgresql.org/docs/18/ddl-constraints.html)、[部分索引](https://www.postgresql.org/docs/18/indexes-partial.html)及 [Mermaid ER 圖語法](https://mermaid.js.org/syntax/entityRelationshipDiagram.html)。
-
-### 統一使用承保標的鍵
-
-[審理對象檢視表](domains/replay.sql)
-
-### 規則重播
-
-[規則發布與重播 SQL](domains/replay.sql)
-
-
-<a id="checks"></a>
-## 8　驗證範圍與重現
-
-現行驗收僅讀取一份核心，詳見 [32 種組合的實庫驗證](tests/capabilities.py)。
-
-依明列候選鍵及相依假設，本地程式枚舉 7,124 個屬性子集求閉包，核對最小鍵及非主屬性相依。另以含部分相依與跨表推導的反例確認能檢出違例。這只驗證已列依賴。下方是獨立的鍵值對照及十六組手算判準，資料為測試向量。未啟動 PostgreSQL 或正式規則引擎，沒有驗證執行計畫、交易鎖、觸發器實際順序、錯誤攔截及原件可取回性。
-
-<details>
-<summary>展開可複核的 Python 靜態反驗，使用 pglast 8.9</summary>
-
-[測試範例 · rule_review](tests/examples/rule_review.py)
-
-</details>
+[理賠建庫入口](../domains/claims.sql) · [重播鍵與手算反例](../tests/examples/rule_review.py) · [能力組合驗收](../tests/capabilities.py)

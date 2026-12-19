@@ -1,15 +1,15 @@
 -- Product authoring and claims' typed, read-only copy have the same wire shape.
 -- A program is shared by the listed sections. Exactly one option per program
 -- is elected for the contract. Missing and overlapping mappings fail closed.
-create table product.deductible_sections (
- rule_version_id uuid references product.benefit_rules(rule_version_id),
+create table @product.deductible_sections (
+ rule_version_id uuid references @product.benefit_rules(rule_version_id),
  section_code text check(btrim(section_code)<>''),
  program text not null check(btrim(program)<>''),
  section_rank integer not null check(section_rank>0),
  primary key(rule_version_id,section_code)
 );
-create table product.deductible_options (
- rule_version_id uuid references product.benefit_rules(rule_version_id),
+create table @product.deductible_options (
+ rule_version_id uuid references @product.benefit_rules(rule_version_id),
  program text check(btrim(program)<>''),
  option_code text check(btrim(option_code)<>''),
  method text not null check(method in ('FIXED','RATE','MAX','MIN','NONE')),
@@ -32,25 +32,25 @@ create table product.deductible_options (
  check(rate_basis is null or rate_basis='LOSS' or scope_kind='SUBJECT'),
  check(method not in ('FIXED','NONE') or (floor_minor is null and ceiling_minor is null))
 );
-create trigger package85 before insert on product.deductible_options
- for each row execute function product.freeze_package85();
-create trigger package85 before insert on product.deductible_sections
- for each row execute function product.freeze_package85();
+create trigger package85 before insert on @product.deductible_options
+ for each row execute function @product.freeze_package85();
+create trigger package85 before insert on @product.deductible_sections
+ for each row execute function @product.freeze_package85();
 
-create function product.validate_deductibles() returns trigger language plpgsql set search_path=pg_catalog as $$
+create function @product.validate_deductibles() returns trigger language plpgsql set search_path=pg_catalog as $$
 begin
  if new.event_kind='PUBLISH' and (
-   exists(select from product.deductible_sections s where s.rule_version_id=new.rule_version_id
-    and not exists(select from product.deductible_options o
+   exists(select from @product.deductible_sections s where s.rule_version_id=new.rule_version_id
+    and not exists(select from @product.deductible_options o
       where (o.rule_version_id,o.program)=(s.rule_version_id,s.program)))
-   or exists(select from product.deductible_options o where o.rule_version_id=new.rule_version_id
-    and not exists(select from product.deductible_sections s
+   or exists(select from @product.deductible_options o where o.rule_version_id=new.rule_version_id
+    and not exists(select from @product.deductible_sections s
       where (o.rule_version_id,o.program)=(s.rule_version_id,s.program)))
-   or (select count(distinct minor_digits) from product.deductible_options
+   or (select count(distinct minor_digits) from @product.deductible_options
        where rule_version_id=new.rule_version_id)>1)
  then raise exception 'Incomplete or inconsistent deductible program'; end if;
  return new;
 end;
 $$;
-create trigger deductible_package before insert on product.rule_release_events
- for each row execute function product.validate_deductibles();
+create trigger deductible_package before insert on @product.rule_release_events
+ for each row execute function @product.validate_deductibles();

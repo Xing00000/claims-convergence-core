@@ -8,7 +8,7 @@
 - `convergence.py` 枚舉到件順序、重審、拒賠和復效。`postgres18.py` 測試規則、請款和財務。`capabilities.py` 在獨立空庫逐一測試全部能力組合。
 - `boundaries.py` 執行同庫、分庫及授權反例，包含同名異碼、判準錯版、未登錄代碼、核賠理由與結果衝突。`--evm` 另需 README 說明的本機 EVM 依賴。
 - `reference/` 是獨立驗算與模擬外部系統用的測試程式。正式環境需自行提供應用流程、簽核、投遞和外部整合。
-- `examples/` 收錄從資料字典與規則文件移出的測例及輔助函式。可用以下命令逐檔執行，只有函式定義的檔案僅檢查載入。
+- `examples/` 收錄測例、模型輸入及輔助函式。可用以下命令逐檔執行，只有函式定義的檔案僅檢查載入。
 
 ```sh
 for example in tests/examples/*.py; do python "$example" || exit 1; done
