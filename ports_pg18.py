@@ -15,7 +15,7 @@ ROUTES = {
         "catalog.offer",
     ),
     "endorsements": ("policy_admin.term", "underwriting.amended"),
-    "claim": ("policy_admin.term",),
+    "claim": ("policy_admin.term", "finance.recovered"),
     "finance": ("claim.adjustment", "claim.principal"),
     "reinsurance": ("policy_admin.term", "finance.paid", "claim.request"),
 }

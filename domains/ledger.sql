@@ -62,6 +62,16 @@ revoke all on function accounting.accrue() from public;
 create trigger accrue after insert on finance.inbox_v1
  for each row when (new.origin='claim' and new.topic='adjustment') execute function accounting.accrue();
 
+-- BR-84 approves the original instruction and the apportioned bank
+-- components together. Never infer original principal by dividing rounded cash.
+create view finance.principal_units with (security_invoker=true) as
+ select i.object_id request_id,(u->>'unit')::uuid unit_id,(u->>'decision')::uuid decision_id,
+    (u->>'principal')::numeric principal,i.body->>'currency' currency,
+    coalesce(u->>'award_currency',i.body->>'currency') award_currency,
+    coalesce(u->>'award_principal',u->>'principal')::numeric award_principal
+ from finance.inbox_v1 i cross join lateral jsonb_array_elements(i.body->'units') u
+ where i.origin='claim' and i.topic='principal';
+
 -- Validate in either order. A principal message may precede local intake.
 create function finance.match_principal() returns trigger language plpgsql security definer set search_path=pg_catalog as $$
 declare k uuid; b jsonb;
@@ -79,6 +89,10 @@ begin
    or (select count(*)<>count(distinct (x->>'unit')::uuid)
       or not bool_and(coalesce((x->>'principal')::numeric between 0 and (b->>'amount')::numeric,false))
        from jsonb_array_elements(b->'units') x)
+   or exists(select from finance.principal_units u where u.request_id=k and
+          ((award_currency ~ '^[A-Z]{3}$' and award_principal>=0 and award_principal<1e18
+            and award_principal=trunc(award_principal,4) and (principal>0)=(award_principal>0)
+            and (currency<>award_currency or principal=award_principal)) is not true))
    or exists(select from finance.payables p where request_id=k and
     ((p.currency_code,p.requested_amount) is distinct from (b->>'currency',(b->>'amount')::numeric)
      or (select sum((x->>'principal')::numeric) from jsonb_array_elements(b->'units') x)
@@ -100,12 +114,8 @@ create view finance.unit_balances with (security_invoker=true) as
   select object_id as unit_id,body->>'currency' as currency,sum((body->>'delta')::numeric) as awarded
   from finance.inbox_v1 where origin='claim' and topic='adjustment' group by 1,2
  ), cash as (
-  select (part->>'unit')::uuid as unit_id,p.currency_code as currency,sum((part->>'principal')::numeric) as paid
-  from finance.inbox_v1 i join accounting.payment_postings j on j.request_id=i.object_id
-   join finance.payables p using(request_id)
-   cross join lateral jsonb_array_elements(i.body->'units') part
-  where i.origin='claim' and i.topic='principal' and p.currency_code=i.body->>'currency'
-    and p.requested_amount=(i.body->>'amount')::numeric
+  select u.unit_id,u.award_currency as currency,sum(u.award_principal) as paid
+  from finance.principal_units u join accounting.payment_postings j using(request_id)
   group by 1,2
  )
  select unit_id,currency,awarded,coalesce(paid,0) as paid,

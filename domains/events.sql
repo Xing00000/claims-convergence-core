@@ -41,7 +41,7 @@ begin
  if current_setting('transaction_isolation')<>'serializable'
    or session_user::text is distinct from 'relay_'||src||'_@owner'
    or (kind='offer' and v>2)
-   or (kind in ('principal','request','paid','submitted','ruling','amended','proposed','approved') and v<>1)
+   or (kind in ('recovered','principal','request','paid','submitted','ruling','amended','proposed','approved') and v<>1)
    or ((src||'.'||kind)=any(array[@links]::text[])) is not true
  then raise exception 'Wrong event channel'; end if;
  insert into @owner.deliveries_v2(origin,topic,object_id,revision,event_id,body)

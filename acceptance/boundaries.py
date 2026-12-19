@@ -45,6 +45,8 @@ def check_ownership():
         "finance.fact_times",
         "claim.deliveries_v2",
         "finance.deliveries_v2",
+        "finance.recovery_orders",
+        "finance.recovery_receipts",
         "finance.outbox",
         "finance.inbox_v1",
         "accounting.payment_postings",
@@ -306,6 +308,8 @@ def run(connect, name, bundled, evm):
             open_db(name, "builder"),
             owners,
             Channel(open_db(names["finance"], "relay_claim_finance"), "finance"),
+            open_db(names["finance"], "finance_recovery_reviewer"),
+            open_db(names["finance"], "finance_bank_feed"),
         )
         rule = refs[0]
         author.execute(
@@ -333,6 +337,8 @@ def main():
         with connect("postgres", "bootstrap") as admin:
             for role in (
                 [
+                    "finance_recovery_reviewer",
+                    "finance_bank_feed",
                     "catalog_release_verifier",
                     "alice",
                     "bob",

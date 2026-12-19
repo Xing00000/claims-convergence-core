@@ -125,6 +125,7 @@ create table claim.cover_adoptions (
  terms_hash text not null check(terms_hash ~ '^[0-9a-f]{64}$'),
  valid_from date not null,
  valid_until date not null,
+ standing text not null check(standing in ('ACTIVE','LAPSED','CANCELLED','SURRENDERED')),
  recorded_at timestamptz not null default clock_timestamp(),
  primary key(claim_id,contract_revision),
  check(isfinite(valid_from) and isfinite(valid_until) and loss_on>=valid_from and loss_on<valid_until)
@@ -139,16 +140,26 @@ create view claim.loss_cover with (security_invoker=true) as
 create table claim.run_cover (
  run_id uuid primary key references adjudication.claim_calculations,
  claim_id uuid not null, contract_revision integer not null,
+ previous_id uuid references adjudication.claim_decisions,
  foreign key(claim_id,contract_revision) references claim.cover_adoptions
 );
 create index run_by_case on claim.run_cover(claim_id,contract_revision);
 create trigger sealed before update or delete or truncate on claim.run_cover
  for each statement execute function claim.sealed();
+create view adjudication.current_awards with (security_invoker=true) as
+ select d.*,r.review_unit_id,s.sealed_at
+ from adjudication.claim_decisions d join adjudication.decision_seals s using(decision_id)
+ join adjudication.claim_calculations r using(run_id)
+ where not exists(select from adjudication.claim_decisions n join adjudication.decision_seals z using(decision_id)
+    where n.prior_decision_id=d.decision_id);
+
 create function claim.pin_cover() returns trigger language plpgsql set search_path=pg_catalog as $$
 begin
  if tg_table_name='claim_calculations' then
   insert into claim.run_cover
-   select new.run_id,u.claim_id,l.contract_revision
+   select new.run_id,u.claim_id,l.contract_revision,
+       (select decision_id from adjudication.current_awards a where a.review_unit_id=u.review_unit_id
+           and a.sealed_at<=new.knowledge_at)
    from claim.claim_review_units u join claim.cover_adoptions l using(claim_id)
    where u.review_unit_id=new.review_unit_id and l.recorded_at<=new.knowledge_at
    order by l.contract_revision desc limit 1;
@@ -219,14 +230,16 @@ begin
  if session_user<>'claims_policy_admin_feed' or current_setting('transaction_isolation')<>'serializable'
  then raise exception 'Invalid intake channel'; end if;
  if observed is null or jsonb_typeof(observed)<>'object' then raise exception 'Missing observations'; end if;
- if standing is distinct from 'ACTIVE' or (loss>=from_on and loss<until_on) is not true
+ -- A negative status is evidence for reassessment of an existing exposure only.
+ if (standing is distinct from 'ACTIVE' and not exists(
+     select from claim.cover_adoptions where claim_id=k)) or (loss>=from_on and loss<until_on) is not true
  then raise exception 'No active cover on loss date'; end if;
  -- Acknowledge an exact replay even after supersession, without reverting the head.
  if exists(select from claim.cover_adoptions where claim_id=k and contract_revision=revision) then
   if not exists(select from claim.policy_claims a join claim.cover_adoptions b using(claim_id)
     where a.claim_id=k and (a.policy_id,a.currency_code,b.coverage_id,b.loss_on,b.contract_revision,
-       b.rule_version_id,b.terms_hash,b.valid_from,b.valid_until,b.subject_id,b.facts)=
-       (contract,ccy,coverage,loss,revision,rule_id,digest,from_on,until_on,subject,observed))
+       b.rule_version_id,b.terms_hash,b.valid_from,b.valid_until,b.subject_id,b.facts,b.standing)=
+       (contract,ccy,coverage,loss,revision,rule_id,digest,from_on,until_on,subject,observed,register_v1.standing))
   then raise exception 'Conflicting loss registration'; end if;
   return k;
  end if;
@@ -241,7 +254,7 @@ begin
  select b into part from jsonb_array_elements(term->'schedule') b
    where (b->>'coverage_id')::uuid=coverage and (b->>'subject_id')::uuid=subject
     and (b->>'starts')::date<=loss and loss<(b->>'ends')::date;
- if not found or exists(
+ if not found or standing='ACTIVE' and exists(
     select from jsonb_array_elements(term->'schedule') b, jsonb_array_elements(b->'conditions') c
     where (b->>'subject_id')::uuid=subject and (b->>'starts')::date<=loss and loss<(b->>'ends')::date
      and (b->>'coverage_id')::uuid in (coverage,(part->>'parent_id')::uuid)
@@ -259,7 +272,7 @@ begin
  perform claim.bind_subject_v1(subject,coverage,part);
  insert into claim.cover_adoptions values(k,coverage,loss,(part->>'pool_id')::uuid,
      (part->>'maximum_minor')::numeric*power(0.1::numeric,(part->>'minor_digits')::integer),
-     subject,observed,revision,rule_id,digest,from_on,until_on);
+     subject,observed,revision,rule_id,digest,from_on,until_on,standing);
  return k;
 end;
 $$;
@@ -294,11 +307,19 @@ begin
  select 'principal',new.instruction_id,1,jsonb_build_object(
     'submitted_on',(new.submitted_at at time zone 'UTC')::date,'currency',i.currency_code,'amount',i.requested_amount,
     'units',(select jsonb_agg(to_jsonb(t) order by t.unit) from (
-      select o.review_unit_id as unit,sum(case when l.component_code='PRINCIPAL' then l.line_amount else 0 end) as principal
-      from payment.payment_request_sources l join entitlement.benefit_allocations a using(allocation_id)
+      select o.review_unit_id as unit,
+        d.claim_decision_id as decision,c.currency_code as award_currency,
+        sum(case when l.component_code='PRINCIPAL' then z.reserved_amount-z.interest_amount else 0 end) as award_principal,
+        sum(case when l.component_code='PRINCIPAL' then l.line_amount else 0 end) as principal
+      from payment.payment_request_sources l join payment.instruction_lines z using(instruction_id,allocation_id)
+       join entitlement.benefit_allocations a using(allocation_id)
        join entitlement.benefit_installments b using(installment_id)
        join entitlement.benefit_obligations o using(obligation_id)
-      where l.instruction_id=i.instruction_id group by o.review_unit_id) t))
+       join entitlement.awarded_benefits w using(benefit_id)
+       join entitlement.allocation_decisions d using(allocation_decision_id)
+       join claim.claim_review_units u using(review_unit_id)
+       join claim.policy_claims c using(claim_id)
+      where l.instruction_id=i.instruction_id group by o.review_unit_id,d.claim_decision_id,c.currency_code) t))
  from payment.payment_instructions i where i.instruction_id=new.instruction_id;
  return new;
 end;
@@ -312,7 +333,7 @@ create trigger send after insert on payment.payment_requests for each row execut
 create index by_pool on claim.cover_adoptions(pool_id,claim_id);
 create view adjudication.pool_basis with (security_invoker=true) as
  select c.policy_id,l.pool_id,l.maximum,c.currency_code,l.claim_id,d.decision_id,d.prior_decision_id,
-        l.contract_revision,l.loss_on,d.cash_entitlement,u.coverage_id=l.coverage_id and u.subject_id=l.subject_id
+        l.contract_revision,l.loss_on,l.standing,h.previous_id,d.decision_code,d.cash_entitlement,u.coverage_id=l.coverage_id and u.subject_id=l.subject_id
         and r.rule_version_id=l.rule_version_id as matches
  from claim.policy_claims c join claim.claim_review_units u using(claim_id)
  join adjudication.claim_calculations r using(review_unit_id)
@@ -343,6 +364,9 @@ begin
  then raise exception 'Missing or stale deductible coverage or contract'; end if;
  if current_setting('transaction_isolation')<>'serializable' or b.matches is not true
  then raise exception 'Mismatched contract subject, section or version'; end if;
+ if b.prior_decision_id is distinct from b.previous_id then raise exception 'Stale decision predecessor'; end if;
+ if b.standing<>'ACTIVE' and b.decision_code<>'DENIED'
+ then raise exception 'Inactive cover permits only denial'; end if;
  if b.prior_decision_id is not null then
    select coalesce(x.cash_entitlement,0) into strict prior from adjudication.pool_basis x
    join adjudication.decision_seals using(decision_id)

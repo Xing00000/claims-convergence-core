@@ -1,5 +1,6 @@
 """No database needed. Check late insertions and corrections against the final ordering."""
 
+from dataclasses import replace
 from itertools import permutations
 from uuid import UUID
 
@@ -19,12 +20,17 @@ class Book:
     def snapshot(self, units):
         return [self.units[k] for k in units], list(self.active.values())
 
-    def apply(self, changes):
-        for item in replay(self, changes):
+    def apply(self, changes, denials=None):
+        for item in replay(self, changes, denials=denials):
             unit = item.basis.unit
             old = self.active.get(unit)
-            assert item.replaces == (old.decision if old else None)
+            assert item.replaces == (old.decision if old else self.units[unit].head)
             self.balance[unit] = self.balance.get(unit, 0) + item.delta_minor
+            self.units[unit] = replace(self.units[unit], head=unit)
+            if item.denial:
+                assert self.balance[unit] == 0 and item.context is None
+                self.active.pop(unit, None)
+                continue
             self.active[unit] = Posted(
                 item.basis,
                 item.gross,
@@ -61,9 +67,14 @@ def main():
                 book.apply({order[0]: 515, order[-1]: 322})
                 book.apply({order[-1]: changes[order[-1]], order[0]: changes[order[0]]})
                 assert book.balance == target.balance
+                for key in order[:2]:
+                    book.apply({key: changes[key]}, {key: "REVOKED"})
+                for key in reversed(order[:2]):
+                    book.apply({key: changes[key]})
+                assert book.balance == target.balance
                 trials += 1
     print(
-        f"Replay {trials} permutations of 5 units with paired reassessments, each prefix and per-unit balance OK"
+        f"Replay {trials} permutations of 5 units with paired reassessments, denials and reopenings, each prefix and per-unit balance OK"
     )
 
 

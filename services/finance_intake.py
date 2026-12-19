@@ -46,7 +46,7 @@ def accept(connection, rows):
         connection.execute('set transaction isolation level serializable')
         existing = connection.execute("""
             select request_id,idempotency_key,payee_ref,submitted_at,currency_code,requested_amount
-            from finance.payables where request_id=%s or idempotency_key=%s
+            from finance.payables where claims_import and (request_id=%s or idempotency_key=%s)
         """, (request_id,key)).fetchall()
         if existing:
             previous = connection.execute("""
@@ -61,8 +61,8 @@ def accept(connection, rows):
                     (request_line_id,request_id,benefit_code,component_code,amount)
                     values (%s,%s,%s,%s,%s)""", (line_id,request_id,*line))
             connection.execute("""insert into finance.payables
-                (request_id,idempotency_key,payee_ref,submitted_at,currency_code,requested_amount)
-                values (%s,%s,%s,%s,%s,%s)""", header)
+                (request_id,idempotency_key,payee_ref,submitted_at,currency_code,requested_amount,claims_import)
+                values (%s,%s,%s,%s,%s,%s,true)""", header)
             connection.execute("""insert into finance.payable_events
                 (request_id,event_no,event_ref,state_code,actor_ref,occurred_at)
                 values (%s,1,%s,'ACCEPTED',current_user,greatest(clock_timestamp(),%s))""",

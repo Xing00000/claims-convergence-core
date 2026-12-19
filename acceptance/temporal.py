@@ -14,7 +14,7 @@ from services.history import Cutoff
 from services.pg_delivery import EventHistory
 
 
-def bank_case(db, receiver, unit):
+def bank_case(db, receiver, unit, relay):
     """Simulate an external payment adapter that settled V1 before learning of V2."""
     request, journal = uuid4(), uuid4()
     at = one(db, "select clock_timestamp()")
@@ -37,7 +37,13 @@ def bank_case(db, receiver, unit):
         "submitted_on": at.date().isoformat(),
         "currency": "TWD",
         "amount": 470000,
-        "units": [{"unit": str(unit), "principal": 470000}],
+        "units": [
+            {
+                "unit": str(unit),
+                "principal": 470000,
+                "decision": one(db, "select finance.fact('claim','adjustment',%s)->>'decision'", unit),
+            }
+        ],
     }
     event = Event(EventKey("claim", "principal", request), uuid4(), json.dumps(body))
     with rejects(receiver.db, "Unmatched principal"):
@@ -64,6 +70,7 @@ def bank_case(db, receiver, unit):
             "insert into accounting.journal_entries values (%s,'D1-bank',current_date)", (journal,)
         )
         db.execute("insert into accounting.payment_postings values (%s,%s)", (request, journal))
+    relay("claim", "finance", "adjustment", unit, 2)
     assert receiver.accept(event) == event.event_id
     assert db.execute(
         "select awarded,paid,outstanding,recovery_due from finance.unit_balances where unit_id=%s",
