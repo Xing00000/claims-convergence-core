@@ -124,16 +124,16 @@ def release_cases(db,connect,name):
     with connect(name,'catalog_release_verifier') as verifier:
         verifier.execute("select catalog.approve84('RELEASE',%s,%s::jsonb)",(rule,snapshot))
     with rejects(db,'missing or mismatched RELEASE'):
-        db.execute("update rules.constants set literal_value='999'")
+        db.execute("update rules.constants set literal='999'")
         publish(db,rule,proof)
     # Start an editor snapshot before publication, then try to commit a stale edit.
     with connect(name) as editor, rejects(editor,'serialize','40001'):
         one(editor,'select count(*) from rules.constants')
         publish(db,rule,proof)
-        editor.execute("update rules.constants set literal_value='999'")
+        editor.execute("update rules.constants set literal='999'")
     assert one(db,'select count(*) from rules.released_models') == 2
     for sql,label in [
-        ("update rules.constants set literal_value='999'",'released model'),
+        ("update rules.constants set literal='999'",'released model'),
         ("insert into rules.nodes select model_id,'late' from rules.model_versions",'released model'),
         ("delete from rules.outputs",'released model'),
         ("delete from rules.bindings",'released binding'),
@@ -144,7 +144,7 @@ def release_cases(db,connect,name):
         ("insert into party.parties(party_kind,display_name) values('PERSON','Test')",'Write typed history first')]:
         with rejects(db,label):
             db.execute(sql)
-    assert one(db,'select literal_value from rules.constants') == '100'
+    assert one(db,'select literal from rules.constants') == '100'
     print('  publication: cycles, invalid drafts, transitive freeze, late inserts, projection OK')
     event=one(db,'select payload::text from catalog.outgoing where object_id=%s',rule)
     with connect(name,'claims_release_verifier') as verifier:
@@ -236,7 +236,7 @@ def other_coverage_cases(db, run, party, proof):
     with db.transaction(force_rollback=True):
         insurer = uuid4()
         change = one(db, """insert into claim.fact_changes
-            (entity_name,operation,effective_on,recorded_at,actor_ref,reason)
+            (entity_name,operation,effective_on,recorded_at,actor_ref,change_note)
             values('parties','ASSERT',current_date,clock_timestamp(),'review','fixture')
             returning change_id""")
         db.execute("insert into claim.change_sources values(%s,%s)", (change, proof))

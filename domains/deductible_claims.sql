@@ -196,8 +196,6 @@ begin
 end;
 $$;
 
-alter table adjudication.rule_conclusions add column denial_reason text
- check(denial_reason is null or (outcome='DENIED' and btrim(denial_reason)<>''));
 
 -- Include the actual adopted rule, evidence and ordering in independent RUN
 -- approval. Include the pinned adoption for every registered policy claim.
@@ -210,8 +208,8 @@ begin
   select to_jsonb(l)||jsonb_build_object('previous_id',h.previous_id) into extra from claim.run_cover h join claim.cover_adoptions l using(claim_id,contract_revision)
     where h.run_id=k;
   if found then packet:=packet||jsonb_build_object('adoption',extra); end if;
-  select to_jsonb(q) into extra from adjudication.rule_conclusions q where q.run_id=k and q.denial_reason is not null;
-  if found then packet:=packet||jsonb_build_object('denial',extra); end if;
+  select to_jsonb(q) into extra from adjudication.rule_conclusions q where q.run_id=k and q.outcome in ('DENIED','PARTIAL');
+  if found then packet:=packet||jsonb_build_object('conclusion',extra); end if;
   select to_jsonb(x) into extra from adjudication.deductible_results x where x.run_id=k;
   if found then packet:=packet||jsonb_build_object('deductible',extra); end if;
  end if;
@@ -280,8 +278,9 @@ begin
       join product.deductible_options o using(rule_version_id) where r.run_id=d.run_id)
     and not exists(select from adjudication.rule_conclusions q join claim.run_cover h using(run_id)
       join claim.cover_adoptions l using(claim_id,contract_revision)
-      where q.run_id=d.run_id and q.outcome='DENIED' and q.denial_reason=d.reason
-      and (l.standing='ACTIVE' or q.denial_reason=l.standing))
+      where q.run_id=d.run_id and q.outcome='DENIED' and q.reason_code=d.reason_code
+      and (case when l.standing='ACTIVE' then q.reason_code not in ('LAPSED','CANCELLED','SURRENDERED')
+                else q.reason_code=l.standing end))
  then raise exception 'Unsigned denial reason'; end if;
  perform adjudication.verify_deductible(d.run_id,d.decision_code='DENIED');
  select x.deductible_id into a from adjudication.deductible_runs x where x.run_id=d.run_id;

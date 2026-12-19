@@ -54,7 +54,7 @@
 |規則身分|[calculation_rule_versions](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L13786-L13813) 以 UUID 或 (rule_code, version_code) 唯一識別，已有生效區間和 artifact_ref|保留既有版本表。規則代碼是穩定名稱，除非另有規則層屬性，不另建空殼主檔。|
 |事實與判準|rule_fact_inputs、run_fact_checks、run_fact_changes、benefit_criteria、criterion_outcomes、run_assessments|保留具型別的事實版本，事實和條款認定分離。全域 criterion_outcomes 只能做碼表，不能把「碼存在」當成該版本可判此結果。|
 |一次執行|claim_calculations、run_basis_dates、run_clauses、run_coverage_terms、run_evidence|沿用 run_id，避免另建一張成功執行表。失敗重試放服務操作紀錄，若失敗本身有法定留存要求再建業務實體。|
-|運算跡證|calculation_inputs、calculation_steps、step_operands、calculation_segments、calculation_items|輸入與步驟是本次執行記錄。公式定義仍在規則包。正式引用使用外鍵，禁止把來源 UUID 塞進 code_value。|
+|運算跡證|calculation_inputs、calculation_steps、step_operands、calculation_segments、calculation_items|輸入與步驟是本次執行記錄。公式定義仍在規則包。正式引用使用外鍵，禁止把來源 UUID 塞進 coded_input。|
 |建議與人核|[rule_conclusions、decision_exceptions](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L15326-L15346)、run_reviews、claim_decisions、decision_seals|規則結論、例外授權及人員決定分開保存。必須補件、待人工判斷時，不可偽造 DENIED。建議沿用審查事項、文件及完整性流程，待條件具備再產生最終建議。|
 |封存與重播|[run_archives](https://github.com/Xing00000/claims-convergence-core/blob/256b0dca2474c7b377eeab3ff1b1ed5f5b0476ab/insurance_claims_v0_1_5.md#L20931-L20944)、replay_attempts|核對引擎、規則、輸入、輸出四個摘要，外部原件缺失須回報無法重播。原案重播與更正後重新理算分開。|
 <a id="cases"></a>
@@ -105,7 +105,7 @@ erDiagram
     uuid rule_version_id PK,FK
     text input_code PK
     text source_kind
-    text value_kind
+    text criterion_ref FK "代碼輸入的判準版本"
     boolean allow_empty
   }
   benefit_input_bindings["benefit_input_bindings　契約給付輸入對應"] {
@@ -122,6 +122,7 @@ erDiagram
   coverage_benefits["coverage_benefits　投保給付項目"]
   calculation_rule_versions ||--o{ rule_release_events : "規則版本"
   evidence_records ||..o{ rule_release_events : "憑據版本"
+  benefit_criteria |o..o{ rule_benefit_inputs : "限制可用的結果碼"
   benefit_rules ||--o{ rule_benefit_inputs : "給付規則"
   coverage_benefits ||--o{ benefit_input_bindings : "目標給付"
   rule_benefit_inputs ||--o{ benefit_input_bindings : "輸入角色"
@@ -257,7 +258,7 @@ erDiagram
     integer scope_no PK,FK
     uuid source_decision_id PK,FK
     integer item_no FK
-    text excluded_reason
+    text exclusion_code
   }
   run_covered_items["run_covered_items　核給範圍查核明細"] {
     uuid run_id PK,FK
@@ -266,7 +267,7 @@ erDiagram
     uuid source_decision_id PK,FK
     integer covered_no PK,FK
     integer item_no FK
-    text excluded_reason
+    text exclusion_code
   }
   run_check_scopes["run_check_scopes　理算查核範圍"]
   calculation_inputs["calculation_inputs　運算輸入"]
@@ -294,7 +295,7 @@ erDiagram
     integer scope_no PK,FK
     uuid receipt_version_id PK,FK
     integer item_no FK
-    text excluded_reason
+    text exclusion_code
   }
   run_other_coverages["run_other_coverages　他保投保查核明細"] {
     uuid run_id PK,FK
@@ -302,7 +303,7 @@ erDiagram
     integer scope_no PK,FK
     uuid other_id PK,FK
     integer item_no FK
-    text excluded_reason
+    text exclusion_code
   }
   run_check_scopes["run_check_scopes　理算查核範圍"]
   calculation_inputs["calculation_inputs　運算輸入"]
@@ -329,7 +330,7 @@ erDiagram
     integer scope_no PK,FK
     uuid movement_id PK,FK
     integer item_no FK
-    text excluded_reason
+    text exclusion_code
   }
   run_scope_facts["run_scope_facts　查核範圍事實明細"] {
     uuid run_id PK,FK
@@ -337,7 +338,7 @@ erDiagram
     integer scope_no PK,FK
     uuid change_id PK,FK
     integer item_no FK
-    text excluded_reason
+    text exclusion_code
   }
   run_check_scopes["run_check_scopes　理算查核範圍"]
   calculation_inputs["calculation_inputs　運算輸入"]
@@ -365,7 +366,7 @@ erDiagram
     uuid hold_id PK,FK
     timestamptz recorded_at PK,FK
     integer item_no FK
-    text excluded_reason
+    text exclusion_code
   }
   run_posting_inputs["run_posting_inputs　額度過帳查核明細"] {
     uuid run_id PK,FK
@@ -374,7 +375,7 @@ erDiagram
     uuid decision_id PK,FK
     text account_ref PK,FK
     integer item_no FK
-    text excluded_reason
+    text exclusion_code
   }
   run_check_scopes["run_check_scopes　理算查核範圍"]
   calculation_inputs["calculation_inputs　運算輸入"]
@@ -454,11 +455,13 @@ erDiagram
 |`rule_version_id`|uuid|是|PK、FK1|確定本次使用哪一版輸入契約|
 |`input_code`|text|是|PK|識別該版中固定角色，如手術給付基礎|
 |`source_kind`|text|是|—|指定有外鍵的來源關係，避免混用決定與受領|
-|`value_kind`|text|是|—|決定採用值為數值或代碼，對應既有運算輸入|
+|`criterion_ref`|text|條件|FK2|代碼輸入須引用同規則的判準版本，數值輸入留空|
 |`allow_empty`|boolean|是|—|完成查核後仍無採用資料時是否允許封存|
 
 - PK `(rule_version_id, input_code)`
 - FK1 `(rule_version_id)` → `product.benefit_rules(rule_version_id)`（給付規則）
+
+- FK2 `(rule_version_id, criterion_ref)` → `product.benefit_criteria(rule_version_id, criterion_ref)`
 
 ### 4.3　`policy.benefit_input_bindings`　契約給付輸入對應
 
@@ -604,7 +607,7 @@ erDiagram
 |`scope_no`|integer|是|PK、FK1|保留這一筆被哪一組查詢找到|
 |`source_decision_id`|uuid|是|PK、FK3|保留整體決定的資格或金額版本，包含拒賠|
 |`item_no`|integer|條件|FK2|採用才填，與理算及角色共同指向運算輸入行|
-|`excluded_reason`|text|條件|—|排除才填，說明為何未納入計算|
+|`exclusion_code`|adjudication.exclusion_code|條件|—|排除才填，說明為何未納入計算|
 
 - PK `(run_id, input_code, scope_no, source_decision_id)`
 - FK1 `(run_id, input_code, scope_no)` → `adjudication.run_check_scopes(run_id, input_code, scope_no)`（查詢範圍）
@@ -624,7 +627,7 @@ erDiagram
 |`source_decision_id`|uuid|是|PK、FK3、FK4|明細所屬已封存決定|
 |`covered_no`|integer|是|PK、FK4|確定實際涵蓋哪個處置或費用版本|
 |`item_no`|integer|條件|FK2|採用才填，與理算及角色共同指向運算輸入行|
-|`excluded_reason`|text|條件|—|排除才填，說明為何未納入計算|
+|`exclusion_code`|adjudication.exclusion_code|條件|—|排除才填，說明為何未納入計算|
 
 - PK `(run_id, input_code, scope_no, source_decision_id, covered_no)`
 - FK1 `(run_id, input_code, scope_no)` → `adjudication.run_check_scopes(run_id, input_code, scope_no)`（查詢範圍）
@@ -644,7 +647,7 @@ erDiagram
 |`scope_no`|integer|是|PK、FK1|保留這一筆被哪一組查詢找到|
 |`receipt_version_id`|uuid|是|PK、FK3|分次受領不相互覆蓋，受領更正另立版本|
 |`item_no`|integer|條件|FK2|採用才填，與理算及角色共同指向運算輸入行|
-|`excluded_reason`|text|條件|—|排除才填，說明為何未納入計算|
+|`exclusion_code`|adjudication.exclusion_code|條件|—|排除才填，說明為何未納入計算|
 
 - PK `(run_id, input_code, scope_no, receipt_version_id)`
 - FK1 `(run_id, input_code, scope_no)` → `adjudication.run_check_scopes(run_id, input_code, scope_no)`（查詢範圍）
@@ -663,7 +666,7 @@ erDiagram
 |`scope_no`|integer|是|PK、FK1|保留這一筆被哪一組查詢找到|
 |`other_id`|uuid|是|PK、FK3|保留參與或排除的投保版本，可接既有分攤結果|
 |`item_no`|integer|條件|FK2|採用才填，與理算及角色共同指向運算輸入行|
-|`excluded_reason`|text|條件|—|排除才填，說明為何未納入計算|
+|`exclusion_code`|adjudication.exclusion_code|條件|—|排除才填，說明為何未納入計算|
 
 - PK `(run_id, input_code, scope_no, other_id)`
 - FK1 `(run_id, input_code, scope_no)` → `adjudication.run_check_scopes(run_id, input_code, scope_no)`（查詢範圍）
@@ -682,7 +685,7 @@ erDiagram
 |`scope_no`|integer|是|PK、FK1|保留這一筆被哪一組查詢找到|
 |`movement_id`|uuid|是|PK、FK3|固定實際異動，避免以最新餘額重播歷史|
 |`item_no`|integer|條件|FK2|採用才填，與理算及角色共同指向運算輸入行|
-|`excluded_reason`|text|條件|—|排除才填，說明為何未納入計算|
+|`exclusion_code`|adjudication.exclusion_code|條件|—|排除才填，說明為何未納入計算|
 
 - PK `(run_id, input_code, scope_no, movement_id)`
 - FK1 `(run_id, input_code, scope_no)` → `adjudication.run_check_scopes(run_id, input_code, scope_no)`（查詢範圍）
@@ -701,7 +704,7 @@ erDiagram
 |`scope_no`|integer|是|PK、FK1|保留這一筆被哪一組查詢找到|
 |`change_id`|uuid|是|PK、FK3|限定具體歷史版本，採用時另驗既有事實清單|
 |`item_no`|integer|條件|FK2|採用才填，與理算及角色共同指向運算輸入行|
-|`excluded_reason`|text|條件|—|排除才填，說明為何未納入計算|
+|`exclusion_code`|adjudication.exclusion_code|條件|—|排除才填，說明為何未納入計算|
 
 - PK `(run_id, input_code, scope_no, change_id)`
 - FK1 `(run_id, input_code, scope_no)` → `adjudication.run_check_scopes(run_id, input_code, scope_no)`（查詢範圍）
@@ -721,7 +724,7 @@ erDiagram
 |`hold_id`|uuid|是|PK、FK3|辨識保留的那一項權利|
 |`recorded_at`|timestamptz|是|PK、FK3|固定當時可見的占額事件|
 |`item_no`|integer|條件|FK2|採用才填，與理算及角色共同指向運算輸入行|
-|`excluded_reason`|text|條件|—|排除才填，說明為何未納入計算|
+|`exclusion_code`|adjudication.exclusion_code|條件|—|排除才填，說明為何未納入計算|
 
 - PK `(run_id, input_code, scope_no, hold_id, recorded_at)`
 - FK1 `(run_id, input_code, scope_no)` → `adjudication.run_check_scopes(run_id, input_code, scope_no)`（查詢範圍）
@@ -741,7 +744,7 @@ erDiagram
 |`decision_id`|uuid|是|PK、FK3|指定產生過帳的決定|
 |`account_ref`|text|是|PK、FK3|區分同一決定影響的不同額度或次數|
 |`item_no`|integer|條件|FK2|採用才填，與理算及角色共同指向運算輸入行|
-|`excluded_reason`|text|條件|—|排除才填，說明為何未納入計算|
+|`exclusion_code`|adjudication.exclusion_code|條件|—|排除才填，說明為何未納入計算|
 
 - PK `(run_id, input_code, scope_no, decision_id, account_ref)`
 - FK1 `(run_id, input_code, scope_no)` → `adjudication.run_check_scopes(run_id, input_code, scope_no)`（查詢範圍）
@@ -808,7 +811,7 @@ erDiagram
 |表|候選鍵（第一組為 PK）|非主屬性|完整相依檢查|
 |---|---|---|---|
 |rule_release_events　規則發布事件|`(rule_version_id, event_kind)`、`(rule_version_id, recorded_at)`|actor_ref, evidence_id|BR-01，所有候選鍵均完整決定非主屬性，3NF 通過|
-|rule_benefit_inputs　規則輸入角色|`(rule_version_id, input_code)`|source_kind, value_kind, allow_empty|BR-02，所有候選鍵均完整決定非主屬性，3NF 通過|
+|rule_benefit_inputs　規則輸入角色|`(rule_version_id, input_code)`|source_kind, criterion_ref, allow_empty|BR-02，所有候選鍵均完整決定非主屬性，3NF 通過|
 |benefit_input_bindings　契約給付輸入對應|`(coverage_id, benefit_ref, rule_version_id, input_code, source_coverage_id, source_benefit_ref)`|無|BR-02，全為主屬性，3NF 通過|
 |decision_covered_items　核賠涵蓋明細|`(decision_id, covered_no)`、`(decision_id, clause_version_id, provision_ref, change_id)`|無|BR-03，全為主屬性，3NF 通過|
 |other_coverage_versions　他保投保項目版本|`(other_id)`、`(series_ref, version_no)`|benefit_scheme, benefit_version, benefit_code, is_void|BR-04，所有候選鍵均完整決定非主屬性，3NF 通過|
@@ -816,14 +819,14 @@ erDiagram
 |receipt_payout_lines　受領對應付款行|`(receipt_version_id)`|payment_ref, allocation_id|BR-05，所有候選鍵均完整決定非主屬性，3NF 通過|
 |receipt_evidence　受領憑據|`(receipt_version_id, evidence_id)`|無|BR-05，全為主屬性，3NF 通過|
 |run_check_scopes　理算查核範圍|`(run_id, input_code, scope_no)`|evidence_id, party_id, benefit_scheme, benefit_version, benefit_code, event_group_id, coverage_term_id, amount_type, account_ref, from_at, until_at|BR-06，所有候選鍵均完整決定非主屬性，3NF 通過|
-|run_benefit_sources　決定查核明細|`(run_id, input_code, scope_no, source_decision_id)`|item_no, excluded_reason|BR-07，所有候選鍵均完整決定非主屬性，3NF 通過|
-|run_covered_items　核給範圍查核明細|`(run_id, input_code, scope_no, source_decision_id, covered_no)`|item_no, excluded_reason|BR-07，所有候選鍵均完整決定非主屬性，3NF 通過|
-|run_received_amounts　受領或先賠查核明細|`(run_id, input_code, scope_no, receipt_version_id)`|item_no, excluded_reason|BR-07，所有候選鍵均完整決定非主屬性，3NF 通過|
-|run_other_coverages　他保投保查核明細|`(run_id, input_code, scope_no, other_id)`|item_no, excluded_reason|BR-07，所有候選鍵均完整決定非主屬性，3NF 通過|
-|run_amount_movements　保額異動查核明細|`(run_id, input_code, scope_no, movement_id)`|item_no, excluded_reason|BR-07，所有候選鍵均完整決定非主屬性，3NF 通過|
-|run_scope_facts　查核範圍事實明細|`(run_id, input_code, scope_no, change_id)`|item_no, excluded_reason|BR-07，所有候選鍵均完整決定非主屬性，3NF 通過|
-|run_hold_inputs　占額查核明細|`(run_id, input_code, scope_no, hold_id, recorded_at)`|item_no, excluded_reason|BR-07，所有候選鍵均完整決定非主屬性，3NF 通過|
-|run_posting_inputs　額度過帳查核明細|`(run_id, input_code, scope_no, decision_id, account_ref)`|item_no, excluded_reason|BR-07，所有候選鍵均完整決定非主屬性，3NF 通過|
+|run_benefit_sources　決定查核明細|`(run_id, input_code, scope_no, source_decision_id)`|item_no, exclusion_code|BR-07，所有候選鍵均完整決定非主屬性，3NF 通過|
+|run_covered_items　核給範圍查核明細|`(run_id, input_code, scope_no, source_decision_id, covered_no)`|item_no, exclusion_code|BR-07，所有候選鍵均完整決定非主屬性，3NF 通過|
+|run_received_amounts　受領或先賠查核明細|`(run_id, input_code, scope_no, receipt_version_id)`|item_no, exclusion_code|BR-07，所有候選鍵均完整決定非主屬性，3NF 通過|
+|run_other_coverages　他保投保查核明細|`(run_id, input_code, scope_no, other_id)`|item_no, exclusion_code|BR-07，所有候選鍵均完整決定非主屬性，3NF 通過|
+|run_amount_movements　保額異動查核明細|`(run_id, input_code, scope_no, movement_id)`|item_no, exclusion_code|BR-07，所有候選鍵均完整決定非主屬性，3NF 通過|
+|run_scope_facts　查核範圍事實明細|`(run_id, input_code, scope_no, change_id)`|item_no, exclusion_code|BR-07，所有候選鍵均完整決定非主屬性，3NF 通過|
+|run_hold_inputs　占額查核明細|`(run_id, input_code, scope_no, hold_id, recorded_at)`|item_no, exclusion_code|BR-07，所有候選鍵均完整決定非主屬性，3NF 通過|
+|run_posting_inputs　額度過帳查核明細|`(run_id, input_code, scope_no, decision_id, account_ref)`|item_no, exclusion_code|BR-07，所有候選鍵均完整決定非主屬性，3NF 通過|
 |interest_archives　利息理算封存|`(calculation_id)`|rule_version_id, knowledge_at, engine_hash, input_hash, output_hash|BR-08，所有候選鍵均完整決定非主屬性，3NF 通過|
 |interest_payment_sources　計息採用付款|`(calculation_id, payment_ref)`|無|BR-08，全為主屬性，3NF 通過|
 |interest_return_sources　計息採用退匯|`(calculation_id, return_id)`|無|BR-08，全為主屬性，3NF 通過|
@@ -844,7 +847,7 @@ erDiagram
 
 1. 選定條款與批註、保障項目及商品規則。依業務適用日檢查有效區間，以 knowledge_at 檢查發布與撤回。原件包含公式、運算順序、取整、判準、相依外部表版及摘要。零版、多版、缺原件或疑義均列人工處理。
 2. 固定查詢的對象、保障、事故群組、額度帳戶及時間範圍。取得具名查核證明後才設定得知截止點。事後產生的執行日誌不得倒填。既有 run_evidence 可存多份原件，範圍的 evidence_id 指向該次照會或彙整證明。
-3. 逐筆列候選。已採用填 item_no，排除填 excluded_reason。未建範圍代表尚未查，查無須有範圍及證明。同一範圍有採用和排除時，摘要為 USED，兩種明細均保留。allow_empty 僅允許查明後沒有採用行。
+3. 逐筆列候選。已採用填 item_no，排除填 exclusion_code。未建範圍代表尚未查，查無須有範圍及證明。同一範圍有採用和排除時，摘要為 USED，兩種明細均保留。allow_empty 僅允許查明後沒有採用行。
 4. 規則引擎保存輸入、步驟、運算元與結論。先備妥候選及來源，再寫 run_archives。人工覆核可依法更改判斷，先記 claim_decisions 與實際涵蓋行，再寫 decision_seals。未知、補件及拒賠必須分開。
 5. 分配與付款獨立。先存受領版本、內部付款行對應和各份證明，外部先賠則無內部付款行。各命名空間的分項鍵須穩定。更正與撤銷均以新版本追加。每一截止點按分項取最後可見版本，再判斷是否撤銷。不得先過濾撤銷列，否則會錯用舊版。DECISION 與 COVERED 排除截止點已被取代的核賠決定。RECEIPT 仍可透過原付款行追到舊決定，該決定被更正不會自動撤銷收款。
 6. 計息先建 late_interest_calculations，再於同一交易保存 interest_archives、付款和退匯來源，最後作利息決定。付款、退匯與沖回依登錄時刻和分段業務日各自篩選。重播使用原計息規則包的 artifact_ref、原時間及原件。重新理算使用新鍵、當時可用的版本和新清單。

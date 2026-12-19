@@ -107,7 +107,7 @@ erDiagram
     uuid model_id PK,FK
     text node_code PK,FK
     text source_code
-    text value_type
+    text data_type
   }
   benefit_inputs["benefit_inputs　跨給付來源條件"] {
     uuid model_id PK,FK
@@ -120,8 +120,8 @@ erDiagram
   constants["constants　規則常數與參數"] {
     uuid model_id PK,FK
     text node_code PK,FK
-    text value_type
-    text literal_value
+    text data_type
+    text literal
   }
   nodes["nodes　規則節點"]
   benefit_types["product.benefit_types　給付類別"]
@@ -187,7 +187,7 @@ erDiagram
     text node_code PK,FK
     text input_code FK "UK1"
     text field_code  "UK1"
-    text value_type
+    text data_type
   }
   nodes["nodes　規則節點"]
   input_nodes["input_nodes　輸入定義"]
@@ -282,7 +282,7 @@ erDiagram
 |model_id|uuid|PK、FK1|固定規則模型版本，禁止跨版拼接|
 |node_code|text|PK、FK1|模型內的具名運算節點，供其他規則重複引用|
 |source_code|text|—|資料提供者的欄位或集合代碼，連到已核准的輸入介面|
-|value_type|text|—|要求提供的型別，區分金額、次數、日期與集合|
+|data_type|text|—|要求提供的型別，區分金額、次數、日期與集合|
 
 - FK1 (model_id, node_code) → rules.nodes (model_id, node_code)
 
@@ -314,8 +314,8 @@ erDiagram
 |---|---|---|---|
 |model_id|uuid|PK、FK1|固定規則模型版本，禁止跨版拼接|
 |node_code|text|PK、FK1|模型內的具名運算節點，供其他規則重複引用|
-|value_type|text|—|決定如何解讀值與檢查單位|
-|literal_value|text|—|單一常數的標準字面值，禁止公式與清單|
+|data_type|text|—|決定如何解讀值與檢查單位|
+|literal|text|—|單一常數的標準字面值，禁止公式與清單|
 
 - FK1 (model_id, node_code) → rules.nodes (model_id, node_code)
 
@@ -421,7 +421,7 @@ erDiagram
 |node_code|text|PK、FK1|模型內的具名運算節點，供其他規則重複引用|
 |input_code|text|UK1、FK2|限定所屬的集合輸入節點|
 |field_code|text|UK1|來源列內的欄位識別|
-|value_type|text|—|逐列驗證的純量型別|
+|data_type|text|—|逐列驗證的純量型別|
 
 - FK1 (model_id, node_code) → rules.nodes (model_id, node_code)
 - FK2 (model_id, input_code) → rules.input_nodes (model_id, node_code)
@@ -486,21 +486,21 @@ erDiagram
 |---|---|---|---|
 |model_versions|PK、UK1|language_version|在所列假設下通過|
 |nodes|PK|無|在所列假設下通過|
-|input_nodes|PK|source_code, value_type|在所列假設下通過|
+|input_nodes|PK|source_code, data_type|在所列假設下通過|
 |benefit_inputs|PK|無|在所列假設下通過|
-|constants|PK|value_type, literal_value|在所列假設下通過|
+|constants|PK|data_type, literal|在所列假設下通過|
 |operations|PK|operator_code|在所列假設下通過|
 |arguments|PK|operand_code|在所列假設下通過|
 |decision_tables|PK|hit_policy|在所列假設下通過|
 |decision_rows|PK|condition_code, result_code|在所列假設下通過|
 |outputs|PK|node_code|在所列假設下通過|
 |bindings|PK|model_id|在所列假設下通過|
-|row_fields|PK、UK1|value_type|在所列假設下通過|
+|row_fields|PK、UK1|data_type|在所列假設下通過|
 |model_calls|PK|callee_id, output_code|在所列假設下通過|
 |call_arguments|PK|argument_code|在所列假設下通過|
 |output_overrides|PK、UK1|replacement_code|在所列假設下通過|
 
-若把 hit_policy 複製到每一條決策列，會只依賴模型與表名，形成部分相依。因此由決策表保存，兩者交集是決策表完整鍵，能無損接回有規則列的資料。若企業資料目錄已強制每個 source_code 全域只有一種型別，應移除 input_nodes.value_type 並改從目錄取得。call_arguments 不重存 callee_id，避免呼叫節點決定被呼叫版本而造成部分相依。
+若把 hit_policy 複製到每一條決策列，會只依賴模型與表名，形成部分相依。因此由決策表保存，兩者交集是決策表完整鍵，能無損接回有規則列的資料。若企業資料目錄已強制每個 source_code 全域只有一種型別，應移除 input_nodes.data_type 並改從目錄取得。call_arguments 不重存 callee_id，避免呼叫節點決定被呼叫版本而造成部分相依。
 
 <a id="sql"></a>
 ## 5　PostgreSQL 18 完整定義及範例資料
@@ -618,7 +618,7 @@ insert into rules.nodes (model_id, node_code) values
   ('6cf65eb7-7d93-5ff0-bf7b-70634c51cf29', 'by_time'),
   ('6cf65eb7-7d93-5ff0-bf7b-70634c51cf29', 'separate');
 
-insert into rules.input_nodes (model_id, node_code, source_code, value_type) values
+insert into rules.input_nodes (model_id, node_code, source_code, data_type) values
   ('aab556d9-17d9-471f-830a-30ae6851ff52', 'expenses', 'EXPENSES', 'ROWS'),
   ('aab556d9-17d9-471f-830a-30ae6851ff52', 'payments', 'OTHER_PAYMENTS', 'ROWS'),
   ('aab556d9-17d9-471f-830a-30ae6851ff52', 'history', 'HISTORY', 'ROWS'),
@@ -644,7 +644,7 @@ insert into rules.benefit_inputs (model_id, node_code, benefit_scheme, benefit_v
   ('aab556d9-17d9-471f-830a-30ae6851ff52', 'days', 'CORE', '1', 'INPATIENT', '8.3.8'),
   ('aab556d9-17d9-471f-830a-30ae6851ff52', 'days', 'CORE', '1', 'INPATIENT', '8.3.9');
 
-insert into rules.constants (model_id, node_code, value_type, literal_value) values
+insert into rules.constants (model_id, node_code, data_type, literal) values
   ('aab556d9-17d9-471f-830a-30ae6851ff52', 'zero', 'MONEY', '0'),
   ('aab556d9-17d9-471f-830a-30ae6851ff52', 'max_count', 'NUMBER', '6'),
   ('aab556d9-17d9-471f-830a-30ae6851ff52', 'plan1', 'CODE', 'P1'),
@@ -818,7 +818,7 @@ insert into rules.outputs (model_id, output_code, node_code) values
   ('6bb82f1a-d1a3-553b-b90e-99a25921e360', 'PAYABLE', 'pay'),
   ('6cf65eb7-7d93-5ff0-bf7b-70634c51cf29', 'PAYABLE', 'pay');
 
-insert into rules.row_fields (model_id, node_code, input_code, field_code, value_type) values
+insert into rules.row_fields (model_id, node_code, input_code, field_code, data_type) values
   ('aab556d9-17d9-471f-830a-30ae6851ff52', 'paid_day', 'days', 'day', 'DATE'),
   ('aab556d9-17d9-471f-830a-30ae6851ff52', 'year', 'history', 'year', 'CODE'),
   ('aab556d9-17d9-471f-830a-30ae6851ff52', 'case_key', 'history', 'case_key', 'CODE'),

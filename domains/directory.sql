@@ -62,7 +62,7 @@ create table directory.party_preferences (
   purpose text not null check (btrim(purpose)<>''),
   preference_scheme text not null check (preference_scheme ~ '^[^[:space:]]+$'),
   preference_code text not null check (preference_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
-  value_code text check (btrim(value_code)<>''),
+  selection_code text check (selection_code collate "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:/+-]*$'),
   effective_at timestamptz not null,
   recorded_at timestamptz not null,
   evidence_id uuid not null,

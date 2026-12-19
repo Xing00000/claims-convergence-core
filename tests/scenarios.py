@@ -85,9 +85,13 @@ def originate(svc, relay, reviewers, q, main, party, proof, subject_key=None):
     assess(rider, party, "REFER")
     with rejects(uw, "Incomplete"):
         uw.execute("insert into underwriting.decisions values(%s,true,%s,%s)", (k, proof, start))
-    sql = "insert into underwriting.reviews values(%s,%s,%s,%s,true,%s,'verified')"
+    sql = "insert into underwriting.reviews values(%s,%s,%s,%s,true,%s,'RISK_VERIFIED')"
     with rejects(uw, "Independent referral"):
         uw.execute(sql, (k, rider, party, start, start))
+    for invalid_reason in ("同意承保", "NOT_A_CODE", "RISK_EXCEEDED"):
+        with rejects(reviewers["underwriting"], "check constraint", "23514"):
+            reviewers["underwriting"].execute(sql.replace("RISK_VERIFIED", invalid_reason),
+                                               (k, rider, party, start, start))
     reviewers["underwriting"].execute(sql, (k, rider, party, start, start))
     uw.execute("insert into underwriting.decisions values(%s,true,%s,%s)", (k, proof, start))
     with rejects(bill, "Missing underwriting"):
@@ -248,7 +252,7 @@ def benefit_guards(db, registered, refs):
     case, _, person, _ = registered
     _, proof, _ = refs
     check = uuid4()
-    db.execute("insert into product.criterion_outcomes values('ANNUITY','YES')")
+    db.execute("insert into product.criterion_outcomes values('ANNUITY','YES','符合年金資格')")
     db.execute(
         """insert into claim.benefit_checks
         values(%s,%s,'ANNUITY',current_date,'YES',clock_timestamp())""",

@@ -73,7 +73,8 @@ def publish(author, verifier, checker, sources, sinks, relay, proof):
         )
         author.execute("insert into catalog.pc_rule_requirements values(%s,'NONE')", (rule,))
         author.execute("insert into catalog.benefit_criteria values(%s,'PROPERTY')", (rule,))
-        author.execute("insert into catalog.criterion_outcomes values('PROPERTY','YES')")
+        author.execute("""insert into catalog.rule_benefit_inputs
+            values(%s,'GRADE','FACT','PROPERTY',true),(%s,'UNITS','FACT',null,true)""", (rule, rule))
         for entity in ("claim_review_units", "review_unit_incidents"):
             author.execute("insert into catalog.rule_fact_inputs values(%s,%s,false)", (rule, entity))
         author.execute("insert into rules.model_versions values(%s,'property','1','CORE-2')", (model,))
@@ -81,6 +82,11 @@ def publish(author, verifier, checker, sources, sinks, relay, proof):
         author.execute("insert into rules.outputs values(%s,'PAYABLE','gross')", (model,))
         author.execute("insert into rules.constants values(%s,'gross','MONEY','100')", (model,))
         author.execute("insert into rules.bindings values(%s,%s)", (model, rule))
+        with rejects(author, "empty input vocabulary"):
+            author.execute("select rules.proposal85(%s,%s,'owner')", (rule, proof))
+        with rejects(author, "check constraint", "23514"):
+            author.execute("insert into catalog.criterion_outcomes values('PROPERTY','YES',' ')")
+        author.execute("insert into catalog.criterion_outcomes values('PROPERTY','YES','符合財產保障')")
         for rank, code in enumerate(("FIRE", "FLOOD"), 1):
             author.execute(
                 "insert into catalog.deductible_sections values(%s,%s,'CAT',%s)", (rule, code, rank)
@@ -121,6 +127,9 @@ def publish(author, verifier, checker, sources, sinks, relay, proof):
                     (rule,),
                 )
     packet = one(author, "select rules.proposal85(%s,%s,'owner')::text", rule, proof)
+    assert json.loads(packet)["outcomes"] == [
+        dict(criterion_ref="PROPERTY", result_code="YES", result_name="符合財產保障")
+    ]
     assert len(json.loads(packet)["catalog.deductible_options"]) == len(PLANS)
     verifier.execute("select catalog.approve84('RELEASE',%s,%s::jsonb)", (rule, packet))
     author.execute(
@@ -400,7 +409,7 @@ def exercise(
     def fact(entity, day):
         key = one(
             db,
-            """insert into claim.fact_changes(entity_name,operation,effective_on,recorded_at,actor_ref,reason)
+            """insert into claim.fact_changes(entity_name,operation,effective_on,recorded_at,actor_ref,change_note)
           values(%s,'ASSERT',%s,clock_timestamp(),'adjuster','D1') returning change_id""",
             entity,
             day,
@@ -492,6 +501,8 @@ def exercise(
                 (k, unit, issued.rule_id, day, proof, net),
             )
             db.execute("insert into adjudication.run_evidence values(%s,%s)", (k, proof))
+            db.execute("""insert into adjudication.run_check_scopes
+                values(%s,'GRADE',1,%s),(%s,'UNITS',1,%s)""", (k, proof, k, proof))
             db.execute("insert into adjudication.run_incidents values(%s,%s)", (k, rev))
             for entity, key in (
                 ("claim_review_units", unit_fact),
@@ -506,6 +517,24 @@ def exercise(
             db.execute("insert into adjudication.run_clauses values(%s,%s)", (k, link))
             db.execute("insert into adjudication.run_coverage_terms values(%s,%s)", (k, term))
             db.execute("insert into adjudication.run_assessments values('CURRENT',%s,%s)", (k, finding))
+            if negative:
+                input_sql = "insert into adjudication.calculation_inputs values(%s,%s,1,%s,%s)"
+                for role, number, code in (("GRADE", None, "符合財產保障"), ("GRADE", None, "UNKNOWN"),
+                                           ("GRADE", 1, None), ("UNITS", None, "YES"), ("BAD", 1, None)):
+                    with rejects(db, "Invalid calculation input"):
+                        db.execute(input_sql, (k, role, number, code))
+                with db.transaction(force_rollback=True):
+                    db.execute(input_sql, (k, "GRADE", None, "YES"))
+                    db.execute(input_sql, (k, "UNITS", 1, None))
+                for result, why in (("DENIED", None), ("DENIED", "不在保障範圍"),
+                                    ("DENIED", "UNKNOWN"), ("PARTIAL", "LAPSED"),
+                                    ("APPROVED", "LIMIT_REACHED")):
+                    with rejects(db, "check constraint", "23514"):
+                        db.execute("insert into adjudication.rule_conclusions values(%s,%s,%s,%s)",
+                                   (k, result, proof, why))
+                with db.transaction(force_rollback=True):
+                    db.execute("insert into adjudication.rule_conclusions values(%s,'PARTIAL',%s,'LIMIT_REACHED')", (k, proof))
+                print("  coded adjudication rejects prose, unknown, missing and incompatible reasons")
             db.execute(
                 "insert into adjudication.rule_conclusions values(%s,%s,%s,%s)",
                 (k, "DENIED" if denial else "APPROVED", proof, denial),
@@ -977,8 +1006,8 @@ def exercise(
     cases = {c[0]: c for c in (x, y)}
     plan, batch = prepare(cases, {x[0]: 300000}, {x[0]: "EVIDENCE_REVOKED"})
     assert [e.delta_minor for e in plan] == [-250000, -20000]
-    with rejects(db, "Unsigned denial reason"):
-        port.post([replace(batch[0], denial="OTHER"), batch[1]])
+    with rejects(db, "Rule exception or superseded basis"):
+        port.post([replace(batch[0], denial="NOT_COVERED"), batch[1]])
     with rejects(db, "Stale deductible prefix"):
         port.post(batch[:1])
     assert awards(x, y) == [250000, 470000]

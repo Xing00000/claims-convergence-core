@@ -118,7 +118,7 @@ def code_cases(db, party, proof):
 
     def fact(table):
         k = one(db, """insert into claim.fact_changes
-            (entity_name,operation,effective_on,recorded_at,actor_ref,reason)
+            (entity_name,operation,effective_on,recorded_at,actor_ref,change_note)
             values(%s,'ASSERT',current_date,clock_timestamp(),'review','fixture')
             returning change_id""", table)
         db.execute("insert into claim.change_sources values(%s,%s)", (k, proof))
@@ -129,6 +129,17 @@ def code_cases(db, party, proof):
                    (fact("incidents"), incident))
         db.execute("insert into claim.h_incident_parties values(%s,%s,%s,%s)",
                    (fact("incident_parties"), subject, incident, party))
+        db.execute("""insert into product.criterion_outcomes values
+            ('CARE/1','A','需照護'),('CARE/2','B','需照護')""")
+        finding = """insert into claim.functional_findings
+            values(uuidv7(),%s,'CARE/1',%s,current_date)"""
+        for bad in ("需照護", "B", "UNKNOWN"):
+            with rejects(db, "foreign key", "23503"):
+                db.execute(finding, (subject, bad))
+        db.execute(finding, (subject, "A"))
+        assert one(db, """select result_name from claim.functional_findings
+            join product.criterion_outcomes using(criterion_ref,result_code)
+            where incident_party_id=%s""", subject) == "需照護"
         diagnosis = "insert into medical.diagnoses values(%s,%s,%s,'X',current_date)"
         for scheme, version in (("A", "1"), ("A", "2"), ("B", "1")):
             db.execute(diagnosis, (subject, scheme, version))
@@ -195,12 +206,12 @@ def release(db, author, verifier, checker, source, sink, proof):
     approve(verifier, "catalog", rule, packet)
     author.execute(event, (rule, "PUBLISH", proof))
     with rejects(author, "released model"):
-        author.execute("update rules.constants set literal_value='900'")
+        author.execute("update rules.constants set literal='900'")
     with rejects(author, "released product"):
         author.execute("insert into catalog.required_reviews values(%s,'LATE')", (rule,))
     key = Key("catalog", rule)
     sent = source.read(key)
-    assert "literal_value" not in sent.payload
+    assert "literal" not in sent.payload
     package = json.loads(sent.payload)["package"]
     assert package["benefit_types"] == [dict(benefit_scheme="CORE", benefit_version="1",
                                              benefit_code="TEST", benefit_name="test")]

@@ -17,12 +17,12 @@ create table product.rule_benefit_inputs (
   rule_version_id uuid not null,
   input_code text not null check (btrim(input_code) <> ''),
   source_kind text not null check (btrim(source_kind) <> ''),
-  value_kind text not null check (btrim(value_kind) <> ''),
+  criterion_ref text,
   allow_empty boolean not null,
   primary key (rule_version_id, input_code),
   foreign key (rule_version_id) references product.benefit_rules (rule_version_id) on delete restrict,
   check (source_kind in ('DECISION','COVERED','RECEIPT','ADVANCE','OTHER','AMOUNT','FACT','HOLD','POSTING')),
-  check (value_kind in ('NUMBER','CODE'))
+  foreign key (rule_version_id,criterion_ref) references product.benefit_criteria (rule_version_id,criterion_ref) on delete restrict
 );
 
 create table policy.benefit_input_bindings (
@@ -145,18 +145,21 @@ create index ix_run_check_scopes2 on adjudication.run_check_scopes (coverage_ter
 
 create index ix_run_check_scopes3 on adjudication.run_check_scopes (account_ref);
 
+create domain adjudication.exclusion_code as text check (value in
+    ('OUT_OF_SCOPE','OUT_OF_PERIOD','SUPERSEDED','DUPLICATE','REVOKED','NOT_APPLICABLE','INSUFFICIENT_EVIDENCE'));
+
 create table adjudication.run_benefit_sources (
   run_id uuid not null,
   input_code text not null check (btrim(input_code) <> ''),
   scope_no integer not null check (scope_no > 0),
   source_decision_id uuid not null,
   item_no integer check (item_no > 0),
-  excluded_reason text check (btrim(excluded_reason) <> ''),
+  exclusion_code adjudication.exclusion_code,
   primary key (run_id, input_code, scope_no, source_decision_id),
   foreign key (run_id, input_code, scope_no) references adjudication.run_check_scopes (run_id, input_code, scope_no) on delete restrict,
   foreign key (run_id, input_code, item_no) references adjudication.calculation_inputs (run_id, input_code, item_no) on delete restrict,
   foreign key (source_decision_id) references adjudication.decision_seals (decision_id) on delete restrict,
-  check ((item_no is null) <> (excluded_reason is null))
+  check ((item_no is null) <> (exclusion_code is null))
 );
 
 create unique index ix_run_benefit_sources_use on adjudication.run_benefit_sources (run_id, input_code, source_decision_id) where item_no is not null;
@@ -170,13 +173,13 @@ create table adjudication.run_covered_items (
   source_decision_id uuid not null,
   covered_no integer not null check (covered_no > 0),
   item_no integer check (item_no > 0),
-  excluded_reason text check (btrim(excluded_reason) <> ''),
+  exclusion_code adjudication.exclusion_code,
   primary key (run_id, input_code, scope_no, source_decision_id, covered_no),
   foreign key (run_id, input_code, scope_no) references adjudication.run_check_scopes (run_id, input_code, scope_no) on delete restrict,
   foreign key (run_id, input_code, item_no) references adjudication.calculation_inputs (run_id, input_code, item_no) on delete restrict,
   foreign key (source_decision_id) references adjudication.decision_seals (decision_id) on delete restrict,
   foreign key (source_decision_id, covered_no) references adjudication.decision_covered_items (decision_id, covered_no) on delete restrict,
-  check ((item_no is null) <> (excluded_reason is null))
+  check ((item_no is null) <> (exclusion_code is null))
 );
 
 create unique index ix_run_covered_items_use on adjudication.run_covered_items (run_id, input_code, source_decision_id, covered_no) where item_no is not null;
@@ -189,12 +192,12 @@ create table adjudication.run_received_amounts (
   scope_no integer not null check (scope_no > 0),
   receipt_version_id uuid not null,
   item_no integer check (item_no > 0),
-  excluded_reason text check (btrim(excluded_reason) <> ''),
+  exclusion_code adjudication.exclusion_code,
   primary key (run_id, input_code, scope_no, receipt_version_id),
   foreign key (run_id, input_code, scope_no) references adjudication.run_check_scopes (run_id, input_code, scope_no) on delete restrict,
   foreign key (run_id, input_code, item_no) references adjudication.calculation_inputs (run_id, input_code, item_no) on delete restrict,
   foreign key (receipt_version_id) references payment.receipt_versions (receipt_version_id) on delete restrict,
-  check ((item_no is null) <> (excluded_reason is null))
+  check ((item_no is null) <> (exclusion_code is null))
 );
 
 create unique index ix_run_received_amounts_use on adjudication.run_received_amounts (run_id, input_code, receipt_version_id) where item_no is not null;
@@ -207,12 +210,12 @@ create table adjudication.run_other_coverages (
   scope_no integer not null check (scope_no > 0),
   other_id uuid not null,
   item_no integer check (item_no > 0),
-  excluded_reason text check (btrim(excluded_reason) <> ''),
+  exclusion_code adjudication.exclusion_code,
   primary key (run_id, input_code, scope_no, other_id),
   foreign key (run_id, input_code, scope_no) references adjudication.run_check_scopes (run_id, input_code, scope_no) on delete restrict,
   foreign key (run_id, input_code, item_no) references adjudication.calculation_inputs (run_id, input_code, item_no) on delete restrict,
   foreign key (other_id) references adjudication.other_coverage_versions (other_id) on delete restrict,
-  check ((item_no is null) <> (excluded_reason is null))
+  check ((item_no is null) <> (exclusion_code is null))
 );
 
 create unique index ix_run_other_coverages_use on adjudication.run_other_coverages (run_id, input_code, other_id) where item_no is not null;
@@ -225,12 +228,12 @@ create table adjudication.run_amount_movements (
   scope_no integer not null check (scope_no > 0),
   movement_id uuid not null,
   item_no integer check (item_no > 0),
-  excluded_reason text check (btrim(excluded_reason) <> ''),
+  exclusion_code adjudication.exclusion_code,
   primary key (run_id, input_code, scope_no, movement_id),
   foreign key (run_id, input_code, scope_no) references adjudication.run_check_scopes (run_id, input_code, scope_no) on delete restrict,
   foreign key (run_id, input_code, item_no) references adjudication.calculation_inputs (run_id, input_code, item_no) on delete restrict,
   foreign key (movement_id) references adjudication.coverage_amount_movements (movement_id) on delete restrict,
-  check ((item_no is null) <> (excluded_reason is null))
+  check ((item_no is null) <> (exclusion_code is null))
 );
 
 create unique index ix_run_amount_movements_use on adjudication.run_amount_movements (run_id, input_code, movement_id) where item_no is not null;
@@ -243,12 +246,12 @@ create table adjudication.run_scope_facts (
   scope_no integer not null check (scope_no > 0),
   change_id uuid not null,
   item_no integer check (item_no > 0),
-  excluded_reason text check (btrim(excluded_reason) <> ''),
+  exclusion_code adjudication.exclusion_code,
   primary key (run_id, input_code, scope_no, change_id),
   foreign key (run_id, input_code, scope_no) references adjudication.run_check_scopes (run_id, input_code, scope_no) on delete restrict,
   foreign key (run_id, input_code, item_no) references adjudication.calculation_inputs (run_id, input_code, item_no) on delete restrict,
   foreign key (change_id) references claim.fact_changes (change_id) on delete restrict,
-  check ((item_no is null) <> (excluded_reason is null))
+  check ((item_no is null) <> (exclusion_code is null))
 );
 
 create unique index ix_run_scope_facts_use on adjudication.run_scope_facts (run_id, input_code, change_id) where item_no is not null;
@@ -262,12 +265,12 @@ create table adjudication.run_hold_inputs (
   hold_id uuid not null,
   recorded_at timestamptz not null check (isfinite(recorded_at)),
   item_no integer check (item_no > 0),
-  excluded_reason text check (btrim(excluded_reason) <> ''),
+  exclusion_code adjudication.exclusion_code,
   primary key (run_id, input_code, scope_no, hold_id, recorded_at),
   foreign key (run_id, input_code, scope_no) references adjudication.run_check_scopes (run_id, input_code, scope_no) on delete restrict,
   foreign key (run_id, input_code, item_no) references adjudication.calculation_inputs (run_id, input_code, item_no) on delete restrict,
   foreign key (hold_id, recorded_at) references adjudication.limit_hold_events (hold_id, recorded_at) on delete restrict,
-  check ((item_no is null) <> (excluded_reason is null))
+  check ((item_no is null) <> (exclusion_code is null))
 );
 
 create unique index ix_run_hold_inputs_use on adjudication.run_hold_inputs (run_id, input_code, hold_id, recorded_at) where item_no is not null;
@@ -281,12 +284,12 @@ create table adjudication.run_posting_inputs (
   decision_id uuid not null,
   account_ref text not null check (btrim(account_ref) <> ''),
   item_no integer check (item_no > 0),
-  excluded_reason text check (btrim(excluded_reason) <> ''),
+  exclusion_code adjudication.exclusion_code,
   primary key (run_id, input_code, scope_no, decision_id, account_ref),
   foreign key (run_id, input_code, scope_no) references adjudication.run_check_scopes (run_id, input_code, scope_no) on delete restrict,
   foreign key (run_id, input_code, item_no) references adjudication.calculation_inputs (run_id, input_code, item_no) on delete restrict,
   foreign key (decision_id, account_ref) references adjudication.limit_movements (decision_id, account_ref) on delete restrict,
-  check ((item_no is null) <> (excluded_reason is null))
+  check ((item_no is null) <> (exclusion_code is null))
 );
 
 create unique index ix_run_posting_inputs_use on adjudication.run_posting_inputs (run_id, input_code, decision_id, account_ref) where item_no is not null;
@@ -365,7 +368,7 @@ group by s.run_id,s.input_code,s.scope_no;
 
 create view adjudication.v_input_violations with (security_invoker=true) as
 with needed as (
- select r.run_id,d.input_code,d.source_kind,d.value_kind,d.allow_empty
+ select r.run_id,d.input_code,d.source_kind,d.criterion_ref,d.allow_empty
  from adjudication.claim_calculations r
  join product.rule_benefit_inputs d using(rule_version_id)
 ), checked as (
@@ -381,8 +384,12 @@ from adjudication.v_role_candidates c join needed n using(run_id,input_code)
 where c.source_kind<>n.source_kind
 union all
 select i.run_id,i.input_code,'ORPHAN_OR_WRONG_TYPE'
-from adjudication.calculation_inputs i join needed n using(run_id,input_code)
-where (i.number_value is not null)<>(n.value_kind='NUMBER') or not exists (
+from adjudication.calculation_inputs i left join needed n using(run_id,input_code)
+where n.run_id is null or (i.numeric_input is not null)<>(n.criterion_ref is null)
+ or (i.coded_input is not null and not exists (
+   select from product.criterion_outcomes o
+   where (o.criterion_ref,o.result_code)=(n.criterion_ref,i.coded_input)))
+ or not exists (
  select from adjudication.v_role_candidates c
  where (c.run_id,c.input_code,c.item_no)=(i.run_id,i.input_code,i.item_no))
 union all

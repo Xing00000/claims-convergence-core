@@ -416,11 +416,11 @@ for k in 'I':
   ok=all(x is None for x in [r,d,z,e]) or (r in (1,32) and d=='2026-01-01' and z in (0,2,4) and e=='proof')
   test(k,'B074/B075 匯率欄組',fx,ok,expense_rate=r,rate_on=d,rate_scale=z,rate_evidence_id=e)
  rev=predicate(k,'benefit_recipient_assignments','suspended')
- for flag,prev,reason in product([True,False],[None,'old'],[None,'',' ','撤銷']):
-  test(k,'B080 停領附加條件',rev,not flag or (prev=='old' and reason=='撤銷'),suspended=flag,prior_assignment_id=prev,reason=reason)
- cor=predicate(k,'expense_allocations','replacement_reason')
- for prev,why in product([None,1,2,3],[None,' ','修正']):
-  test(k,'B073 前序與更正理由',cor,(prev is None and why is None) or (prev==1 and why=='修正'),replaces_split=prev,split_no=2,replacement_reason=why)
+ for flag,prev,reason in product([True,False],[None,'old'],[None,'',' ','REVOCATION']):
+  test(k,'B080 停領附加條件',rev,not flag or (prev=='old' and reason=='REVOCATION'),suspended=flag,prior_assignment_id=prev,reason_code=reason)
+ cor=predicate(k,'expense_allocations','replacement_code')
+ for prev,why in product([None,1,2,3],[None,' ','CORRECTION']):
+  test(k,'B073 前序與更正理由',cor,(prev is None and why is None) or (prev==1 and why=='CORRECTION'),replaces_split=prev,split_no=2,replacement_code=why)
  amount=predicate(k,'expense_allocations','amount+replaces_split')
  for prev,n in product([None,1],[-1,0,7500]):
   test(k,'B073 零額撤回',amount,n>0 or (n==0 and prev==1),amount=n,replaces_split=prev)

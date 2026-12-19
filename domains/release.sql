@@ -56,8 +56,8 @@ begin
   -- The allowlist and destination relation names are local constants. Shared
   -- references may recur across releases only with identical typed contents.
   foreach tab in array array['benefit_types','clauses','clause_versions','clause_benefits',
-      'calculation_rule_versions','benefit_rules','deductible_options','deductible_sections','award_requirements','rule_benefit_inputs',
-      'benefit_criteria','criterion_outcomes','rule_modifiers','benefit_coordination_rules',
+      'calculation_rule_versions','benefit_rules','deductible_options','deductible_sections','award_requirements',
+      'benefit_criteria','criterion_outcomes','rule_benefit_inputs','rule_modifiers','benefit_coordination_rules',
       'required_reviews','rule_fact_inputs','pc_rule_requirements','mortgage_rules']
   loop
    key_name:=case when tab in ('benefit_types','clauses','clause_versions','clause_benefits') then tab
@@ -77,9 +77,14 @@ begin
     execute format('insert into %s select * from jsonb_populate_record(null::%s,$1)',dest,dest) using row_doc;
    end loop;
   end loop;
-  if is_benefit and exists(
-   select from product.benefit_criteria b join product.criterion_outcomes o using(criterion_ref)
-    where b.rule_version_id=k and (pkg->'outcomes' @> jsonb_build_array(to_jsonb(o))) is not true)
+  if is_benefit and (
+   exists(select from product.rule_benefit_inputs i
+     where i.rule_version_id=k and i.criterion_ref is not null and not exists(
+       select from product.criterion_outcomes o where o.criterion_ref=i.criterion_ref))
+   or nullif(pkg->'outcomes','null'::jsonb) is distinct from
+     (select jsonb_agg(o order by o.criterion_ref collate "C",o.result_code collate "C")
+      from product.benefit_criteria b join product.criterion_outcomes o using(criterion_ref)
+      where b.rule_version_id=k))
   then raise exception 'Inconsistent criterion outcomes'; end if;
  end if;
  insert into product.rule_release_events values(k,p->>'event',clock_timestamp(),p->>'publisher',

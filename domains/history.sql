@@ -66,7 +66,7 @@ create trigger record_time after insert on underwriting.amendment_decisions for 
 --@if billing
 create trigger record_time after insert on billing.invoices for each row execute function billing.track_time('registration');
 create trigger record_time after insert on billing.dues for each row execute function billing.track_time('due_on');
-create trigger record_time after insert on billing.movements for each row execute function billing.track_time('value_on');
+create trigger record_time after insert on billing.movements for each row execute function billing.track_time('funds_effective_on');
 create trigger record_time after insert on billing.collections for each row execute function billing.track_time('paid_on');
 --@end
 

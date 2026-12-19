@@ -138,7 +138,7 @@ class Deductibles:
             for a in sorted(approvals, key=lambda item: item.run):
                 row = self.db.execute(
                     """select p.decision_id,p.prior_decision_id,x.payable*x.unit,x.evidence_id,x.unit,
-                    s.sealed_at,p.decision_code,p.reviewer_ref,p.reason,q.outcome
+                    s.sealed_at,p.decision_code,p.reviewer_ref,p.reason_code,q.outcome
                     from adjudication.run_archives h join adjudication.rule_conclusions q using(run_id)
                     left join adjudication.deductible_results x using(run_id)
                     left join adjudication.claim_decisions p using(run_id)

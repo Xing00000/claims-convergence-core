@@ -9,8 +9,8 @@ begin
   insert into finance.payable_events(request_id,event_no,event_ref,state_code,actor_ref)
    values(k,1,'ACK/'||k,'ACCEPTED','intake');
  end loop;
- insert into finance.payable_events(request_id,event_no,event_ref,state_code,actor_ref,reason)
-  values(c,2,'CANCEL/'||c,'CANCELLED','control','confirmed');
+ insert into finance.payable_events(request_id,event_no,event_ref,state_code,actor_ref,reason_code)
+  values(c,2,'CANCEL/'||c,'CANCELLED','control','CANCEL_REQUEST');
  begin
   insert into finance.disbursements values('PAY/'||c,c,'holder','approver',current_date,100);
   raise exception 'cancelled payable accepted';

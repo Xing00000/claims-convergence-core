@@ -75,10 +75,11 @@ create table finance.payable_events (
  state_code text not null check (state_code in ('ACCEPTED','APPROVED','EXECUTING','FAILED','CANCELLED','PAID')),
  occurred_at timestamptz not null default clock_timestamp() check (isfinite(occurred_at)),
  actor_ref text not null check (btrim(actor_ref)<>''),
- reason text check (btrim(reason)<>''),
+ reason_code text,
  primary key (request_id,event_no),
  unique (event_ref),
- check (state_code not in ('FAILED','CANCELLED') or reason is not null)
+ check (state_code not in ('FAILED','CANCELLED') or reason_code is not null),
+ check (reason_code in ('BANK_RETURN','DUPLICATE','INVALID_ACCOUNT','CANCEL_REQUEST','STALE_DECISION','TECHNICAL_FAILURE','REJECTED'))
 );
 
 create function finance.advance74() returns trigger language plpgsql set search_path from current as $$
@@ -125,7 +126,7 @@ create trigger paid74 after insert on disbursements for each row execute functio
 
 create view finance.v_response_events with (security_invoker=true) as
  select request_id,1+row_number() over(partition by request_id order by event_no) as event_no,
- event_ref as result_ref,state_code,occurred_at,actor_ref,reason
+ event_ref as result_ref,state_code,occurred_at,actor_ref,reason_code
  from payable_events where state_code in ('ACCEPTED','FAILED','CANCELLED','PAID');
 
 
