@@ -702,9 +702,9 @@ def exercise(
         link = "insert into evidence.fact_series(fact_type_id,incident_party_id,care_encounter_id) values(%s,%s,%s)"
         db.execute(link,(measure,patient,encounter))
         second = event(day)
-        other = one(db,"select incident_party_id from claim.incident_parties where incident_id=%s",second[0])
+        other_patient = one(db,"select incident_party_id from claim.incident_parties where incident_id=%s",second[0])
         with rejects(db,'foreign key','23503'):
-            db.execute(link,(measure,other,encounter))
+            db.execute(link,(measure,other_patient,encounter))
         print("  veterinary source required and cross-incident fact rejected")
     old_b = open_case(replace(issued, coverage_id=flood), b, old_storm, day)
     pending = run(old_a, 300000, 250000)
