@@ -106,7 +106,7 @@ flowchart TB
 
 ```postgresql
 select policy_no, claim_id, review_unit_id, coverage_id, coverage_no, component_kind,
-       benefit_ref, benefit_code, benefit_name, claim_decision_id, allocation_id,
+       benefit_ref, benefit_scheme, benefit_version, benefit_code, benefit_name, claim_decision_id, allocation_id,
        installment_no, beneficiary_id, payee_id, recipient_role, benefit_recipient_id,
        currency_code, principal_amount, interest_amount, principal_paid, interest_paid,
        principal_pending, interest_pending, principal_available, interest_available,
@@ -117,7 +117,7 @@ order by claim_id, review_unit_id, installment_no, benefit_recipient_id;
 
 select request_id, request_line_id, policy_no, claim_id, review_unit_id, coverage_no,
        benefit_ref, claim_decision_id, benefit_recipient_id, beneficiary_id, payee_id,
-       benefit_code, benefit_name, component_code, currency_code, amount, state_code
+       benefit_scheme, benefit_version, benefit_code, benefit_name, component_code, currency_code, amount, state_code
 from payment.v_payee_benefits
 where payee_id=$1 and primary_name
 order by submitted_at, request_line_id;
@@ -200,18 +200,18 @@ where s.projection_status='CURRENT';
 
 ```postgresql
 select count(*)=4 and count(distinct request_line_id)=4
- and count(distinct benefit_code)=2 and count(distinct payee_ref)=1
+ and count(distinct (benefit_scheme, benefit_version, benefit_code))=2 and count(distinct payee_ref)=1
  and count(distinct currency_code)=1 and min(currency_code)='TWD'
  and sum(amount)=1809000 and min(requested_amount)=1809000
  and sum(amount) filter (where component_code='PRINCIPAL')=1800000
  and sum(amount) filter (where component_code='INTEREST')=9000
- and count(*) filter (where benefit_code='DEATH' and component_code='PRINCIPAL' and amount=600000)=1
- and count(*) filter (where benefit_code='DEATH' and component_code='INTEREST' and amount=3000)=1
- and count(*) filter (where benefit_code='ACC_DEATH' and component_code='PRINCIPAL' and amount=1200000)=1
- and count(*) filter (where benefit_code='ACC_DEATH' and component_code='INTEREST' and amount=6000)=1 as reconciled
+ and count(*) filter (where benefit_scheme='CORE' and benefit_version='1' and benefit_code='DEATH' and component_code='PRINCIPAL' and amount=600000)=1
+ and count(*) filter (where benefit_scheme='CORE' and benefit_version='1' and benefit_code='DEATH' and component_code='INTEREST' and amount=3000)=1
+ and count(*) filter (where benefit_scheme='CORE' and benefit_version='1' and benefit_code='ACC_DEATH' and component_code='PRINCIPAL' and amount=1200000)=1
+ and count(*) filter (where benefit_scheme='CORE' and benefit_version='1' and benefit_code='ACC_DEATH' and component_code='INTEREST' and amount=6000)=1 as reconciled
 from payment.v_request_export where request_id=$1;
 
-select request_line_id,benefit_code,component_code,currency_code,amount
+select request_line_id,benefit_scheme, benefit_version, benefit_code,component_code,currency_code,amount
 from payment.v_request_export where request_id=$1 order by request_line_id;
 ```
 
@@ -280,14 +280,14 @@ flowchart TB
 ```postgresql
 -- 理賠人員，可區分給付權利人與實際收款人
 select request_id, request_line_id, claim_id, review_unit_id, benefit_recipient_id,
-       primary_name, recipient_party_id, beneficiary_id, benefit_code, component_code,
+       primary_name, recipient_party_id, beneficiary_id, benefit_scheme, benefit_version, benefit_code, component_code,
        currency_code, amount, state_code
 from payment.v_payee_benefits
 where payee_id = $1
 order by submitted_at desc, request_line_id;
 
 -- 財務人員，可直接查到每筆請款的給付原因
-select request_id, request_line_id, benefit_code, component_code,
+select request_id, request_line_id, benefit_scheme, benefit_version, benefit_code, component_code,
        currency_code, amount, payment_ref, paid_on
 from finance.v_payee_purposes
 where payee_ref = $1
@@ -301,7 +301,7 @@ order by submitted_at desc, request_line_id;
 |`entitlement.v_recipient_balances` 每筆受領明細一行|本金與利息各自扣除該明細的淨實付和在途款，整個受領版本再與同一分配核對|
 |`entitlement.v_recipient_benefits` 每筆受領明細一行|整合給付來源與收款額度。查現行安排須加 `is_current`。金額只涵蓋該版，跨版本彙總實付時按原明細鍵逐筆計入|
 |`payment.v_payee_benefits` 每個請款明細鍵與具名人一行|`payee_id` 是查詢的具名人。`recipient_party_id` 與 `recipient_role` 是該筆核定受領人及身分。統計金額只取 `primary_name` 為真的行|
-|`payment.payment_request_lines` 每個請款明細鍵一行|由本地不可變預占及封存給付推得 `benefit_code`、`component_code`、`amount`，避免把可推導欄位再寫入來源表|
+|`payment.payment_request_lines` 每個請款明細鍵一行|由本地不可變預占及封存給付推得 `benefit_scheme`、`benefit_version`、`benefit_code`、`component_code`、`amount`，避免把可推導欄位再寫入來源表|
 |`payment.payment_request_events` 每單每序號一行|合併狀態及回報識別。第 1 筆為理賠建立，無外部回報鍵|
 |`finance.payable_lines` 財務收到的明細快照|一個給付代碼可以出現在不同請款及多個款項類別。財務獨立保存接收值，不接受改寫舊單|
 
@@ -1184,7 +1184,7 @@ flowchart TD
 
 **BR-17　契約。** 保單內的 coverage_no 識別投保項次。component_kind 區分 BASE、RIDER、ENDORSEMENT。product_ref 指向商品，條款原件、效期及承保金額見 BR-31。coverage_relations 限同一保單，ATTACHED 表依附，MODIFIES 表修改，禁止循環。coverage_benefits 的鍵是承保項目加給付項次，同一種類可重複。benefit_subjects 明列適用對象並以兩組複合外鍵防止跨保障錯配。保障從生效、停效、復效至終止均追加效力點。coverage_status 先以資料截止時間篩選，再取基準日當時最近的生效點，同日按生效時間及登錄時間排序，細節見 BR-32。未知須補查，非有效僅能拒賠。主約停效是否連動附約由承保端依條款展開各項效力，不能一律推定。修改條款適用時，服務須依當時效力及優先順序選用完整規則包。
 
-**BR-18　受理與審理。** 同號證件可並存，claim_identities 連到案件採用的身分查證版本。request_code 可空。保單已識別但無適用項目時，在 coverage_assessments 留存負向結論、審查人及理由。保單尚未識別時留在受理端，不得虛構案件。每案先登記 claim_targets，再按契約展開候選並登錄發生清單，對可能適用的項目逐一建立審理單元。item_review_units 保留多對多，直接請求不得以 NOT_APPLICABLE 略過裁定。純篩選候選若不適用，登錄 NOT_APPLICABLE 及理由。申請補充採新原件及新評估，已採用之配對不得回填。每份申請是否已送達所有應比對的保單仍由受理端核對。
+**BR-18　受理與審理。** 同號證件可並存，claim_identities 連到案件採用的身分查證版本。request_scheme、request_version、request_code 須同時填寫或同時留空。保單已識別但無適用項目時，在 coverage_assessments 留存負向結論、審查人及理由。保單尚未識別時留在受理端，不得虛構案件。每案先登記 claim_targets，再按契約展開候選並登錄發生清單，對可能適用的項目逐一建立審理單元。item_review_units 保留多對多，直接請求不得以 NOT_APPLICABLE 略過裁定。純篩選候選若不適用，登錄 NOT_APPLICABLE 及理由。申請補充採新原件及新評估，已採用之配對不得回填。每份申請是否已送達所有應比對的保單仍由受理端核對。
 
 **BR-19　費用與額度。** expense_allocations 保存原幣分項。run_expenses 使用契約指定的 expense_pool，不得自行分池。實支須有費用分攤、申請行與採用版本，醫療分攤另核對就醫者及事故，定額不登實支耗用。v_current_expenses 列出最新有效裁定的採用行。共用池必須由承保端配置，實支正額核給必須列明認列費用。服務核對實際認列、匯率與支付條件。額度見 BR-22。
 
@@ -1222,7 +1222,7 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 |事故當日隸屬哪個單位|party_assignments → organization_units → organizations|目前所屬單位不能替代當時任職|
 |當時的單位名稱、分公司及管理層級|unit_names 與 organization_unit_relations|更名不產生新單位，跨法人移轉需新建單位|
 |哪些人適用何種方案|group_coverage_units、group_enrollments、enrollment_evidence|任職、具備加保資格及已加保是三項不同事實|
-|哪個單位收件、審查及核決|claim_unit_assignments 按 duty_code 分別查詢|不以客戶雇主的部門推定保險公司的承辦單位|
+|哪個單位收件、審查及核決|claim_unit_assignments 按 (duty_scheme, duty_code) 分別查詢|不以客戶雇主的部門推定保險公司的承辦單位|
 
 **BR-15　組織與時間。** 組織有自己的主體鍵，單位代碼只在組織內唯一且禁止重用。組織本身不需要另造一個總公司單位。組織為自己擔任業務角色時，可在 party_roles 以自身作為角色所屬組織。只有實際隸屬某單位才新增 party_assignments。單位不重複保存公司名稱、上級名稱或層級深度。直屬關係採單一上級，矩陣式多重管理不在此版本。
 
@@ -1232,7 +1232,7 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 **BR-16　團險及派案。** 每張保單的保障與單位配對限定一個方案。部門若繼承上級方案，承保時展開實際適用的單位清單，單位調整時依條款建立新版本。正向資格每次理算只採一個加保版本及一個任職版本。本人加保時 member_id 與 insured_id 相同，眷屬加保時前者是提供資格的員工，後者是實際被保人。證明文件透過 enrollment_evidence 逐份關聯。
 
 - 團險採認時在 run_group_basis 留存兩個版本鍵，排除時只記明理由。其觸發器按 GROUP 日期（未另指定時用 claim_calculations.basis_on）與 knowledge_at 檢查保障、被保險人、資格成員、適用單位、有效期間與較新更正。按事故日判定的保障使用採認的事故日。服務須核對團體要保關係、任職性質、眷屬資格與憑據時效。符合單位方案的團險核給前必須有對應依據，無資格或缺件時可保留待查或拒賠結果。一般個人保單不必建立任何單位或加保關係。
-- 保險公司的收件、審查、核決用不同的 duty_code。對每案每項職責，以派案生效時刻及當時已知的登錄時間取最新列，空單位表示撤派。服務應驗證單位屬於獲授權的承辦機構，並依實際核決時點檢查承辦人任職和授權。未完成派案前的單純收件仍由送件紀錄保留。
+- 保險公司的收件、審查、核決用不同的 (duty_scheme, duty_code)。對每案每項職責，以派案生效時刻及當時已知的登錄時間取最新列，空單位表示撤派。服務應驗證單位屬於獲授權的承辦機構，並依實際核決時點檢查承辦人任職和授權。未完成派案前的單純收件仍由送件紀錄保留。
 
 **靜態案例。** 員工甲 3 月 1 日由 A 部轉調 B 部。其眷屬乙 2 月 20 日出險，4 月 10 日申請。理算使用乙的加保紀錄與甲在 A 部的有效任職，採 A 部方案。若退保日正好是 2 月 20 日，當日已不在該段保障內。案件 4 月 12 日由北區改派南區，原理賠決定的團險方案不受影響。若 5 月追溯更正 2 月任職，保留原 run_group_basis 並重新理算，不覆寫原紀錄。
 
@@ -1528,6 +1528,7 @@ erDiagram
   persons["persons　自然人"] {
     uuid party_id PK, FK "自然人鍵"
     date birth_date "出生日期"
+    text gender_scheme "代碼表識別"
     text gender_code "證載性別碼"
     bigint lock_version "更新鎖版次"
   }
@@ -1559,6 +1560,7 @@ erDiagram
   party_roles["party_roles　組織角色"] {
     uuid party_id PK, FK "角色持有人"
     uuid organization_id PK, FK "角色所屬組織"
+    text role_scheme PK "代碼表識別"
     text role_code PK "業務角色"
     date valid_from PK "起始日"
     timestamptz recorded_at PK "登錄時間"
@@ -1568,6 +1570,7 @@ erDiagram
     uuid assignment_id PK "任職版本鍵"
     uuid party_id FK, UK "人員鍵"
     uuid unit_id FK, UK "所屬單位"
+    text assignment_scheme UK "代碼表識別"
     text assignment_code UK "任職性質"
     date valid_from UK "生效日"
     timestamptz recorded_at UK "登錄時間"
@@ -1604,6 +1607,8 @@ erDiagram
     bigint lock_version "更新鎖版次"
   }
   evidence_types["evidence_types　憑據類別"] {
+    text type_scheme PK "代碼表識別"
+    text type_version PK "代碼表版本"
     text type_code PK "類型碼"
     text type_name "類型名稱"
     bigint lock_version "更新鎖版次"
@@ -1613,6 +1618,8 @@ erDiagram
     text source_code FK, UK "來源代碼"
     text source_ref UK "外部紀錄鍵"
     text version_ref UK "來源版本鍵"
+    text type_scheme FK "代碼表識別"
+    text type_version FK "代碼表版本"
     text type_code FK "內容類型"
     uuid issuer_party_id FK "出具主體"
     timestamptz received_at "首次收件時間"
@@ -1625,6 +1632,7 @@ erDiagram
     text identifier_scheme "來源證件制度"
     text identifier_value "來源號碼比對值"
     date birth_date "來源所載生日"
+    text gender_scheme "代碼表識別"
     text gender_code "來源所載性別"
   }
   identity_reviews["identity_reviews　身分查證結果"] {
@@ -1718,6 +1726,7 @@ erDiagram
     uuid change_id PK,FK "唯一異動"
     uuid party_id FK "自然人鍵"
     date birth_date  "出生日期"
+    text gender_scheme "代碼表識別"
     text gender_code  "證載性別碼"
   }
   h_party_identifiers["h_party_identifiers　主體識別資料歷程"] {
@@ -1761,6 +1770,7 @@ erDiagram
   party_preferences["party_preferences　主體偏好"] {
     uuid party_id PK,FK "偏好主體"
     text purpose PK "適用流程"
+    text preference_scheme PK "代碼表識別"
     text preference_code PK "偏好類別如語言"
     text value_code  "選項或撤回"
     timestamptz effective_at PK "生效時間"
@@ -1792,6 +1802,7 @@ erDiagram
   policy_roles["policy_roles　保險契約關係人"] {
     uuid policy_id PK, FK "保單識別鍵，跨批改串接同一保單"
     uuid party_id PK, FK "主體鍵"
+    text role_scheme PK "代碼表識別"
     text role_code PK "契約角色，區分要保人等不同身分"
     date effective_on PK "角色異動生效日"
     timestamptz recorded_at PK "登錄時間"
@@ -1858,6 +1869,7 @@ erDiagram
   policy_relationships["policy_relationships　契約關係沿革"] {
     uuid source_id PK,FK "前契約"
     uuid target_id PK,FK "後契約"
+    text relation_scheme PK "代碼表識別"
     text relation_code PK "關係種類"
     timestamptz effective_at PK "關係生效時刻"
     timestamptz recorded_at PK "登錄時間"
@@ -1906,6 +1918,8 @@ erDiagram
     text status_code "有效、停效或終止"
   }
   benefit_types["benefit_types　給付種類"] {
+    text benefit_scheme PK "代碼表識別"
+    text benefit_version PK "代碼表版本"
     text benefit_code PK "給付種類碼"
     text benefit_name "顯示名稱"
   }
@@ -1913,6 +1927,8 @@ erDiagram
     uuid clause_id FK "條款識別鍵，串接不同版次"
     uuid coverage_id PK, FK "承保項目鍵"
     text benefit_ref PK "給付項次"
+    text benefit_scheme FK "代碼表識別"
+    text benefit_version FK "代碼表版本"
     text benefit_code FK "給付種類"
     text expense_pool "費用池，實支實付共用費用時指定"
   }
@@ -2003,6 +2019,7 @@ erDiagram
   policy_coverages["policy_coverages　承保項目"]
   clauses["clauses　保險條款"] {
     uuid clause_id PK "條款識別鍵，串接不同版次"
+    text clause_scheme UK "代碼表識別"
     text clause_code UK "條款代碼，供條款目錄比對"
     text clause_name "條款名稱，供業務辨識"
   }
@@ -2014,6 +2031,8 @@ erDiagram
   }
   clause_benefits["clause_benefits　條款給付項目"] {
     uuid clause_version_id PK, FK "條款版本鍵，固定所依條文"
+    text benefit_scheme PK, FK "代碼表識別"
+    text benefit_version PK, FK "代碼表版本"
     text benefit_code PK, FK "給付種類"
   }
   coverage_clauses["coverage_clauses　承保項目適用條款"] {
@@ -2109,6 +2128,7 @@ erDiagram
     date as_of_on UK "價值評估基準日"
     timestamptz recorded_at UK "登錄時點，保留更正歷程"
     numeric quantity "適用價值或費率"
+    text unit_scheme "代碼表識別"
     text unit_code "幣別或比率單位"
     uuid evidence_id FK "來源憑據鍵"
   }
@@ -2149,6 +2169,7 @@ erDiagram
   evidence_records["evidence_records　來源憑據"]
   benefit_plans["benefit_plans　給付計畫"] {
     uuid plan_id PK "給付計畫鍵"
+    text plan_scheme UK "代碼表識別"
     text plan_code UK "商品目錄內唯一計畫代碼"
   }
   benefit_plan_versions["benefit_plan_versions　給付計畫版本"] {
@@ -2162,6 +2183,7 @@ erDiagram
     text scope_code PK "全計畫或特定給付範圍"
     text term_code PK "條件代碼"
     numeric quantity "約定數值"
+    text unit_scheme "代碼表識別"
     text unit_code "幣別、次數、日數或比例單位"
   }
   coverage_plan_selections["coverage_plan_selections　承保計畫選擇歷程"] {
@@ -2282,6 +2304,7 @@ erDiagram
   clause_benefits["clause_benefits　條款給付項目"]
   calculation_rule_versions["calculation_rule_versions　理算規則版本"] {
     uuid rule_version_id PK "規則版本鍵"
+    text rule_scheme UK "代碼表識別"
     text rule_code UK "規則碼"
     text version_code UK "規則版次"
     date valid_from "生效首日"
@@ -2293,6 +2316,8 @@ erDiagram
     uuid rule_version_id PK, FK "規則版本鍵，跨投保項次共用"
     text product_ref "商品代碼，與條款給付項目核對"
     uuid clause_version_id FK "主給付條款的不可變版本"
+    text benefit_scheme FK "代碼表識別"
+    text benefit_version FK "代碼表版本"
     text benefit_code FK "該條款的給付種類"
     boolean expense_limited "限定純實支時為真，禁止超過認列費用"
   }
@@ -2481,12 +2506,15 @@ erDiagram
   submission_items["submission_items　理賠請求項目"] {
     uuid item_id PK "理賠請求項目鍵"
     uuid submission_id FK "送件鍵"
+    text request_scheme "代碼表識別"
+    text request_version "代碼表版本"
     text request_code "申請分類"
     bigint lock_version "更新鎖版次"
   }
   item_parties["item_parties　請求項目關係人"] {
     uuid item_id PK, FK "理賠請求項目鍵"
     uuid party_id PK, FK "主體鍵"
+    text role_scheme PK "代碼表識別"
     text role_code PK "申請角色"
   }
   item_evidence["item_evidence　請求項目憑據"] {
@@ -2595,10 +2623,13 @@ erDiagram
   }
   incident_roles["incident_roles　事故角色"] {
     uuid incident_party_id PK, FK "事故關係人鍵"
+    text role_scheme PK "代碼表識別"
     text role_code PK "事故角色"
   }
   incident_categories["incident_categories　事故類別"] {
     uuid incident_id PK, FK "事故鍵"
+    text category_scheme PK "代碼表識別"
+    text category_version PK "代碼表版本"
     text category_code PK "性質碼"
   }
   item_incidents["item_incidents　請求項目與事故"] {
@@ -2617,6 +2648,8 @@ erDiagram
   }
   revision_causes["revision_causes　事故版本原因"] {
     uuid revision_id PK, FK "版本鍵"
+    text cause_scheme PK "代碼表識別"
+    text cause_version PK "代碼表版本"
     text cause_code PK "原因碼"
   }
   revision_evidence["revision_evidence　事故版本憑據"] {
@@ -2725,7 +2758,10 @@ erDiagram
     uuid assessment_ref PK "評估版本鍵"
     text location_ref FK "受評地點"
     timestamptz assessed_at  "評估時刻"
+    text peril_scheme "代碼表識別"
+    text peril_version "代碼表版本"
     text peril_code  "風險類別"
+    text result_scheme "代碼表識別"
     text result_code  "風險結論"
     uuid evidence_id FK "查勘來源版本"
   }
@@ -2803,6 +2839,7 @@ erDiagram
   }
   claim_unit_assignments["claim_unit_assignments　案件承辦單位"] {
     uuid claim_id PK, FK "案件鍵"
+    text duty_scheme PK "代碼表識別"
     text duty_code PK "職責"
     timestamptz effective_at PK "生效時刻"
     timestamptz recorded_at PK "記錄時刻"
@@ -2892,6 +2929,7 @@ erDiagram
     uuid matter_id UK,FK "程序鍵"
     uuid claim_id UK,FK "案件鍵"
     uuid party_id UK,FK "當事人"
+    text role_scheme UK "代碼表識別"
     text role_code UK "程序角色"
     timestamptz starts_at UK "任期起點"
     timestamptz ends_at  "終點不含，未定可空"
@@ -3135,12 +3173,15 @@ erDiagram
     uuid change_id PK,FK "唯一異動"
     uuid item_id  "理賠請求項目鍵"
     uuid submission_id FK "送件鍵"
+    text request_scheme "代碼表識別"
+    text request_version "代碼表版本"
     text request_code  "申請分類"
   }
   h_item_parties["h_item_parties　請求項目關係人歷程"] {
     uuid change_id PK,FK "唯一異動"
     uuid item_id FK "理賠請求項目鍵"
     uuid party_id FK "當事人"
+    text role_scheme "代碼表識別"
     text role_code  "申請角色"
   }
   h_incidents["h_incidents　申報事故歷程"] {
@@ -3183,11 +3224,14 @@ erDiagram
   h_incident_roles["h_incident_roles　事故角色歷程"] {
     uuid change_id PK,FK "唯一異動"
     uuid incident_party_id FK "事故關係人鍵"
+    text role_scheme "代碼表識別"
     text role_code  "事故角色"
   }
   h_incident_categories["h_incident_categories　事故類別歷程"] {
     uuid change_id PK,FK "唯一異動"
     uuid incident_id FK "事故鍵"
+    text category_scheme "代碼表識別"
+    text category_version "代碼表版本"
     text category_code  "性質碼"
   }
   h_item_incidents["h_item_incidents　請求項目與事故歷程"] {
@@ -3345,12 +3389,16 @@ erDiagram
   direction TB
   claim_review_units["claim_review_units　理賠審理單元"]
   reserve_categories["reserve_categories　準備金類別"] {
+    text category_scheme PK "代碼表識別"
+    text category_version PK "代碼表版本"
     text category_code PK "準備金分類"
     text cost_type "成本性質"
   }
   claim_reserve_lines["claim_reserve_lines　個案賠款準備金明細"] {
     uuid reserve_line_id PK "準備金明細鍵"
     uuid review_unit_id FK, UK "審理單元鍵"
+    text category_scheme FK, UK "代碼表識別"
+    text category_version FK, UK "代碼表版本"
     text category_code FK, UK "成本分類"
   }
   reserve_movements["reserve_movements　準備金異動"] {
@@ -3528,6 +3576,8 @@ erDiagram
     uuid encounter_id PK, FK "住院鍵"
     timestamptz started_at PK "入房時間"
     timestamptz ended_at "離房時間"
+    text ward_scheme "代碼表識別"
+    text ward_version "代碼表版本"
     text ward_code "病房類別"
     bigint lock_version "更新鎖版次"
   }
@@ -3537,11 +3587,15 @@ erDiagram
   }
   diagnoses["diagnoses　診斷"] {
     uuid incident_party_id PK, FK "事故鍵"
+    text diagnosis_scheme PK "代碼表識別"
+    text diagnosis_version PK "代碼表版本"
     text diagnosis_code PK "診斷碼"
     date confirmed_on PK "確診日"
   }
   diagnosis_evidence["diagnosis_evidence　診斷憑據"] {
     uuid incident_party_id PK, FK "事故關係人鍵"
+    text diagnosis_scheme PK, FK "代碼表識別"
+    text diagnosis_version PK, FK "代碼表版本"
     text diagnosis_code PK, FK "診斷碼"
     date confirmed_on PK, FK "確診日"
     uuid evidence_id PK, FK "來源憑據鍵"
@@ -3551,6 +3605,8 @@ erDiagram
     uuid fact_version_id PK "固定當時採信的診斷版本"
     text fact_ref UK "同一診斷歷次更正共用來源鍵"
     uuid incident_party_id FK "定位事故關係人"
+    text diagnosis_scheme FK "代碼表識別"
+    text diagnosis_version FK "代碼表版本"
     text diagnosis_code FK "回查當時醫療診斷"
     date confirmed_on FK "定位確診日期"
     timestamptz recorded_at UK "限制可採用的知悉時點"
@@ -3563,6 +3619,8 @@ erDiagram
   procedures["procedures　手術及處置"] {
     uuid procedure_id PK "處置鍵"
     uuid incident_party_id FK "事故鍵"
+    text procedure_scheme "代碼表識別"
+    text procedure_version "代碼表版本"
     text procedure_code "處置碼"
     date performed_on "實施日"
     bigint lock_version "更新鎖版次"
@@ -3575,12 +3633,14 @@ erDiagram
     bigint lock_version "更新鎖版次"
   }
   assessment_metrics["assessment_metrics　量表指標"] {
+    text instrument_scheme PK "代碼表識別"
     text instrument_code PK "量表碼"
     text version_code PK "版次"
     text metric_code PK "指標碼"
   }
   assessment_results["assessment_results　量測結果"] {
     uuid assessment_id PK, FK "評估鍵"
+    text instrument_scheme PK, FK "代碼表識別"
     text instrument_code PK, FK "量表碼"
     text version_code PK, FK "版次"
     text metric_code PK, FK "指標碼"
@@ -3635,6 +3695,8 @@ erDiagram
   }
   procedure_sites["procedure_sites　處置部位"] {
     uuid change_id PK, FK "處置版本鍵"
+    text site_scheme PK "代碼表識別"
+    text site_version PK "代碼表版本"
     text site_code PK "解剖部位代碼"
     text side_code PK "側別代碼，未知與不適用分列"
   }
@@ -3692,6 +3754,8 @@ erDiagram
   expense_lines["expense_lines　費用明細"] {
     text receipt_ref PK, FK "憑證鍵"
     integer line_no PK "原件行號"
+    text expense_scheme "代碼表識別"
+    text expense_version "代碼表版本"
     text expense_code  "費用分類碼"
     numeric line_amount  "原列金額"
     bigint lock_version  "樂觀鎖版次"
@@ -3761,6 +3825,8 @@ erDiagram
     uuid encounter_id FK "住院鍵"
     timestamptz started_at  "入房時間"
     timestamptz ended_at  "離房時間"
+    text ward_scheme "代碼表識別"
+    text ward_version "代碼表版本"
     text ward_code  "病房類別"
   }
   h_item_stays["h_item_stays　請求項目與住院歷程"] {
@@ -3772,6 +3838,8 @@ erDiagram
     uuid change_id PK,FK "唯一異動"
     uuid procedure_id  "處置鍵"
     uuid incident_party_id FK "事故鍵"
+    text procedure_scheme "代碼表識別"
+    text procedure_version "代碼表版本"
     text procedure_code  "處置碼"
     date performed_on  "實施日"
   }
@@ -3815,6 +3883,7 @@ erDiagram
   h_assessment_results["h_assessment_results　量測結果歷程"] {
     uuid change_id PK,FK "唯一異動"
     uuid assessment_id FK "評估鍵"
+    text instrument_scheme FK "代碼表識別"
     text instrument_code FK "量表碼"
     text version_code FK "版次"
     text metric_code FK "指標碼"
@@ -3832,6 +3901,8 @@ erDiagram
     uuid change_id PK, FK "異動鍵"
     text receipt_ref FK "憑證鍵"
     integer line_no  "原件行號"
+    text expense_scheme "代碼表識別"
+    text expense_version "代碼表版本"
     text expense_code  "費用分類碼"
     numeric line_amount  "原列金額"
   }
@@ -3979,6 +4050,7 @@ erDiagram
   assessment_observations["assessment_observations　採信量測"] {
     uuid determination_id PK, FK "引用認定版本"
     uuid assessment_id PK, FK "原量測紀錄"
+    text instrument_scheme PK, FK "代碼表識別"
     text instrument_code PK, FK "量表"
     text version_code PK, FK "量表版本"
     text metric_code PK, FK "量測項目"
@@ -4810,6 +4882,8 @@ erDiagram
   decision_causes["decision_causes　核賠採用事故原因"] {
     uuid decision_id PK, FK "理賠決定鍵"
     uuid revision_id PK, FK "採用的事故版本鍵"
+    text cause_scheme PK, FK "代碼表識別"
+    text cause_version PK, FK "代碼表版本"
     text cause_code PK, FK "成因碼"
     text finding_code "判斷結果"
   }
@@ -5337,6 +5411,7 @@ erDiagram
     uuid calculation_id PK, FK "計息試算版本"
     date from_on PK "區間首日含當日"
     date until_on "區間終點不含當日"
+    text reason_scheme "代碼表識別"
     text reason_code "停計依據"
     uuid evidence_id FK "來源憑據鍵"
   }
@@ -5588,12 +5663,14 @@ erDiagram
   payment_instructions["payment_instructions　付款指示"]
   joint_instruments["joint_instruments　聯名支付工具"] {
     uuid instruction_id PK,FK "連結唯一付款指示"
+    text primary_role_scheme "代碼表識別"
     text primary_role  "首位具名人身分"
     text instrument_ref UK "機構及票據唯一識別"
   }
   instrument_copayees["instrument_copayees　共同收款人"] {
     uuid instruction_id PK,FK "指定同一工具"
     uuid party_id PK,FK "個人或機構"
+    text role_scheme "代碼表識別"
     text role_code  "收款身分"
     uuid evidence_id FK "聯名指定依據"
   }
@@ -5809,6 +5886,7 @@ erDiagram
   review_outcomes["review_outcomes　審查結論"] {
     uuid review_id PK, FK "作業鍵"
     timestamptz closed_at "終結時間"
+    text result_scheme "代碼表識別"
     text result_code "結果"
     uuid replacement_id FK "履行申覆的新核定"
   }
@@ -6242,6 +6320,7 @@ erDiagram
 |---|---|---|---|---|
 |`party_id` PK FK|`uuid`|是|自然人鍵|以共用主體鍵承接身分查證與生存查核|
 |`birth_date`|`date`|否|出生日期|自然人重號時比對，缺漏須覆核|
+|`gender_scheme`|`text`|否|代碼表識別|界定碼值適用範圍|
 |`gender_code`|`text`|否|證載性別碼|重號時獨立核對，缺漏須覆核|
 |`lock_version`|`bigint`|是|更新鎖版次，初值 1|避免舊值覆寫|
 
@@ -6334,12 +6413,13 @@ erDiagram
 
 一個主體在特定組織情境下的一段業務角色版本
 
-追加。PK `(party_id, organization_id, role_code, valid_from, recorded_at)`
+追加。PK `(party_id, organization_id, role_scheme, role_code, valid_from, recorded_at)`
 
 |欄位|型別|必填|用途|風險|
 |---|---|---|---|---|
 |`party_id` PK FK|`uuid`|是|角色持有人|個人或組織均可擔任多個角色|
 |`organization_id` PK FK|`uuid`|是|角色所屬組織|區分同一人對不同機構的代理或服務關係|
+|`role_scheme` PK|`text`|是|代碼表識別|界定碼值適用範圍|
 |`role_code` PK|`text`|是|業務角色|識別承保、經代或服務等權責|
 |`valid_from` PK|`date`|是|起始日|區分多段角色關係|
 |`recorded_at` PK|`timestamptz`|是|登錄時間|還原當時已知的角色|
@@ -6354,13 +6434,14 @@ erDiagram
 
 一位自然人在一個單位的一段任職或成員歸屬版本
 
-追加。PK `(assignment_id)`　UK `(party_id, unit_id, assignment_code, valid_from, recorded_at)`
+追加。PK `(assignment_id)`　UK `(party_id, unit_id, assignment_scheme, assignment_code, valid_from, recorded_at)`
 
 |欄位|型別|必填|用途|風險|
 |---|---|---|---|---|
 |`assignment_id` PK|`uuid`|是|任職版本鍵|供理算固定引用當時採用的紀錄|
 |`party_id` FK UK|`uuid`|是|人員鍵|同一人可兼任或分期調任|
 |`unit_id` FK UK|`uuid`|是|所屬單位|由單位回查所屬組織與當時上級|
+|`assignment_scheme` UK|`text`|是|代碼表識別|界定碼值適用範圍|
 |`assignment_code` UK|`text`|是|任職性質|區分團體成員、承辦人、核決人等身分|
 |`valid_from` UK|`date`|是|生效日|區分離職後再加入的期間|
 |`recorded_at` UK|`timestamptz`|是|登錄時間|重演先前理算所知的調動|
@@ -6393,10 +6474,12 @@ erDiagram
 
 一種憑據內容類型
 
-可更新，須比對更新鎖版次。PK `(type_code)`
+可更新，須比對更新鎖版次。PK `(type_scheme, type_version, type_code)`
 
 |欄位|型別|必填|用途|風險|
 |---|---|---|---|---|
+|`type_scheme` PK|`text`|是|代碼表識別|界定碼值適用範圍|
+|`type_version` PK|`text`|是|代碼表版本|區分相同碼值的不同版本|
 |`type_code` PK|`text`|是|類型碼|以資料新增診斷書、通報或其他文件種類|
 |`type_name`|`text`|是|類型名稱|供身分查證與理賠顯示憑據意義|
 |`lock_version`|`bigint`|是|更新鎖版次，初值 1|避免舊值覆寫|
@@ -6415,12 +6498,14 @@ erDiagram
 |`source_code` FK UK|`text`|是|來源代碼|指定原件查詢管道與號碼範圍|
 |`source_ref` UK|`text`|是|外部紀錄鍵|以來源提供的文件號或訊息鍵回查原件|
 |`version_ref` UK|`text`|是|來源版本鍵|更正或撤回後仍可定位當時採用的版本|
+|`type_scheme` FK|`text`|是|代碼表識別|界定碼值適用範圍|
+|`type_version` FK|`text`|是|代碼表版本|區分相同碼值的不同版本|
 |`type_code` FK|`text`|是|內容類型|區分同一來源送來的多種憑據|
 |`issuer_party_id` FK|`uuid`|否|出具主體|有可靠資料時識別真正出具者，避免把轉送者當出具者|
 |`received_at`|`timestamptz`|是|首次收件時間|檢查當次裁定是否已取得該版本|
 
 - `(source_code)` → `evidence_sources(source_code)`
-- `(type_code)` → `evidence_types(type_code)`
+- `(type_scheme, type_version, type_code)` → `evidence_types(type_scheme, type_version, type_code)`
 - `(issuer_party_id)` → `parties(party_id)`
 
 <a id="tbl-identity_evidence"></a>
@@ -6440,6 +6525,7 @@ erDiagram
 |`identifier_scheme`|`text`|是|來源證件制度|界定本次查核範圍|
 |`identifier_value`|`text`|是|來源號碼比對值|尚未核定持有人也可收件|
 |`birth_date`|`date`|否|來源所載生日|保留與核實資料的差異|
+|`gender_scheme`|`text`|否|代碼表識別|界定碼值適用範圍|
 |`gender_code`|`text`|否|來源所載性別|保留獨立比對依據|
 
 - `(evidence_id)` → `evidence_records(evidence_id)`
@@ -6562,6 +6648,7 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 |`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
 |`party_id`|`uuid`|是|自然人鍵|parties.party_id|
 |`birth_date`|`date`|否|出生日期|—|
+|`gender_scheme`|`text`|否|代碼表識別|界定碼值適用範圍|
 |`gender_code`|`text`|否|證載性別碼|—|
 
 <a id="tbl-h_party_identifiers"></a>
@@ -6615,12 +6702,13 @@ BR-60　聯絡點可以共用，授權及偏好按主體與用途分開。
 
 #### `party_preferences`　主體偏好
 
-每種用途與偏好逐版留存，空值撤回。 僅新增。候選鍵 (party_id, purpose, preference_code, effective_at, recorded_at)。
+每種用途與偏好逐版留存，空值撤回。 僅新增。候選鍵 (party_id, purpose, preference_scheme, preference_code, effective_at, recorded_at)。
 
 |欄位|型別|必填|用途與必要性|參照|
 |---|---|---|---|---|
 |`party_id`|`uuid`|是|偏好主體|parties.party_id|
 |`purpose`|`text`|是|適用流程|—|
+|`preference_scheme`|`text`|是|代碼表識別|界定碼值適用範圍|
 |`preference_code`|`text`|是|偏好類別如語言|—|
 |`value_code`|`text`|否|選項或撤回|—|
 |`effective_at`|`timestamptz`|是|生效時間|—|
@@ -6652,12 +6740,13 @@ BR-60　聯絡點可以共用，授權及偏好按主體與用途分開。
 
 依保單、主體與角色追加生效或解除事件。
 
-追加。PK `(policy_id, party_id, role_code, effective_on, recorded_at)`
+追加。PK `(policy_id, party_id, role_scheme, role_code, effective_on, recorded_at)`
 
 |欄位|型別|必填|必要性|
 |---|---|---|---|
 |`policy_id`|`uuid`|是|保單識別鍵，跨批改串接同一保單|
 |`party_id`|`uuid`|是|主體鍵，識別擔任角色的自然人或組織|
+|`role_scheme`|`text`|是|代碼表識別|
 |`role_code`|`text`|是|契約角色，區分要保人等不同身分|
 |`effective_on`|`date`|是|角色異動生效日，還原指定日期關係|
 |`recorded_at`|`timestamptz`|是|登錄時間，區分追溯異動與當時已知內容|
@@ -6785,12 +6874,13 @@ BR-61　跨保單的續保或替代關係有方向及效期。
 
 #### `policy_relationships`　契約關係沿革
 
-同一方向關係的每次生效或撤回一列。 僅新增。候選鍵 (source_id, target_id, relation_code, effective_at, recorded_at)。
+同一方向關係的每次生效或撤回一列。 僅新增。候選鍵 (source_id, target_id, relation_scheme, relation_code, effective_at, recorded_at)。
 
 |欄位|型別|必填|用途與必要性|參照|
 |---|---|---|---|---|
 |`source_id`|`uuid`|是|前契約|policies.policy_id|
 |`target_id`|`uuid`|是|後契約|policies.policy_id|
+|`relation_scheme`|`text`|是|代碼表識別|界定碼值適用範圍|
 |`relation_code`|`text`|是|關係種類|—|
 |`effective_at`|`timestamptz`|是|關係生效時刻|—|
 |`recorded_at`|`timestamptz`|是|登錄時間|—|
@@ -6877,10 +6967,12 @@ BR-61　跨保單的續保或替代關係有方向及效期。
 
 跨商品共用的一種給付
 
-追加。PK `(benefit_code)`
+追加。PK `(benefit_scheme, benefit_version, benefit_code)`
 
 |欄位|型別|必填|用途|風險|
 |---|---|---|---|---|
+|`benefit_scheme` PK|`text`|是|代碼表識別|界定碼值適用範圍|
+|`benefit_version` PK|`text`|是|代碼表版本|區分相同碼值的不同版本|
 |`benefit_code` PK|`text`|是|給付種類碼|讓不同商品相同類型可彙整|
 |`benefit_name`|`text`|是|顯示名稱|讓審查員辨讀給付種類|
 
@@ -6897,12 +6989,14 @@ BR-61　跨保單的續保或替代關係有方向及效期。
 |`clause_id`|`uuid`|是|條款識別鍵，串接不同版次|
 |`coverage_id`|`uuid`|是|承保項目鍵，跨期追蹤同一投保項目|
 |`benefit_ref`|`text`|是|給付項次，區分同種不同約定的給付|
+|`benefit_scheme`|`text`|是|代碼表識別|
+|`benefit_version`|`text`|是|代碼表版本|
 |`benefit_code`|`text`|是|給付種類，核對條款和實際投保項目|
 |`expense_pool`|`text`|否|費用池，實支實付共用費用時指定|
 
 - `(clause_id)` → `clauses` 保險條款
 - `(coverage_id)` → `policy_coverages` 承保項目
-- `(benefit_code)` → `benefit_types` 給付種類
+- `(benefit_scheme, benefit_version, benefit_code)` → `benefit_types` 給付種類
 
 <a id="tbl-benefit_term_applications"></a>
 
@@ -7016,11 +7110,12 @@ BR-61　跨保單的續保或替代關係有方向及效期。
 
 同一條款各版共用的識別。
 
-追加。PK `(clause_id)`UK `(clause_code)`
+追加。PK `(clause_id)`UK `(clause_scheme, clause_code)`
 
 |欄位|型別|必填|必要性|
 |---|---|---|---|
 |`clause_id`|`uuid`|是|條款識別鍵，串接不同版次|
+|`clause_scheme`|`text`|是|代碼表識別|
 |`clause_code`|`text`|是|條款代碼，供條款目錄比對|
 |`clause_name`|`text`|是|條款名稱，供業務辨識|
 
@@ -7049,15 +7144,17 @@ BR-61　跨保單的續保或替代關係有方向及效期。
 
 一版條款可以定義多種給付，除外條款可以沒有給付。
 
-追加。PK `(clause_version_id, benefit_code)`
+追加。PK `(clause_version_id, benefit_scheme, benefit_version, benefit_code)`
 
 |欄位|型別|必填|必要性|
 |---|---|---|---|
 |`clause_version_id`|`uuid`|是|條款版本鍵，固定所依條文|
+|`benefit_scheme`|`text`|是|代碼表識別|
+|`benefit_version`|`text`|是|代碼表版本|
 |`benefit_code`|`text`|是|給付種類，核對條款和實際投保項目|
 
 - `(clause_version_id)` → `clause_versions` 保險條款版本
-- `(benefit_code)` → `benefit_types` 給付種類
+- `(benefit_scheme, benefit_version, benefit_code)` → `benefit_types` 給付種類
 
 <a id="tbl-coverage_clauses"></a>
 
@@ -7211,6 +7308,7 @@ BR-61　跨保單的續保或替代關係有方向及效期。
 |`as_of_on`|`date`|是|價值評估基準日|
 |`recorded_at`|`timestamptz`|是|登錄時點，保留更正歷程|
 |`quantity`|`numeric(22,4)`|是|適用價值或費率|
+|`unit_scheme`|`text`|是|代碼表識別|
 |`unit_code`|`text`|是|幣別或比率單位|
 |`evidence_id`|`uuid`|是|來源憑據鍵，回查原件|
 
@@ -7248,11 +7346,12 @@ BR-61　跨保單的續保或替代關係有方向及效期。
 
 計畫定義標準條件。保戶選擇及投保單位沿用承保條件的範圍與期間。
 
-追加。PK `(plan_id)`UK `(plan_code)`
+追加。PK `(plan_id)`UK `(plan_scheme, plan_code)`
 
 |欄位|型別|必填|必要性|
 |---|---|---|---|
 |`plan_id`|`uuid`|是|給付計畫鍵|
+|`plan_scheme`|`text`|是|代碼表識別|
 |`plan_code`|`text`|是|商品目錄內唯一計畫代碼|
 
 
@@ -7288,6 +7387,7 @@ BR-61　跨保單的續保或替代關係有方向及效期。
 |`scope_code`|`text`|是|全計畫或特定給付範圍|
 |`term_code`|`text`|是|條件代碼，區別限額、自負額與比例|
 |`quantity`|`numeric(22,4)`|是|約定數值|
+|`unit_scheme`|`text`|是|代碼表識別|
 |`unit_code`|`text`|是|幣別、次數、日數或比例單位|
 
 - `(plan_version_id)` → `benefit_plan_versions` 給付計畫版本
@@ -7435,11 +7535,12 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 
 一項給付規則的不可變版本
 
-追加。PK `(rule_version_id)`　UK `(rule_code, version_code)`
+追加。PK `(rule_version_id)`　UK `(rule_scheme, rule_code, version_code)`
 
 |欄位|型別|必填|用途|風險|
 |---|---|---|---|---|
 |`rule_version_id` PK|`uuid`|是|規則版本鍵|定位公式與條款的確切版本|
+|`rule_scheme` UK|`text`|是|代碼表識別|界定碼值適用範圍|
 |`rule_code` UK|`text`|是|規則碼|區分不同契約判斷及理算方式|
 |`version_code` UK|`text`|是|規則版次|同一規則可有追溯修訂|
 |`valid_from`|`date`|是|生效首日|按事故事實或到期日選版|
@@ -7458,11 +7559,13 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 |`rule_version_id`|`uuid`|是|規則版本鍵，跨投保項次共用|
 |`product_ref`|`text`|是|商品代碼，與承保項目核對|
 |`clause_version_id`|`uuid`|是|主給付條款的不可變版本|
+|`benefit_scheme`|`text`|是|代碼表識別|
+|`benefit_version`|`text`|是|代碼表版本|
 |`benefit_code`|`text`|是|該條款的給付種類|
 |`expense_limited`|`boolean`|是|限定純實支時為真，禁止超過認列費用|
 
 - `(rule_version_id)` → `calculation_rule_versions` 理算規則版本 的 `(rule_version_id)`
-- `(clause_version_id,benefit_code)` → `clause_benefits` 條款給付項目 的 `(clause_version_id,benefit_code)`
+- `(clause_version_id,benefit_scheme, benefit_version, benefit_code)` → `clause_benefits` 條款給付項目 的 `(clause_version_id,benefit_scheme, benefit_version, benefit_code)`
 
 <a id="tbl-rule_modifiers"></a>
 
@@ -7736,6 +7839,8 @@ BR-57　按給付規則版本先定義所需的事實類別。
 |---|---|---|---|---|
 |`item_id` PK|`uuid`|是|理賠請求項目鍵|同類給付可分次或分人提出|
 |`submission_id` FK|`uuid`|是|送件鍵|還原原件包含哪些項目|
+|`request_scheme`|`text`|否|代碼表識別|界定碼值適用範圍|
+|`request_version`|`text`|否|代碼表版本|區分相同碼值的不同版本|
 |`request_code`|`text`|否|申請分類|原件僅敘述事故時可待查，不推定契約項目|
 |`lock_version`|`bigint`|是|更新鎖版次，初值 1|避免舊值覆寫|
 
@@ -7747,12 +7852,13 @@ BR-57　按給付規則版本先定義所需的事實類別。
 
 某項申請的一名關係人及其角色
 
-由 [`h_item_parties`](#tbl-h_item_parties) 投影，承辦人僅能追加建立或撤銷事件。PK `(item_id, party_id, role_code)`
+由 [`h_item_parties`](#tbl-h_item_parties) 投影，承辦人僅能追加建立或撤銷事件。PK `(item_id, party_id, role_scheme, role_code)`
 
 |欄位|型別|必填|用途|風險|
 |---|---|---|---|---|
 |`item_id` PK FK|`uuid`|是|理賠請求項目鍵|同一送件各項當事人可不同|
 |`party_id` PK FK|`uuid`|是|當事人|確認實際申請或代理主體|
+|`role_scheme` PK|`text`|是|代碼表識別|界定碼值適用範圍|
 |`role_code` PK|`text`|是|申請角色|區分申請人、代理人等法律身分|
 
 - `(item_id)` → `submission_items(item_id)`
@@ -7949,11 +8055,12 @@ BR-41　公司案號依發號範圍唯一，子案號只在父案內唯一。
 
 一名事故關係人所具的一項角色
 
-由 [`h_incident_roles`](#tbl-h_incident_roles) 投影，承辦人僅能追加建立或撤銷事件。PK `(incident_party_id, role_code)`
+由 [`h_incident_roles`](#tbl-h_incident_roles) 投影，承辦人僅能追加建立或撤銷事件。PK `(incident_party_id, role_scheme, role_code)`
 
 |欄位|型別|必填|用途|風險|
 |---|---|---|---|---|
 |`incident_party_id` PK FK|`uuid`|是|事故關係人鍵|限定角色所屬的事故及主體|
+|`role_scheme` PK|`text`|是|代碼表識別|界定碼值適用範圍|
 |`role_code` PK|`text`|是|事故角色|區分車主、駕駛、受害人、責任方及其他身分|
 
 - `(incident_party_id)` → `incident_parties(incident_party_id)`
@@ -7964,11 +8071,13 @@ BR-41　公司案號依發號範圍唯一，子案號只在父案內唯一。
 
 一次事故具有的一項性質
 
-由 [`h_incident_categories`](#tbl-h_incident_categories) 投影，承辦人僅能追加建立或撤銷事件。PK `(incident_id, category_code)`
+由 [`h_incident_categories`](#tbl-h_incident_categories) 投影，承辦人僅能追加建立或撤銷事件。PK `(incident_id, category_scheme, category_version, category_code)`
 
 |欄位|型別|必填|用途|風險|
 |---|---|---|---|---|
 |`incident_id` PK FK|`uuid`|是|事故鍵|同一事件可並列多種性質|
+|`category_scheme` PK|`text`|是|代碼表識別|界定碼值適用範圍|
+|`category_version` PK|`text`|是|代碼表版本|區分相同碼值的不同版本|
 |`category_code` PK|`text`|是|性質碼|辨別身故、受傷等客觀事件|
 
 - `(incident_id)` → `incidents(incident_id)`
@@ -8028,11 +8137,13 @@ BR-41　公司案號依發號範圍唯一，子案號只在父案內唯一。
 
 事故版本採認的一個原因
 
-追加。PK `(revision_id, cause_code)`
+追加。PK `(revision_id, cause_scheme, cause_version, cause_code)`
 
 |欄位|型別|必填|用途|風險|
 |---|---|---|---|---|
 |`revision_id` PK FK|`uuid`|是|版本鍵|更正時不改寫舊原因|
+|`cause_scheme` PK|`text`|是|代碼表識別|界定碼值適用範圍|
+|`cause_version` PK|`text`|是|代碼表版本|區分相同碼值的不同版本|
 |`cause_code` PK|`text`|是|原因碼|同一版可有多因|
 
 - `(revision_id)` → `incident_revisions(revision_id)`
@@ -8182,7 +8293,10 @@ BR-62　地址與地理區域分離。地點版本可由多項標的共用。
 |`assessment_ref`|`uuid`|是|評估版本鍵|—|
 |`location_ref`|`text`|是|受評地點|geographic_locations.location_ref|
 |`assessed_at`|`timestamptz`|是|評估時刻|—|
+|`peril_scheme`|`text`|是|代碼表識別|界定碼值適用範圍|
+|`peril_version`|`text`|是|代碼表版本|區分相同碼值的不同版本|
 |`peril_code`|`text`|是|風險類別|—|
+|`result_scheme`|`text`|是|代碼表識別|界定碼值適用範圍|
 |`result_code`|`text`|是|風險結論|—|
 |`evidence_id`|`uuid`|是|查勘來源版本|evidence_records.evidence_id|
 
@@ -8326,11 +8440,12 @@ BR-62　地址與地理區域分離。地點版本可由多項標的共用。
 
 一案某項職責自指定時刻起的承辦單位記載
 
-追加。PK `(claim_id, duty_code, effective_at, recorded_at)`
+追加。PK `(claim_id, duty_scheme, duty_code, effective_at, recorded_at)`
 
 |欄位|型別|必填|用途|風險|
 |---|---|---|---|---|
 |`claim_id` PK FK|`uuid`|是|案件鍵|同案收件、審查與核決可由不同單位處理|
+|`duty_scheme` PK|`text`|是|代碼表識別|界定碼值適用範圍|
 |`duty_code` PK|`text`|是|職責|分開受理、理賠與核決的各自流轉|
 |`effective_at` PK|`timestamptz`|是|生效時刻|精確區分同日轉派|
 |`recorded_at` PK|`timestamptz`|是|記錄時刻|還原當時可見的派案資訊|
@@ -8448,7 +8563,7 @@ BR-39　契約時窗、請求、協商及司法行為各自留存。
 
 #### `matter_roles`　程序當事人任期
 
-每個案件在特定程序內的主體及角色任期各一列。 僅新增。鍵 (role_id)、(matter_id, claim_id, party_id, role_code, starts_at)。
+每個案件在特定程序內的主體及角色任期各一列。 僅新增。鍵 (role_id)、(matter_id, claim_id, party_id, role_scheme, role_code, starts_at)。
 
 |欄位|型別|必填|用途|參照|
 |---|---|---|---|---|
@@ -8456,6 +8571,7 @@ BR-39　契約時窗、請求、協商及司法行為各自留存。
 |`matter_id`|`uuid`|是|程序鍵|matter_claims.matter_id|
 |`claim_id`|`uuid`|是|案件鍵|matter_claims.claim_id|
 |`party_id`|`uuid`|是|當事人|parties.party_id|
+|`role_scheme`|`text`|是|代碼表識別|界定碼值適用範圍|
 |`role_code`|`text`|是|程序角色|—|
 |`starts_at`|`timestamptz`|是|任期起點|—|
 |`ends_at`|`timestamptz`|否|終點不含，未定可空|—|
@@ -8762,6 +8878,8 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 |`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
 |`item_id`|`uuid`|是|理賠請求項目鍵|—|
 |`submission_id`|`uuid`|是|送件鍵|claim_submissions.submission_id|
+|`request_scheme`|`text`|否|代碼表識別|界定碼值適用範圍|
+|`request_version`|`text`|否|代碼表版本|區分相同碼值的不同版本|
 |`request_code`|`text`|否|申請分類|—|
 
 <a id="tbl-h_item_parties"></a>
@@ -8775,6 +8893,7 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 |`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
 |`item_id`|`uuid`|是|理賠請求項目鍵|submission_items.item_id|
 |`party_id`|`uuid`|是|當事人|parties.party_id|
+|`role_scheme`|`text`|是|代碼表識別|界定碼值適用範圍|
 |`role_code`|`text`|是|申請角色|—|
 
 <a id="tbl-h_incidents"></a>
@@ -8818,6 +8937,7 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 |---|---|---|---|---|
 |`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
 |`incident_party_id`|`uuid`|是|事故關係人鍵|incident_parties.incident_party_id|
+|`role_scheme`|`text`|是|代碼表識別|界定碼值適用範圍|
 |`role_code`|`text`|是|事故角色|—|
 
 <a id="tbl-h_incident_categories"></a>
@@ -8830,6 +8950,8 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 |---|---|---|---|---|
 |`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
 |`incident_id`|`uuid`|是|事故鍵|incidents.incident_id|
+|`category_scheme`|`text`|是|代碼表識別|界定碼值適用範圍|
+|`category_version`|`text`|是|代碼表版本|區分相同碼值的不同版本|
 |`category_code`|`text`|是|性質碼|—|
 
 <a id="tbl-h_item_incidents"></a>
@@ -9007,10 +9129,12 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 
 一種準備金用途
 
-追加。PK `(category_code)`
+追加。PK `(category_scheme, category_version, category_code)`
 
 |欄位|型別|必填|用途|風險|
 |---|---|---|---|---|
+|`category_scheme` PK|`text`|是|代碼表識別|界定碼值適用範圍|
+|`category_version` PK|`text`|是|代碼表版本|區分相同碼值的不同版本|
 |`category_code` PK|`text`|是|準備金分類|區分修復、醫療、查勘及訴訟等|
 |`cost_type`|`text`|是|成本性質|分列賠款與處理費|
 
@@ -9020,16 +9144,18 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 
 個案賠款準備金明細，一個審理單元的一種估列類別
 
-追加。PK `(reserve_line_id)`　UK `(review_unit_id, category_code)`
+追加。PK `(reserve_line_id)`　UK `(review_unit_id, category_scheme, category_version, category_code)`
 
 |欄位|型別|必填|用途|風險|
 |---|---|---|---|---|
 |`reserve_line_id` PK|`uuid`|是|準備金明細鍵|使多次過帳只引用同一分類|
 |`review_unit_id` FK UK|`uuid`|是|審理單元鍵|區別不同審理單元的獨立餘額|
+|`category_scheme` FK UK|`text`|是|代碼表識別|界定碼值適用範圍|
+|`category_version` FK UK|`text`|是|代碼表版本|區分相同碼值的不同版本|
 |`category_code` FK UK|`text`|是|成本分類|依用途分別估列與沖正|
 
 - `(review_unit_id)` → `claim_review_units(review_unit_id)`
-- `(category_code)` → `reserve_categories(category_code)`
+- `(category_scheme, category_version, category_code)` → `reserve_categories(category_scheme, category_version, category_code)`
 
 <a id="tbl-reserve_movements"></a>
 
@@ -9307,6 +9433,8 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 |`encounter_id` PK FK|`uuid`|是|住院鍵|限制在同一入院期間內分段|
 |`started_at` PK|`timestamptz`|是|入房時間|區分同日多次轉房|
 |`ended_at`|`timestamptz`|否|離房時間|界定該類病房適用區間，進行中留空|
+|`ward_scheme`|`text`|是|代碼表識別|界定碼值適用範圍|
+|`ward_version`|`text`|是|代碼表版本|區分相同碼值的不同版本|
 |`ward_code`|`text`|是|病房類別|依契約判斷適用費率|
 |`lock_version`|`bigint`|是|更新鎖版次，初值 1|避免舊值覆寫|
 
@@ -9334,11 +9462,13 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一名事故關係人的一項確診
 
-追加。PK `(incident_party_id, diagnosis_code, confirmed_on)`
+追加。PK `(incident_party_id, diagnosis_scheme, diagnosis_version, diagnosis_code, confirmed_on)`
 
 |欄位|型別|必填|用途|風險|
 |---|---|---|---|---|
 |`incident_party_id` PK FK|`uuid`|是|事故鍵|指明診斷屬於哪一事件|
+|`diagnosis_scheme` PK|`text`|是|代碼表識別|界定碼值適用範圍|
+|`diagnosis_version` PK|`text`|是|代碼表版本|區分相同碼值的不同版本|
 |`diagnosis_code` PK|`text`|是|診斷碼|對照條款承保疾病|
 |`confirmed_on` PK|`date`|是|確診日|核對等待期及判定首次確診|
 
@@ -9350,17 +9480,19 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一筆確診紀錄引用的一份憑據
 
-追加。PK `(incident_party_id, diagnosis_code, confirmed_on, evidence_id)`
+追加。PK `(incident_party_id, diagnosis_scheme, diagnosis_version, diagnosis_code, confirmed_on, evidence_id)`
 
 |欄位|型別|必填|用途|風險|
 |---|---|---|---|---|
 |`incident_party_id` PK FK|`uuid`|是|事故關係人鍵|同一事件可能有多名傷者|
+|`diagnosis_scheme` PK FK|`text`|是|代碼表識別|界定碼值適用範圍|
+|`diagnosis_version` PK FK|`text`|是|代碼表版本|區分相同碼值的不同版本|
 |`diagnosis_code` PK FK|`text`|是|診斷碼|限定文件支持的疾病項目|
 |`confirmed_on` PK FK|`date`|是|確診日|區分同一疾病不同日期的診斷|
 |`evidence_id` PK FK|`uuid`|是|憑據鍵|支持該項確診的診斷書或檢驗報告|
 
 - `(evidence_id)` → `evidence_records(evidence_id)`
-- `(incident_party_id, diagnosis_code, confirmed_on)` → `diagnoses(incident_party_id, diagnosis_code, confirmed_on)`
+- `(incident_party_id, diagnosis_scheme, diagnosis_version, diagnosis_code, confirmed_on)` → `diagnoses(incident_party_id, diagnosis_scheme, diagnosis_version, diagnosis_code, confirmed_on)`
 
 <a id="tbl-diagnosis_versions"></a>
 
@@ -9374,6 +9506,8 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 |`fact_version_id`|uuid|是|固定當時採信的診斷版本|
 |`fact_ref`|text|是|同一診斷歷次更正共用來源鍵|
 |`incident_party_id`|uuid|是|定位事故關係人|
+|`diagnosis_scheme`|text|是|代碼表識別|
+|`diagnosis_version`|text|是|代碼表版本|
 |`diagnosis_code`|text|是|回查當時醫療診斷|
 |`confirmed_on`|date|是|定位確診日期|
 |`recorded_at`|timestamptz|是|限制可採用的知悉時點|
@@ -9402,6 +9536,8 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 |---|---|---|---|---|
 |`procedure_id` PK|`uuid`|是|處置鍵|同日同術式可重複實施|
 |`incident_party_id` FK|`uuid`|是|事故鍵|連到受術者及事件|
+|`procedure_scheme`|`text`|是|代碼表識別|界定碼值適用範圍|
+|`procedure_version`|`text`|是|代碼表版本|區分相同碼值的不同版本|
 |`procedure_code`|`text`|是|處置碼|查對適用手術給付|
 |`performed_on`|`date`|是|實施日|判斷保障期間及同日給付限制|
 |`lock_version`|`bigint`|是|更新鎖版次，初值 1|避免舊值覆寫|
@@ -9432,10 +9568,11 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 某版量表的一項指標
 
-追加。PK `(instrument_code, version_code, metric_code)`
+追加。PK `(instrument_scheme, instrument_code, version_code, metric_code)`
 
 |欄位|型別|必填|用途|風險|
 |---|---|---|---|---|
+|`instrument_scheme` PK|`text`|是|代碼表識別|界定碼值適用範圍|
 |`instrument_code` PK|`text`|是|量表碼|辨別採用哪一套量表|
 |`version_code` PK|`text`|是|版次|避免不同計分規則混用|
 |`metric_code` PK|`text`|是|指標碼|區分各分項與報告總分|
@@ -9446,11 +9583,12 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 一次評估的一項量測結果
 
-現況由 [`h_assessment_results`](#tbl-h_assessment_results) 投影，只許直接遞增更新鎖。PK `(assessment_id, instrument_code, version_code, metric_code)`
+現況由 [`h_assessment_results`](#tbl-h_assessment_results) 投影，只許直接遞增更新鎖。PK `(assessment_id, instrument_scheme, instrument_code, version_code, metric_code)`
 
 |欄位|型別|必填|用途|風險|
 |---|---|---|---|---|
 |`assessment_id` PK FK|`uuid`|是|評估鍵|同次評估可有多項量測|
+|`instrument_scheme` PK FK|`text`|是|代碼表識別|界定碼值適用範圍|
 |`instrument_code` PK FK|`text`|是|量表碼|同一次評估可使用不同量表|
 |`version_code` PK FK|`text`|是|版次|指向當時適用的計分版本|
 |`metric_code` PK FK|`text`|是|指標碼|辨認這筆數值對應的量測項目|
@@ -9458,7 +9596,7 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 |`lock_version`|`bigint`|是|更新鎖版次，初值 1|避免舊值覆寫|
 
 - `(assessment_id)` → `assessments(assessment_id)`
-- `(instrument_code, version_code, metric_code)` → `assessment_metrics(instrument_code, version_code, metric_code)`
+- `(instrument_scheme, instrument_code, version_code, metric_code)` → `assessment_metrics(instrument_scheme, instrument_code, version_code, metric_code)`
 
 <a id="dict-15a"></a>
 
@@ -9519,11 +9657,13 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 保留事故原始時間精度，同次治療可有多個處置及多個部位。
 
-追加。PK `(change_id, site_code, side_code)`
+追加。PK `(change_id, site_scheme, site_version, site_code, side_code)`
 
 |欄位|型別|必填|必要性|
 |---|---|---|---|
 |`change_id`|`uuid`|是|處置版本鍵|
+|`site_scheme`|`text`|是|代碼表識別|
+|`site_version`|`text`|是|代碼表版本|
 |`site_code`|`text`|是|解剖部位代碼|
 |`side_code`|`text`|是|側別代碼，未知與不適用分列|
 
@@ -9578,6 +9718,8 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 |---|---|---|---|
 |`receipt_ref` PK, FK|`text`|是|憑證鍵，內部穩定識別，跨次送件沿用，避免不同開立者票號碰撞|
 |`line_no` PK|`integer`|是|原件行號，區分同憑證多項同類費用|
+|`expense_scheme` |`text`|是|代碼表識別|
+|`expense_version` |`text`|是|代碼表版本|
 |`expense_code` |`text`|是|費用分類碼，供不同條款判斷適用範圍|
 |`line_amount` |`numeric(22,4)`|是|原列金額，分攤上限，付款及核定另行查證|
 |`lock_version` |`bigint`|是|樂觀鎖版次，防止覆蓋其他寫入|
@@ -9682,6 +9824,8 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 |`encounter_id`|`uuid`|是|住院鍵|medical_encounters.encounter_id|
 |`started_at`|`timestamptz`|是|入房時間|—|
 |`ended_at`|`timestamptz`|否|離房時間|—|
+|`ward_scheme`|`text`|是|代碼表識別|界定碼值適用範圍|
+|`ward_version`|`text`|是|代碼表版本|區分相同碼值的不同版本|
 |`ward_code`|`text`|是|病房類別|—|
 
 <a id="tbl-h_item_stays"></a>
@@ -9707,6 +9851,8 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 |`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
 |`procedure_id`|`uuid`|是|處置鍵|—|
 |`incident_party_id`|`uuid`|是|事故鍵|incident_parties.incident_party_id|
+|`procedure_scheme`|`text`|是|代碼表識別|界定碼值適用範圍|
+|`procedure_version`|`text`|是|代碼表版本|區分相同碼值的不同版本|
 |`procedure_code`|`text`|是|處置碼|—|
 |`performed_on`|`date`|是|實施日|—|
 
@@ -9740,6 +9886,7 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 |---|---|---|---|---|
 |`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
 |`assessment_id`|`uuid`|是|評估鍵|assessments.assessment_id|
+|`instrument_scheme`|`text`|是|代碼表識別|界定碼值適用範圍|
 |`instrument_code`|`text`|是|量表碼|assessment_metrics.instrument_code|
 |`version_code`|`text`|是|版次|assessment_metrics.version_code|
 |`metric_code`|`text`|是|指標碼|assessment_metrics.metric_code|
@@ -9774,6 +9921,8 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 |`change_id` PK, FK|`uuid`|是|異動鍵，保存生效時間、登錄時間及多份來源|
 |`receipt_ref` FK|`text`|是|憑證鍵，內部穩定識別，跨次送件沿用，避免不同開立者票號碰撞|
 |`line_no` |`integer`|是|原件行號，區分同憑證多項同類費用|
+|`expense_scheme` |`text`|是|代碼表識別|
+|`expense_version` |`text`|是|代碼表版本|
 |`expense_code` |`text`|是|費用分類碼，供不同條款判斷適用範圍|
 |`line_amount` |`numeric(22,4)`|是|原列金額，分攤上限，付款及核定另行查證|
 
@@ -10011,6 +10160,7 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 |---|---|---|---|
 |`determination_id`|uuid|是|引用認定版本|
 |`assessment_id`|uuid|是|原量測紀錄|
+|`instrument_scheme`|text|是|代碼表識別|
 |`instrument_code`|text|是|量表|
 |`version_code`|text|是|量表版本|
 |`metric_code`|text|是|量測項目|
@@ -11168,17 +11318,19 @@ BR-60　逐次記錄通道及實際發送時刻。
 
 一次核定對一個原因的契約判斷
 
-追加。PK `(decision_id, revision_id, cause_code)`
+追加。PK `(decision_id, revision_id, cause_scheme, cause_version, cause_code)`
 
 |欄位|型別|必填|用途|風險|
 |---|---|---|---|---|
 |`decision_id` PK FK|`uuid`|是|理賠決定鍵|區分各契約或改判對同一原因的認定|
 |`revision_id` PK FK|`uuid`|是|採用的事故版本鍵|與成因碼共同指定當次採用事實|
+|`cause_scheme` PK FK|`text`|是|代碼表識別|界定碼值適用範圍|
+|`cause_version` PK FK|`text`|是|代碼表版本|區分相同碼值的不同版本|
 |`cause_code` PK FK|`text`|是|成因碼|一案可逐項審查多個原因|
 |`finding_code`|`text`|是|判斷結果|辨識近因、促成、排除或不採信|
 
 - `(decision_id)` → `claim_decisions(decision_id)`
-- `(revision_id, cause_code)` → `revision_causes(revision_id, cause_code)`
+- `(revision_id, cause_scheme, cause_version, cause_code)` → `revision_causes(revision_id, cause_scheme, cause_version, cause_code)`
 
 <a id="tbl-decision_findings"></a>
 
@@ -11949,6 +12101,7 @@ BR-60　逐次記錄通道及實際發送時刻。
 |`calculation_id`|uuid|是|計息試算版本|
 |`from_on`|date|是|區間首日含當日|
 |`until_on`|date|是|區間終點不含當日|
+|`reason_scheme`|text|是|代碼表識別|
 |`reason_code`|text|是|停計依據|
 |`evidence_id`|uuid|是|憑據版本，保留原件來源|
 
@@ -12317,6 +12470,7 @@ BR-52　單一付款指示的全體具名收款人共用同一實付。
 |欄位|型別|必填|用途|參照|
 |---|---|---|---|---|
 |`instruction_id`|`uuid`|是|連結唯一付款指示|payment_instructions.instruction_id|
+|`primary_role_scheme`|`text`|是|代碼表識別|界定碼值適用範圍|
 |`primary_role`|`text`|是|首位具名人身分|—|
 |`instrument_ref`|`text`|是|機構及票據唯一識別|—|
 
@@ -12330,6 +12484,7 @@ BR-52　單一付款指示的全體具名收款人共用同一實付。
 |---|---|---|---|---|
 |`instruction_id`|`uuid`|是|指定同一工具|joint_instruments.instruction_id|
 |`party_id`|`uuid`|是|個人或機構|parties.party_id|
+|`role_scheme`|`text`|是|代碼表識別|界定碼值適用範圍|
 |`role_code`|`text`|是|收款身分|—|
 |`evidence_id`|`uuid`|是|聯名指定依據|evidence_records.evidence_id|
 
@@ -12632,6 +12787,7 @@ BR-58　原案的每次重算獨立留證。
 |---|---|---|---|---|
 |`review_id` PK FK|`uuid`|是|作業鍵|每次只保留一份終結記錄|
 |`closed_at`|`timestamptz`|是|終結時間|判定是否仍待處理|
+|`result_scheme`|`text`|是|代碼表識別|界定碼值適用範圍|
 |`result_code`|`text`|是|結果|決定後續核定或重啟|
 |`replacement_id` FK|`uuid`|否|履行申覆的新核定|改判時指向取代原判的實際版本|
 
@@ -12666,14 +12822,14 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |表名|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
 |`parties`　主體|(party_id)|party_kind, display_name, lock_version|BR-01 符合|
-|`persons`　自然人|(party_id)|birth_date, gender_code, lock_version|BR-01 符合|
+|`persons`　自然人|(party_id)|birth_date, gender_scheme, gender_code, lock_version|BR-01 符合|
 |`party_identifiers`　主體識別資料|(party_id, identifier_scheme, identifier_value)|全為主屬性|BR-01 符合|
 |`organizations`　組織|(party_id)|全為主屬性|BR-15 符合|
 |`organization_units`　組織單位|(unit_id)、(organization_id, unit_code)|全為主屬性|BR-15 符合|
 |`unit_names`　單位名稱|(unit_id, valid_from, recorded_at)|unit_name|BR-15 符合|
 |`organization_unit_relations`　單位關聯|(child_unit_id, valid_from, recorded_at)|parent_unit_id|BR-15 符合|
-|`party_roles`　組織角色|(party_id, organization_id, role_code, valid_from, recorded_at)|valid_until|BR-15 符合|
-|`party_assignments`　任職及成員歸屬|(assignment_id)、(party_id, unit_id, assignment_code, valid_from, recorded_at)|valid_until|BR-15 符合|
+|`party_roles`　組織角色|(party_id, organization_id, role_scheme, role_code, valid_from, recorded_at)|valid_until|BR-15 符合|
+|`party_assignments`　任職及成員歸屬|(assignment_id)、(party_id, unit_id, assignment_scheme, assignment_code, valid_from, recorded_at)|valid_until|BR-15 符合|
 
 <a id="nf-2"></a>
 
@@ -12682,9 +12838,9 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |表名|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
 |`evidence_sources`　憑據來源|(source_code)|source_name, lock_version|BR-10 符合|
-|`evidence_types`　憑據類別|(type_code)|type_name, lock_version|BR-10 符合|
-|`evidence_records`　來源憑據|(evidence_id)、(source_code, source_ref, version_ref)|type_code, issuer_party_id, received_at|BR-10 符合|
-|`identity_evidence`　待查證身分記載|(identity_entry_id)、(evidence_id, entry_no)|party_kind, identifier_scheme, identifier_value, birth_date, gender_code|BR-01 符合|
+|`evidence_types`　憑據類別|(type_scheme, type_version, type_code)|type_name, lock_version|BR-10 符合|
+|`evidence_records`　來源憑據|(evidence_id)、(source_code, source_ref, version_ref)|type_scheme, type_version, type_code, issuer_party_id, received_at|BR-10 符合|
+|`identity_evidence`　待查證身分記載|(identity_entry_id)、(evidence_id, entry_no)|party_kind, identifier_scheme, identifier_value, birth_date, gender_scheme, gender_code|BR-01 符合|
 |`identity_reviews`　身分查證結果|(identity_entry_id, reviewed_at)|party_id, reviewer_ref, reason|BR-01 符合|
 |`identity_review_evidence`　身分查證憑據|(identity_entry_id, reviewed_at, evidence_id)|全為主屬性|BR-10 符合|
 
@@ -12714,7 +12870,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |表名|候選鍵|非主屬性|結論|
 |---|---|---|---|
 |`h_parties`　主體歷程|(change_id)|party_id, party_kind, display_name|符合 3NF|
-|`h_persons`　自然人歷程|(change_id)|party_id, birth_date, gender_code|符合 3NF|
+|`h_persons`　自然人歷程|(change_id)|party_id, birth_date, gender_scheme, gender_code|符合 3NF|
 |`h_party_identifiers`　主體識別資料歷程|(change_id)|party_id, identifier_scheme, identifier_value|符合 3NF|
 
 <a id="nf-2c"></a>
@@ -12727,7 +12883,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |---|---|---|---|
 |[`contact_points`](#tbl-contact_points)　聯絡點|(contact_id)、(channel, endpoint_ref)|無|上述相依下符合 3NF|
 |[`party_contacts`](#tbl-party_contacts)　主體聯絡用途|(party_id, contact_id, purpose, effective_at, recorded_at)|permitted, evidence_id|上述相依下符合 3NF|
-|[`party_preferences`](#tbl-party_preferences)　主體偏好|(party_id, purpose, preference_code, effective_at, recorded_at)|value_code, evidence_id|上述相依下符合 3NF|
+|[`party_preferences`](#tbl-party_preferences)　主體偏好|(party_id, purpose, preference_scheme, preference_code, effective_at, recorded_at)|value_code, evidence_id|上述相依下符合 3NF|
 
 <a id="nf-3"></a>
 
@@ -12736,7 +12892,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |表名|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
 |`policies`　保單|(policy_id) 或 (policy_no)|lock_version|BR-31 符合|
-|`policy_roles`　保險契約關係人|(policy_id, party_id, role_code, effective_on, recorded_at)|is_active|BR-31 符合|
+|`policy_roles`　保險契約關係人|(policy_id, party_id, role_scheme, role_code, effective_on, recorded_at)|is_active|BR-31 符合|
 |`risk_objects`　實體財物|(object_id)、(object_kind, object_ref)|lock_version|BR-09 符合|
 |`insured_subjects`　保險標的|(subject_id)|subject_type|BR-09 符合|
 |`subject_parties`　主體標的|(subject_id)、(party_id)|全為主屬性|BR-09 符合|
@@ -12753,7 +12909,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |表名|候選鍵（首組為主鍵）|依賴完整鍵的非主屬性|結論|
 |---|---|---|---|
-|[`policy_relationships`](#tbl-policy_relationships)　契約關係沿革|(source_id, target_id, relation_code, effective_at, recorded_at)|is_active, evidence_id|上述相依下符合 3NF|
+|[`policy_relationships`](#tbl-policy_relationships)　契約關係沿革|(source_id, target_id, relation_scheme, relation_code, effective_at, recorded_at)|is_active, evidence_id|上述相依下符合 3NF|
 
 <a id="nf-4"></a>
 
@@ -12765,8 +12921,8 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |`coverage_subjects`　承保對象|(coverage_id, subject_id)|全為主屬性|BR-09 符合|
 |`coverage_relations`　承保項目關聯|(coverage_id, related_coverage_id, relation_code)|全為主屬性|BR-17 符合|
 |`coverage_effectivity`　承保效力異動|(coverage_id, effective_on, recorded_at)|effective_time, status_code|BR-32 符合|
-|`benefit_types`　給付種類|(benefit_code)|benefit_name|BR-17 符合|
-|`coverage_benefits`　保險給付項目|(coverage_id, benefit_ref)|clause_id, benefit_code, expense_pool|BR-31 符合|
+|`benefit_types`　給付種類|(benefit_scheme, benefit_version, benefit_code)|benefit_name|BR-17 符合|
+|`coverage_benefits`　保險給付項目|(coverage_id, benefit_ref)|clause_id, benefit_scheme, benefit_version, benefit_code, expense_pool|BR-31 符合|
 |`benefit_term_applications`　給付條款適用|(coverage_id, benefit_ref, modifier_id)|全為主屬性|BR-17 符合|
 |`benefit_subjects`　給付適用對象|(coverage_id, benefit_ref, subject_id)|全為主屬性|BR-17 符合|
 
@@ -12789,9 +12945,9 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |表名|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|`clauses`　保險條款|(clause_id) 或 (clause_code)|clause_name|BR-31 符合|
+|`clauses`　保險條款|(clause_id) 或 (clause_scheme, clause_code)|clause_name|BR-31 符合|
 |`clause_versions`　保險條款版本|(clause_version_id) 或 (clause_id, version_code)|document_id|BR-31 符合|
-|`clause_benefits`　條款給付項目|(clause_version_id, benefit_code)|全為主屬性|BR-31 符合|
+|`clause_benefits`　條款給付項目|(clause_version_id, benefit_scheme, benefit_version, benefit_code)|全為主屬性|BR-31 符合|
 |`coverage_clauses`　承保項目適用條款|(coverage_clause_id) 或 (coverage_id, clause_version_id, valid_from, recorded_at)|valid_until, evidence_id|BR-31 符合|
 |`coverage_terms`　承保條件歷程|(coverage_term_id)|coverage_id, clause_id, subject_id, benefit_ref, valid_from, valid_until, recorded_at, evidence_id|BR-31 符合|
 |`coverage_amounts`　承保金額|(coverage_term_id, amount_type)|amount, currency_code|BR-31 符合|
@@ -12805,7 +12961,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |`policy_periods`　保險契約期間|(period_id) 或 (policy_id, valid_from, recorded_at)|anniversary_on, valid_until, evidence_id|BR-32 符合|
 |`coverage_periods`　承保期間|(span_id) 或 (coverage_id, valid_from, recorded_at)|period_id, span_kind, valid_until, evidence_id|BR-32 符合|
 |`premium_payment_terms`　保費繳付約定|(schedule_id) 或 (coverage_id, valid_from, recorded_at)|payment_until, payment_mode, valid_until, evidence_id|BR-32 符合|
-|`contract_value_records`　契約價值紀錄|(value_id) 或 (coverage_id, value_kind, as_of_on, recorded_at)|quantity, unit_code, evidence_id|BR-32 符合|
+|`contract_value_records`　契約價值紀錄|(value_id) 或 (coverage_id, value_kind, as_of_on, recorded_at)|quantity, unit_scheme, unit_code, evidence_id|BR-32 符合|
 |`coverage_subject_effectivity`　承保對象效力歷程|(coverage_id, subject_id, effective_on, recorded_at)|effective_time, status_code, evidence_id|BR-32 符合|
 
 <a id="nf-4c"></a>
@@ -12814,9 +12970,9 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |表名|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|`benefit_plans`　給付計畫|(plan_id) 或 (plan_code)|全為主屬性|BR-32 符合|
+|`benefit_plans`　給付計畫|(plan_id) 或 (plan_scheme, plan_code)|全為主屬性|BR-32 符合|
 |`benefit_plan_versions`　給付計畫版本|(plan_version_id) 或 (plan_id, version_code)|evidence_id|BR-32 符合|
-|`plan_benefit_terms`　計畫給付條件|(plan_version_id, scope_code, term_code)|quantity, unit_code|BR-32 符合|
+|`plan_benefit_terms`　計畫給付條件|(plan_version_id, scope_code, term_code)|quantity, unit_scheme, unit_code|BR-32 符合|
 |`coverage_plan_selections`　承保計畫選擇歷程|(coverage_term_id)|plan_version_id, units|BR-32 符合|
 
 <a id="nf-5"></a>
@@ -12854,8 +13010,8 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |表名|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|`calculation_rule_versions`　理算規則版本|(rule_version_id)、(rule_code, version_code)|valid_from, valid_until, recorded_at, artifact_ref|BR-11 符合|
-|`benefit_rules`　保險給付規則|(rule_version_id)|product_ref, clause_version_id, benefit_code, expense_limited|BR-36 所列相依下符合|
+|`calculation_rule_versions`　理算規則版本|(rule_version_id)、(rule_scheme, rule_code, version_code)|valid_from, valid_until, recorded_at, artifact_ref|BR-11 符合|
+|`benefit_rules`　保險給付規則|(rule_version_id)|product_ref, clause_version_id, benefit_scheme, benefit_version, benefit_code, expense_limited|BR-36 所列相依下符合|
 |`rule_modifiers`　規則包修改條款|(rule_version_id,modifier_clause_version_id)|全為主屬性|BR-36 所列相依下符合|
 |`benefit_criteria`　給付要件|(rule_version_id,criterion_ref)|全為主屬性|BR-36 所列相依下符合|
 |`criterion_outcomes`　判準允許結果|(criterion_ref,result_code)|全為主屬性|通過¹|
@@ -12907,8 +13063,8 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |表名|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
 |`claim_submissions`　理賠申請|(submission_id)|received_at, lock_version|BR-02 符合|
-|`submission_items`　理賠請求項目|(item_id)|submission_id, request_code, lock_version|BR-02 符合|
-|`item_parties`　請求項目關係人|(item_id, party_id, role_code)|全為主屬性|BR-02 符合|
+|`submission_items`　理賠請求項目|(item_id)|submission_id, request_scheme, request_version, request_code, lock_version|BR-02 符合|
+|`item_parties`　請求項目關係人|(item_id, party_id, role_scheme, role_code)|全為主屬性|BR-02 符合|
 |`item_evidence`　請求項目憑據|(item_id, evidence_id)|全為主屬性|BR-10 符合|
 |`policy_claims`　理賠案件|(claim_id)|policy_id, currency_code, lock_version|BR-31 符合|
 |`claim_item_assignments`　請求項目分案|(claim_id, item_id)|assigned_at|BR-20 符合|
@@ -12934,12 +13090,12 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |---|---|---|---|
 |`incidents`　申報事故|(incident_id)|reported_on_date, lock_version|BR-02 符合|
 |`incident_parties`　事故關係人|(incident_party_id)、(incident_id, party_id)|lock_version|BR-02 符合|
-|`incident_roles`　事故角色|(incident_party_id, role_code)|全為主屬性|BR-02 符合|
-|`incident_categories`　事故類別|(incident_id, category_code)|全為主屬性|BR-02 符合|
+|`incident_roles`　事故角色|(incident_party_id, role_scheme, role_code)|全為主屬性|BR-02 符合|
+|`incident_categories`　事故類別|(incident_id, category_scheme, category_version, category_code)|全為主屬性|BR-02 符合|
 |`item_incidents`　請求項目與事故|(item_id, incident_id)|全為主屬性|BR-02 符合|
 |`incident_links`　事故關聯|(prior_id, subsequent_id)|全為主屬性|BR-03 符合|
 |`incident_revisions`　事故版本|(revision_id)、(incident_id, recorded_at)|effective_on|BR-11 符合|
-|`revision_causes`　事故版本原因|(revision_id, cause_code)|全為主屬性|BR-18 符合|
+|`revision_causes`　事故版本原因|(revision_id, cause_scheme, cause_version, cause_code)|全為主屬性|BR-18 符合|
 |`revision_evidence`　事故版本憑據|(revision_id, evidence_id)|全為主屬性|BR-18 符合|
 
 <a id="nf-9p"></a>
@@ -12966,7 +13122,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |---|---|---|---|
 |[`geographic_locations`](#tbl-geographic_locations)　地理位置版本|(location_ref)|kind, parent_ref|上述相依下符合 3NF|
 |[`location_addresses`](#tbl-location_addresses)　地點地址|(location_ref, contact_id)|無|上述相依下符合 3NF|
-|[`place_assessments`](#tbl-place_assessments)　場所風險評估|(assessment_ref)|location_ref, assessed_at, peril_code, result_code, evidence_id|上述相依下符合 3NF|
+|[`place_assessments`](#tbl-place_assessments)　場所風險評估|(assessment_ref)|location_ref, assessed_at, peril_scheme, peril_version, peril_code, result_scheme, result_code, evidence_id|上述相依下符合 3NF|
 |[`run_place_assessments`](#tbl-run_place_assessments)　理算採信場所評估|(run_id, fact_id, assessment_ref)|無|上述相依下符合 3NF|
 
 <a id="nf-10"></a>
@@ -12982,7 +13138,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |`review_unit_incidents`　審理單元與事故|(review_unit_id, incident_id)|全為主屬性|BR-11 符合|
 |`affected_parties`　第三人傷者|(review_unit_id,incident_party_id)|全為主屬性|通過¹|
 |`benefit_due_events`　到期給付基準|(review_unit_id)|due_on, party_id, lock_version|BR-05 符合|
-|`claim_unit_assignments`　案件承辦單位|(claim_id, duty_code, effective_at, recorded_at)|unit_id|BR-16 符合|
+|`claim_unit_assignments`　案件承辦單位|(claim_id, duty_scheme, duty_code, effective_at, recorded_at)|unit_id|BR-16 符合|
 |`review_unit_events`　審理單元狀態異動|(review_unit_id, event_no)|state_code, occurred_at, actor_ref, reason, reopen_kind|BR-12 符合|
 |`review_unit_scopes`　審理單元限額歸屬|(review_unit_id, program_ref)|scope_ref, evidence_id|BR-22 符合|
 
@@ -12997,7 +13153,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |`matter_claims`　程序關聯理賠案件|(matter_id, claim_id)|無|符合 3NF|
 |`liability_demands`　個別求償|(demand_id)、(claim_id, demand_ref)|claimant_id|符合 3NF|
 |`unit_demands`　審理單元採審求償|(review_unit_id, demand_id)|無|符合 3NF|
-|`matter_roles`　程序當事人任期|(role_id)、(matter_id, claim_id, party_id, role_code, starts_at)|ends_at|符合 3NF|
+|`matter_roles`　程序當事人任期|(role_id)、(matter_id, claim_id, party_id, role_scheme, role_code, starts_at)|ends_at|符合 3NF|
 |`legal_mandates`　法律代理權|(mandate_id)、(role_id, agent_id, act_code, starts_at)|ends_at, evidence_id|符合 3NF|
 |`mandate_revocations`　代理權撤回|(mandate_id)|revoked_at, recorded_at, evidence_id|符合 3NF|
 |`legal_acts`　求償與法律行為|(fact_id)|demand_id, matter_id, act_code, occurred_at, actor_id, recipient_id, responds_to, provision, amount, currency_code|符合 3NF|
@@ -13052,8 +13208,8 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |表名|候選鍵|非主屬性|結論|
 |---|---|---|---|
 |`h_claim_submissions`　理賠申請歷程|(change_id)|submission_id, received_at|符合 3NF|
-|`h_submission_items`　理賠請求項目歷程|(change_id)|item_id, submission_id, request_code|符合 3NF|
-|`h_item_parties`　請求項目關係人歷程|(change_id)|item_id, party_id, role_code|符合 3NF|
+|`h_submission_items`　理賠請求項目歷程|(change_id)|item_id, submission_id, request_scheme, request_version, request_code|符合 3NF|
+|`h_item_parties`　請求項目關係人歷程|(change_id)|item_id, party_id, role_scheme, role_code|符合 3NF|
 |`h_incidents`　申報事故歷程|(change_id)|incident_id, reported_on_date|符合 3NF|
 |`h_incident_parties`　事故關係人歷程|(change_id)|incident_party_id, incident_id, party_id|符合 3NF|
 
@@ -13063,8 +13219,8 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |表名|候選鍵|非主屬性|結論|
 |---|---|---|---|
-|`h_incident_roles`　事故角色歷程|(change_id)|incident_party_id, role_code|符合 3NF|
-|`h_incident_categories`　事故類別歷程|(change_id)|incident_id, category_code|符合 3NF|
+|`h_incident_roles`　事故角色歷程|(change_id)|incident_party_id, role_scheme, role_code|符合 3NF|
+|`h_incident_categories`　事故類別歷程|(change_id)|incident_id, category_scheme, category_version, category_code|符合 3NF|
 |`h_item_incidents`　請求項目與事故歷程|(change_id)|item_id, incident_id|符合 3NF|
 |`h_incident_links`　事故關聯歷程|(change_id)|prior_id, subsequent_id|符合 3NF|
 |`h_claim_review_units`　理賠審理單元歷程|(change_id)|review_unit_id, claim_id, coverage_id, subject_id, benefit_ref, occurrence_ref|符合 3NF|
@@ -13098,8 +13254,8 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |表名|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|`reserve_categories`　準備金類別|(category_code)|cost_type|BR-05 符合|
-|`claim_reserve_lines`　個案賠款準備金明細|(reserve_line_id)、(review_unit_id, category_code)|全為主屬性|BR-05 符合|
+|`reserve_categories`　準備金類別|(category_scheme, category_version, category_code)|cost_type|BR-05 符合|
+|`claim_reserve_lines`　個案賠款準備金明細|(reserve_line_id)、(review_unit_id, category_scheme, category_version, category_code)|全為主屬性|BR-05 符合|
 |`reserve_movements`　準備金異動|(posting_ref)|reserve_line_id, posted_on, delta_amount|BR-05 符合|
 |`reserve_reversals`　準備金沖正|(original_ref)、(reversing_ref)|全為主屬性|BR-13 符合|
 
@@ -13137,16 +13293,16 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |表名|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
 |`medical_encounters`　就醫紀錄|(encounter_id)|incident_party_id, encounter_type, facility_ref, started_on, ended_on, lock_version|BR-04 符合|
-|`ward_segments`　病房區段|(encounter_id, started_at)|ended_at, ward_code, lock_version|BR-04 符合|
+|`ward_segments`　病房區段|(encounter_id, started_at)|ended_at, ward_scheme, ward_version, ward_code, lock_version|BR-04 符合|
 |`item_stays`　請求項目與住院|(item_id, encounter_id)|全為主屬性|BR-04 符合|
-|`diagnoses`　診斷|(incident_party_id, diagnosis_code, confirmed_on)|全為主屬性|BR-04 符合|
-|`diagnosis_evidence`　診斷憑據|(incident_party_id, diagnosis_code, confirmed_on, evidence_id)|全為主屬性|BR-10 符合|
-|`diagnosis_versions`　診斷版本|(fact_version_id) 或 (fact_ref,recorded_at)|incident_party_id, diagnosis_code, confirmed_on, state_code, care_encounter_id|通過¹|
+|`diagnoses`　診斷|(incident_party_id, diagnosis_scheme, diagnosis_version, diagnosis_code, confirmed_on)|全為主屬性|BR-04 符合|
+|`diagnosis_evidence`　診斷憑據|(incident_party_id, diagnosis_scheme, diagnosis_version, diagnosis_code, confirmed_on, evidence_id)|全為主屬性|BR-10 符合|
+|`diagnosis_versions`　診斷版本|(fact_version_id) 或 (fact_ref,recorded_at)|incident_party_id, diagnosis_scheme, diagnosis_version, diagnosis_code, confirmed_on, state_code, care_encounter_id|通過¹|
 |`diagnosis_sources`　診斷版本來源|(fact_version_id,evidence_id)|全為主屬性|通過¹|
-|`procedures`　手術及處置|(procedure_id)|incident_party_id, procedure_code, performed_on, lock_version|BR-04 符合|
+|`procedures`　手術及處置|(procedure_id)|incident_party_id, procedure_scheme, procedure_version, procedure_code, performed_on, lock_version|BR-04 符合|
 |`assessments`　臨床評估|(assessment_id)|incident_party_id, assessed_on, lock_version, care_encounter_id|BR-04 符合|
-|`assessment_metrics`　量表指標|(instrument_code, version_code, metric_code)|全為主屬性|BR-04 符合|
-|`assessment_results`　量測結果|(assessment_id, instrument_code, version_code, metric_code)|measured_value, lock_version|BR-04 符合|
+|`assessment_metrics`　量表指標|(instrument_scheme, instrument_code, version_code, metric_code)|全為主屬性|BR-04 符合|
+|`assessment_results`　量測結果|(assessment_id, instrument_scheme, instrument_code, version_code, metric_code)|measured_value, lock_version|BR-04 符合|
 
 <a id="nf-15a"></a>
 
@@ -13157,7 +13313,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |`incident_windows`　事故時間區間|(revision_id)|started_at, ended_at, zone_name|BR-32 符合|
 |`procedure_sessions`　診療場次|(session_id) 或 (encounter_id, session_no)|全為主屬性|BR-32 符合|
 |`procedure_encounters`　處置場次歸屬|(change_id)|session_id|BR-32 符合|
-|`procedure_sites`　處置部位|(change_id, site_code, side_code)|全為主屬性|BR-32 符合|
+|`procedure_sites`　處置部位|(change_id, site_scheme, site_version, site_code, side_code)|全為主屬性|BR-32 符合|
 
 <a id="nf-15r"></a>
 
@@ -13176,7 +13332,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |表名|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
 |[`expense_documents`　費用憑證](#tbl-expense_documents)|(receipt_ref)|issuer_party_id, issued_on, currency_code, lock_version, external_key|BR-82 各非鍵欄位依賴全鍵|
-|[`expense_lines`　費用明細](#tbl-expense_lines)|(receipt_ref, line_no)|expense_code, line_amount, lock_version|BR-82 各非鍵欄位依賴全鍵|
+|[`expense_lines`　費用明細](#tbl-expense_lines)|(receipt_ref, line_no)|expense_scheme, expense_version, expense_code, line_amount, lock_version|BR-82 各非鍵欄位依賴全鍵|
 |[`expense_encounters`　費用分攤與就醫](#tbl-expense_encounters)|(receipt_ref, line_no, split_no)|encounter_id|BR-82 各非鍵欄位依賴全鍵|
 |[`expense_losses`　費用分攤與損失](#tbl-expense_losses)|(receipt_ref, line_no, split_no)|loss_id|BR-82 各非鍵欄位依賴全鍵|
 |[`item_expenses`　申請項目與費用明細](#tbl-item_expenses)|(item_id, receipt_ref, line_no)|全為主屬性|BR-82 各非鍵欄位依賴全鍵|
@@ -13189,9 +13345,9 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |表名|候選鍵|非主屬性|結論|
 |---|---|---|---|
 |`h_medical_encounters`　就醫紀錄歷程|(change_id)|encounter_id, incident_party_id, encounter_type, facility_ref, started_on, ended_on|符合 3NF|
-|`h_ward_segments`　病房區段歷程|(change_id)|encounter_id, started_at, ended_at, ward_code|符合 3NF|
+|`h_ward_segments`　病房區段歷程|(change_id)|encounter_id, started_at, ended_at, ward_scheme, ward_version, ward_code|符合 3NF|
 |`h_item_stays`　請求項目與住院歷程|(change_id)|item_id, encounter_id|符合 3NF|
-|`h_procedures`　手術及處置歷程|(change_id)|procedure_id, incident_party_id, procedure_code, performed_on|符合 3NF|
+|`h_procedures`　手術及處置歷程|(change_id)|procedure_id, incident_party_id, procedure_scheme, procedure_version, procedure_code, performed_on|符合 3NF|
 |`h_assessments`　臨床評估歷程|(change_id)|assessment_id, incident_party_id, assessed_on, care_encounter_id|符合 3NF|
 
 <a id="nf-16h2"></a>
@@ -13200,9 +13356,9 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |表名|候選鍵|非主屬性|結論|
 |---|---|---|---|
-|`h_assessment_results`　量測結果歷程|(change_id)|assessment_id, instrument_code, version_code, metric_code, measured_value|符合 3NF|
+|`h_assessment_results`　量測結果歷程|(change_id)|assessment_id, instrument_scheme, instrument_code, version_code, metric_code, measured_value|符合 3NF|
 |[`h_expense_documents`　費用憑證歷程](#tbl-h_expense_documents)|(change_id)|receipt_ref, issuer_party_id, issued_on, currency_code, external_key|BR-82 各非鍵欄位依賴全鍵|
-|[`h_expense_lines`　費用明細歷程](#tbl-h_expense_lines)|(change_id)|receipt_ref, line_no, expense_code, line_amount|BR-82 各非鍵欄位依賴全鍵|
+|[`h_expense_lines`　費用明細歷程](#tbl-h_expense_lines)|(change_id)|receipt_ref, line_no, expense_scheme, expense_version, expense_code, line_amount|BR-82 各非鍵欄位依賴全鍵|
 |[`h_expense_encounters`　費用分攤與就醫歷程](#tbl-h_expense_encounters)|(change_id)|receipt_ref, line_no, split_no, encounter_id|BR-82 各非鍵欄位依賴全鍵|
 |[`h_expense_losses`　費用分攤與損失歷程](#tbl-h_expense_losses)|(change_id)|receipt_ref, line_no, split_no, loss_id|BR-82 各非鍵欄位依賴全鍵|
 |[`h_item_expenses`　申請項目與費用明細歷程](#tbl-h_item_expenses)|(change_id)|item_id, receipt_ref, line_no|BR-82 各非鍵欄位依賴全鍵|
@@ -13231,7 +13387,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |`assessment_evidence`　給付要件認定憑據|(determination_id,evidence_id)|全為主屬性|通過¹|
 |`assessment_diagnoses`　採信診斷|(determination_id,fact_version_id)|全為主屬性|通過¹|
 |`assessment_procedures`　採信手術|(determination_id,procedure_id)|全為主屬性|通過¹|
-|`assessment_observations`　採信量測|(determination_id,assessment_id,instrument_code,version_code,metric_code)|全為主屬性|通過¹|
+|`assessment_observations`　採信量測|(determination_id,assessment_id,instrument_scheme, instrument_code,version_code,metric_code)|全為主屬性|通過¹|
 
 <a id="nf-18a"></a>
 
@@ -13418,7 +13574,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |`claim_decisions`　理賠決定|(decision_id)、(run_id)|cash_entitlement, prior_decision_id, decided_at, decision_code, reason, reviewer_ref|BR-05 符合|
 |`decision_evidence`　理賠決定憑據|(decision_id, evidence_id)|weight_code, reason|BR-10 符合|
 |`decision_deaths`　核賠採用身故查證|(decision_id)|incident_party_id, checked_at|BR-06 符合|
-|`decision_causes`　核賠採用事故原因|(decision_id, revision_id, cause_code)|finding_code|BR-06 符合|
+|`decision_causes`　核賠採用事故原因|(decision_id, revision_id, cause_scheme, cause_version, cause_code)|finding_code|BR-06 符合|
 |`decision_findings`　核賠採用失能與長照認定|(decision_id, finding_id)|basis_role|BR-06 符合|
 |`decision_survival`　核賠採用生存查證|(decision_id)|check_id|BR-06 符合|
 |`decision_losses`　核定損失|(decision_id, loss_id)|assessed_amount, liability_mode|BR-08 符合|
@@ -13547,7 +13703,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |表名|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
 |`late_interest_calculations`　遲延利息理算|(calculation_id) 或 (allocation_id,calculated_at)|deadline_id, until_on, evidence_id|通過¹|
-|`interest_suspensions`　停計期間|(calculation_id,from_on)|until_on, reason_code, evidence_id|通過¹|
+|`interest_suspensions`　停計期間|(calculation_id,from_on)|until_on, reason_scheme, reason_code, evidence_id|通過¹|
 |`interest_segments`　計息區段|(calculation_id,from_on)|until_on, principal, annual_rate, amount|通過¹|
 |`late_interest_decisions`　遲延利息核定|(calculation_id)|decided_at, reviewer_ref, amount, reason, authorization_ref|通過¹|
 
@@ -13604,8 +13760,8 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |表名|候選鍵|非主屬性|結論|
 |---|---|---|---|
-|`joint_instruments`　聯名支付工具|(instruction_id)、(instrument_ref)|primary_role|符合 3NF|
-|`instrument_copayees`　共同收款人|(instruction_id, party_id)|role_code, evidence_id|符合 3NF|
+|`joint_instruments`　聯名支付工具|(instruction_id)、(instrument_ref)|primary_role_scheme, primary_role|符合 3NF|
+|`instrument_copayees`　共同收款人|(instruction_id, party_id)|role_scheme, role_code, evidence_id|符合 3NF|
 
 <a id="nf-26r"></a>
 
@@ -13666,7 +13822,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |`review_cases`　審查事項|(review_id)|review_unit_id, review_kind, opened_at|BR-14 符合|
 |`review_evidence`　審查憑據|(review_id, evidence_id)|全為主屬性|BR-21 符合|
 |`review_decisions`　審查所涉原決定|(review_id)|decision_id|BR-18 符合|
-|`review_outcomes`　審查結論|(review_id)|closed_at, result_code, replacement_id|BR-14 符合|
+|`review_outcomes`　審查結論|(review_id)|closed_at, result_scheme, result_code, replacement_id|BR-14 符合|
 
 <a id="checks"></a>
 
@@ -13747,7 +13903,7 @@ select e.evidence_id, s.source_name, t.type_name, e.source_ref,
 from death_finding_evidence x
 join evidence_records e using (evidence_id)
 join evidence_sources s using (source_code)
-join evidence_types t using (type_code)
+join evidence_types t using (type_scheme, type_version, type_code)
 where x.incident_party_id = $1 and x.checked_at = $2
 order by e.received_at, e.evidence_id;
 ```
@@ -13882,7 +14038,7 @@ stateDiagram-v2
 grant usage on schema finance to finance_purpose_reader;
 grant select on finance.v_payee_purposes to finance_purpose_reader;
 grant select (request_id,payee_ref,submitted_at,currency_code) on finance.payables to finance_purpose_reader;
-grant select (request_id,request_line_id,benefit_code,component_code,amount) on finance.payable_lines to finance_purpose_reader;
+grant select (request_id,request_line_id,benefit_scheme, benefit_version, benefit_code,component_code,amount) on finance.payable_lines to finance_purpose_reader;
 grant select (request_id,payment_ref,paid_on) on finance.disbursements to finance_purpose_reader;
 ```
 
@@ -13910,6 +14066,8 @@ erDiagram
   payable_lines["payable_lines　財務應付明細"] {
     uuid request_line_id PK "跨系統明細鍵"
     uuid request_id FK "跨系統請款鍵"
+    text benefit_scheme "代碼表識別"
+    text benefit_version "代碼表版本"
     text benefit_code "請款當時的給付代碼"
     text component_code "款項性質"
     numeric amount "請款幣別的明細金額"
@@ -13956,6 +14114,8 @@ erDiagram
 |---|---|---|---|
 |`request_line_id` PK|`uuid`|是|跨系統明細鍵，定位退匯與原給付|
 |`request_id` FK|`uuid`|是|跨系統請款鍵，財務端本地識別|
+|`benefit_scheme` |`text`|是|代碼表識別|
+|`benefit_version` |`text`|是|代碼表版本|
 |`benefit_code` |`text`|是|請款當時的給付代碼，供財務查詢用途|
 |`component_code` |`text`|是|款項性質，區別本金與利息|
 |`amount` |`numeric(22,4)`|是|請款幣別的明細金額，逐行對帳|
@@ -13988,7 +14148,7 @@ erDiagram
 |實體|全部候選鍵|非主屬性|3NF 判定|
 |---|---|---|---|
 |[payables　財務應付單](#tbl-payables)|(request_id)、(idempotency_key)|payee_ref, submitted_at, currency_code, requested_amount|BR-73 所列相依下通過|
-|[payable_lines　財務應付明細](#tbl-payable_lines)|(request_line_id)|request_id, benefit_code, component_code, amount|BR-73 所列相依下通過|
+|[payable_lines　財務應付明細](#tbl-payable_lines)|(request_line_id)|request_id, benefit_scheme, benefit_version, benefit_code, component_code, amount|BR-73 所列相依下通過|
 |[disbursements　財務實付](#tbl-disbursements)|(payment_ref)、(request_id)|account_holder_ref, approved_by, paid_on, paid_amount|BR-73 所列相依下通過|
 
 <a id="fig-F2"></a>

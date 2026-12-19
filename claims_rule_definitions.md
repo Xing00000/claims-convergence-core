@@ -112,6 +112,8 @@ erDiagram
   benefit_inputs["benefit_inputs　跨給付來源條件"] {
     uuid model_id PK,FK
     text node_code PK,FK
+    text benefit_scheme PK,FK "代碼表識別"
+    text benefit_version PK,FK "代碼表版本"
     text benefit_code PK,FK
     text provision_ref PK
   }
@@ -288,17 +290,19 @@ erDiagram
 
 每列代表跨給付輸入所查的一個來源給付及款次。
 
-主鍵 `(model_id, node_code, benefit_code, provision_ref)`。
+主鍵 `(model_id, node_code, benefit_scheme, benefit_version, benefit_code, provision_ref)`。
 
 |欄位|型別|鍵組|必要性|
 |---|---|---|---|
 |model_id|uuid|PK、FK1|固定規則模型版本，禁止跨版拼接|
 |node_code|text|PK、FK1|模型內的具名運算節點，供其他規則重複引用|
+|benefit_scheme|text|PK、FK2|代碼表識別|
+|benefit_version|text|PK、FK2|代碼表版本|
 |benefit_code|text|PK、FK2|來源給付類別，實際承保項次由契約對應決定|
 |provision_ref|text|PK|適用來源條款內的款次定位，例如 8.3.9|
 
 - FK1 (model_id, node_code) → rules.input_nodes (model_id, node_code)
-- FK2 (benefit_code) → product.benefit_types (benefit_code)
+- FK2 (benefit_scheme, benefit_version, benefit_code) → product.benefit_types (benefit_scheme, benefit_version, benefit_code)
 
 ### 4.5　`rules.constants`　規則常數與參數
 
@@ -636,9 +640,9 @@ insert into rules.input_nodes (model_id, node_code, source_code, value_type) val
   ('6cf65eb7-7d93-5ff0-bf7b-70634c51cf29', 'ratio', 'RATIO', 'NUMBER'),
   ('6cf65eb7-7d93-5ff0-bf7b-70634c51cf29', 'deduct', 'DEDUCT', 'MONEY');
 
-insert into rules.benefit_inputs (model_id, node_code, benefit_code, provision_ref) values
-  ('aab556d9-17d9-471f-830a-30ae6851ff52', 'days', 'INPATIENT', '8.3.8'),
-  ('aab556d9-17d9-471f-830a-30ae6851ff52', 'days', 'INPATIENT', '8.3.9');
+insert into rules.benefit_inputs (model_id, node_code, benefit_scheme, benefit_version, benefit_code, provision_ref) values
+  ('aab556d9-17d9-471f-830a-30ae6851ff52', 'days', 'CORE', '1', 'INPATIENT', '8.3.8'),
+  ('aab556d9-17d9-471f-830a-30ae6851ff52', 'days', 'CORE', '1', 'INPATIENT', '8.3.9');
 
 insert into rules.constants (model_id, node_code, value_type, literal_value) values
   ('aab556d9-17d9-471f-830a-30ae6851ff52', 'zero', 'MONEY', '0'),

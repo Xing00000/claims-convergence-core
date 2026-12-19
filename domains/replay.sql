@@ -60,12 +60,14 @@ create table adjudication.other_coverage_versions (
   other_id uuid not null,
   series_ref text not null check (btrim(series_ref) <> ''),
   version_no integer not null check (version_no > 0),
-  benefit_code text not null check (btrim(benefit_code) <> ''),
+  benefit_scheme text not null check (benefit_scheme ~ '^[^[:space:]]+$'),
+  benefit_version text not null check (benefit_version ~ '^[^[:space:]]+$'),
+  benefit_code text not null check (benefit_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
   is_void boolean not null,
   primary key (other_id),
   unique (series_ref, version_no),
   foreign key (other_id) references adjudication.other_insurance_coverages (other_id) on delete restrict,
-  foreign key (benefit_code) references product.benefit_types (benefit_code) on delete restrict
+  foreign key (benefit_scheme, benefit_version, benefit_code) references product.benefit_types (benefit_scheme, benefit_version, benefit_code) on delete restrict
 );
 
 create table payment.receipt_versions (
@@ -116,7 +118,9 @@ create table adjudication.run_check_scopes (
   scope_no integer not null check (scope_no > 0),
   evidence_id uuid not null,
   party_id uuid,
-  benefit_code text check (btrim(benefit_code) <> ''),
+  benefit_scheme text check (benefit_scheme ~ '^[^[:space:]]+$'),
+  benefit_version text check (benefit_version ~ '^[^[:space:]]+$'),
+  benefit_code text check (benefit_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
   event_group_id uuid,
   coverage_term_id uuid,
   amount_type text check (btrim(amount_type) <> ''),
@@ -127,7 +131,7 @@ create table adjudication.run_check_scopes (
   foreign key (run_id) references adjudication.claim_calculations (run_id) on delete restrict,
   foreign key (run_id, evidence_id) references adjudication.run_evidence (run_id, evidence_id) on delete restrict,
   foreign key (party_id) references party.parties (party_id) on delete restrict,
-  foreign key (benefit_code) references product.benefit_types (benefit_code) on delete restrict,
+  foreign key (benefit_scheme, benefit_version, benefit_code) references product.benefit_types (benefit_scheme, benefit_version, benefit_code) match full on delete restrict,
   foreign key (run_id, event_group_id) references adjudication.run_event_groups (run_id, event_group_id) on delete restrict,
   foreign key (coverage_term_id, amount_type) references policy.coverage_amounts (coverage_term_id, amount_type) on delete restrict,
   foreign key (account_ref) references adjudication.limit_accounts (account_ref) on delete restrict,
@@ -135,7 +139,7 @@ create table adjudication.run_check_scopes (
   check (from_at is null or until_at is null or from_at < until_at)
 );
 
-create index ix_run_check_scopes1 on adjudication.run_check_scopes (party_id, benefit_code);
+create index ix_run_check_scopes1 on adjudication.run_check_scopes (party_id, benefit_scheme, benefit_version, benefit_code);
 
 create index ix_run_check_scopes2 on adjudication.run_check_scopes (coverage_term_id, amount_type);
 
@@ -473,7 +477,7 @@ join adjudication.other_coverage_versions v on v.other_id=c.other_id
 join adjudication.other_insurance_coverages o on o.other_id=v.other_id
 where c.item_no is not null and
  (v.is_void or o.recorded_at>r.knowledge_at or o.insured_id is distinct from s.party_id
-  or v.benefit_code is distinct from s.benefit_code
+  or (v.benefit_scheme,v.benefit_version,v.benefit_code) is distinct from (s.benefit_scheme,s.benefit_version,s.benefit_code)
   or exists (select from adjudication.other_coverage_versions n
     join adjudication.other_insurance_coverages x using(other_id)
     where n.series_ref=v.series_ref and n.version_no>v.version_no and x.recorded_at<=r.knowledge_at))
@@ -565,7 +569,7 @@ where x.known_at>a.knowledge_at and x.posted_on<=c.until_on;
 
 create view claim.v_rule_scope_hits with (security_invoker=true) as
 with other_history as (
- select n.other_id as event_id, o.insured_id, p.benefit_code, k.recorded_at
+ select n.other_id as event_id, o.insured_id,p.benefit_scheme,p.benefit_version,p.benefit_code, k.recorded_at
  from adjudication.other_coverage_versions n
  join adjudication.other_insurance_coverages k on k.other_id=n.other_id
  join adjudication.other_coverage_versions p on p.series_ref=n.series_ref and p.version_no<=n.version_no
@@ -577,7 +581,7 @@ with other_history as (
 )
 select 'OTHER_COVERAGE'::text as kind,h.event_id,s.run_id
 from other_history h join adjudication.run_check_scopes s
- on s.party_id=h.insured_id and s.benefit_code=h.benefit_code
+ on s.party_id=h.insured_id and (s.benefit_scheme,s.benefit_version,s.benefit_code)=(h.benefit_scheme,h.benefit_version,h.benefit_code)
 join adjudication.claim_calculations r using(run_id) where h.recorded_at>r.knowledge_at
 union
 select 'RECEIPT',h.event_id,s.run_id

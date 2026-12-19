@@ -34,6 +34,14 @@ def main():
                 with connect(name) as db:
                     db.execute(build("claims", selected))
                     assert set(one(db, "select claim.capabilities_v1()")) == set(selected)
+                    # A disabled capability must expose the same typed, empty port.
+                    signature = db.execute("""
+                        select table_name,ordinal_position,column_name,udt_name
+                        from information_schema.columns where table_schema='opt_api'
+                        order by table_name,ordinal_position""").fetchall()
+                    if not selected:
+                        base_signature = signature
+                    assert signature == base_signature, selected
                     for key, table in probes.items():
                         assert (one(db, "select to_regclass(%s)", table) is not None) == (
                             key in selected

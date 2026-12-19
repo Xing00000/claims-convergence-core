@@ -113,23 +113,66 @@ def approve(db, schema, k, packet):
     db.execute(f"select {schema}.approve84('RELEASE',%s,%s::jsonb)", (k, packet))
 
 
+def code_cases(db, party, proof):
+    incident, subject = uuid4(), uuid4()
+
+    def fact(table):
+        k = one(db, """insert into claim.fact_changes
+            (entity_name,operation,effective_on,recorded_at,actor_ref,reason)
+            values(%s,'ASSERT',current_date,clock_timestamp(),'review','fixture')
+            returning change_id""", table)
+        db.execute("insert into claim.change_sources values(%s,%s)", (k, proof))
+        return k
+
+    with db.transaction(force_rollback=True):
+        db.execute("insert into claim.h_incidents values(%s,%s,current_date)",
+                   (fact("incidents"), incident))
+        db.execute("insert into claim.h_incident_parties values(%s,%s,%s,%s)",
+                   (fact("incident_parties"), subject, incident, party))
+        diagnosis = "insert into medical.diagnoses values(%s,%s,%s,'X',current_date)"
+        for scheme, version in (("A", "1"), ("A", "2"), ("B", "1")):
+            db.execute(diagnosis, (subject, scheme, version))
+            db.execute("insert into claim.h_incident_categories values(%s,%s,%s,%s,'X')",
+                       (fact("incident_categories"), incident, scheme, version))
+            db.execute("insert into claim.h_procedures values(%s,%s,%s,%s,%s,'X',current_date)",
+                       (fact("procedures"), uuid4(), subject, scheme, version))
+        assert one(db, "select count(*) from claim.incident_categories where incident_id=%s", incident) == 3
+        assert one(db, """select count(distinct (procedure_scheme,procedure_version,procedure_code))
+            from medical.procedures where incident_party_id=%s""", subject) == 3
+        with rejects(db, "duplicate key", "23505"):
+            db.execute(diagnosis, (subject, "A", "1"))
+        with rejects(db, "check constraint", "23514"):
+            db.execute(diagnosis, (subject, " ", "1"))
+        with rejects(db, "diagnosis_version", "23502"):
+            db.execute(diagnosis, (subject, "B", None))
+        link = "insert into medical.diagnosis_evidence values(%s,'B',%s,'X',current_date,%s)"
+        with rejects(db, "foreign key", "23503"):
+            db.execute(link, (subject, "2", proof))
+        db.execute(link, (subject, "1", proof))
+    print("  distinct namespaces and editions preserved in history, mixed diagnosis evidence rejected")
+
+
 def release(db, author, verifier, checker, source, sink, proof):
     rule, clause, version, model = [uuid4() for _ in range(4)]
     with author.transaction():
         author.execute("insert into catalog.evidence_records values(%s)", (proof,))
-        author.execute("insert into catalog.benefit_types values('TEST','test')")
-        author.execute("insert into catalog.clauses values(%s,'T','test')", (clause,))
+        author.execute("insert into catalog.benefit_types values('CORE','1','TEST','test')")
+        author.execute("""insert into catalog.benefit_types values
+            ('ALT','1','TEST','alternate'),('CORE','2','TEST','revised')""")
+        author.execute("insert into catalog.clauses values(%s,'CORE','T','test')", (clause,))
         author.execute(
             "insert into catalog.clause_versions values(%s,%s,'1',%s)", (version, clause, proof)
         )
-        author.execute("insert into catalog.clause_benefits values(%s,'TEST')", (version,))
+        author.execute("insert into catalog.clause_benefits select %s,benefit_scheme,benefit_version,benefit_code from catalog.benefit_types", (version,))
+        with rejects(author, "foreign key", "23503"):
+            author.execute("insert into catalog.clause_benefits values(%s,'ALT','2','TEST')", (version,))
         author.execute(
             """insert into catalog.calculation_rule_versions
-            values(%s,'T','1',current_date-30,null,now(),'sha256:'||repeat('a',64),1000,'USD')""",
+            values(%s,'CORE','T','1',current_date-30,null,now(),'sha256:'||repeat('a',64),1000,'USD')""",
             (rule,),
         )
         author.execute(
-            "insert into catalog.benefit_rules values(%s,'T',%s,'TEST',false)", (rule, version)
+            "insert into catalog.benefit_rules values(%s,'T',%s,'CORE','1','TEST',false)", (rule, version)
         )
         author.execute(
             "insert into catalog.award_requirements values(%s,'NONE','MULTIPLE','BASE',1,'test',0)",
@@ -158,8 +201,20 @@ def release(db, author, verifier, checker, source, sink, proof):
     key = Key("catalog", rule)
     sent = source.read(key)
     assert "literal_value" not in sent.payload
+    package = json.loads(sent.payload)["package"]
+    assert package["benefit_types"] == [dict(benefit_scheme="CORE", benefit_version="1",
+                                             benefit_code="TEST", benefit_name="test")]
+    assert len(package["clause_benefits"]) == 1
     with rejects(sink.db, "missing or mismatched"):
         sink.receive(sent)
+    # Even an approved envelope cannot splice in a different dictionary edition.
+    other = uuid4()
+    mismatch = json.loads(sent.payload.replace(str(rule), str(other)))
+    mismatch["package"]["benefit_types"][0]["benefit_version"] = "2"
+    payload = json.dumps(mismatch)
+    approve(checker, "claim", other, payload)
+    with rejects(sink.db, "Inconsistent benefit identity"):
+        sink.receive(replace(sent, key=Key("catalog", other), payload=payload))
     approve(checker, "claim", rule, sent.payload)
     with rejects(sink.db, "missing or mismatched"):
         sink.receive(replace(sent, payload=sent.payload.replace('"BASE"', '"OTHER"')))
@@ -167,6 +222,18 @@ def release(db, author, verifier, checker, source, sink, proof):
     assert sink.receive(sent) == transfer(source, sink, key)
     assert one(db, "select count(*) from product.rule_release_events") == 1
     assert one(db, "select count(*) from product.award_requirements") == 1
+    with db.transaction(force_rollback=True):
+        policy, coverage = uuid4(), uuid4()
+        db.execute("insert into policy.policies values(%s,'CODE')", (policy,))
+        db.execute("insert into policy.policy_coverages values(%s,%s,'GROUP','C','BASE','T')",
+                   (coverage, policy))
+        db.execute("""insert into product.benefit_types values
+            ('ALT','1','TEST','alternate'),('CORE','2','TEST','revised')""")
+        db.execute("""insert into policy.coverage_benefits
+            select %s,%s,benefit_scheme||benefit_version,benefit_scheme,benefit_version,benefit_code
+            from product.benefit_types""", (clause, coverage))
+        assert db.execute("""select benefit_ref from claim.v_coverage_rules
+            where coverage_id=%s and rule_version_id=%s""", (coverage, rule)).fetchall() == [("CORE1",)]
     print("  source freeze, approval on both sides, direct publish and tampered package rejected")
     return rule, proof, clause
 
@@ -202,11 +269,15 @@ def run(connect, name, bundled, evm):
         proof, party, metric, cat = [uuid4() for _ in range(4)]
         owners["documents"].execute(
             """insert into documents.versions values
-            (%s,'T','fixture','1','T',repeat('a',64),'private://secret')""",
+            (%s,'T','fixture','1','DOC','1','T',repeat('a',64),'private://secret')""",
             (proof,),
         )
         d = sources["documents"].read(Key("documents", proof))
         assert "private" not in d.payload
+        legacy = json.loads(d.payload)
+        del legacy["type_scheme"]
+        with rejects(sinks["documents"].db, "Invalid field type_scheme"):
+            sinks["documents"].receive(replace(d, payload=json.dumps(legacy)))
         with rejects(sinks["directory"].db, "Wrong delivery"):
             sinks["directory"].receive(d)
         with rejects(sinks["documents"].db, "Unexpected fields"):
@@ -235,9 +306,12 @@ def run(connect, name, bundled, evm):
         assert first == send("directory", party)
         assert one(db, "select display_name from party.parties") == "B"
         assert one(db, "select display_name from claim.h_parties where change_id=%s", first) == "A"
-        owners["clinical"].execute("insert into clinical.assessment_metrics values('A','1','M')")
-        owners["clinical"].execute("insert into clinical.metric_ids values(%s,'A','1','M')", (metric,))
-        send("clinical", metric)
+        code_cases(db, party, proof)
+        for scheme, key in (("SCALE", metric), ("OTHER", uuid4())):
+            owners["clinical"].execute("insert into clinical.assessment_metrics values(%s,'A','1','M')", (scheme,))
+            owners["clinical"].execute("insert into clinical.metric_ids values(%s,%s,'A','1','M')", (key, scheme))
+            send("clinical", key)
+        assert one(db, "select count(distinct instrument_scheme) from medical.assessment_metrics") == 2
         owners["registry"].execute("insert into registry.catastrophes values(%s)", (cat,))
         send("registry", cat)
         print(

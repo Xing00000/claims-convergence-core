@@ -9,7 +9,7 @@ from uuid import UUID
 
 HEADER = ('request_id', 'idempotency_key', 'payee_ref', 'submitted_at',
           'currency_code', 'requested_amount')
-LINE = ('request_line_id', 'benefit_code', 'component_code', 'amount')
+LINE = ('request_line_id', 'benefit_scheme', 'benefit_version', 'benefit_code', 'component_code', 'amount')
 
 
 def _money(value):
@@ -32,12 +32,15 @@ def accept(connection, rows):
     _money(total)
     lines = {}
     for row in rows:
-        line_id, benefit, component, amount = (row[k] for k in LINE)
+        line_id, scheme, version, benefit, component, amount = (row[k] for k in LINE)
+        if any(not isinstance(x, str) or len(x.split()) != 1 or x.strip() != x
+               for x in (scheme, version)):
+            raise ValueError('invalid benefit namespace')
         _money(amount)
         if not isinstance(line_id, UUID) or line_id.version != 4 or line_id in lines:
             raise ValueError('invalid or duplicate request line')
-        lines[line_id] = (benefit, component, amount)
-    if sum(line[2] for line in lines.values()) != total:
+        lines[line_id] = (scheme, version, benefit, component, amount)
+    if sum(line[-1] for line in lines.values()) != total:
         raise ValueError('incomplete request')
 
     if connection.info.transaction_status != 0:
@@ -50,7 +53,7 @@ def accept(connection, rows):
         """, (request_id,key)).fetchall()
         if existing:
             previous = connection.execute("""
-                select request_line_id,benefit_code,component_code,amount
+                select request_line_id,benefit_scheme,benefit_version,benefit_code,component_code,amount
                 from finance.payable_lines where request_id=%s
             """, (request_id,)).fetchall()
             if existing != [header] or {r[0]:r[1:] for r in previous} != lines:
@@ -58,8 +61,8 @@ def accept(connection, rows):
         else:
             for line_id, line in sorted(lines.items()):
                 connection.execute("""insert into finance.payable_lines
-                    (request_line_id,request_id,benefit_code,component_code,amount)
-                    values (%s,%s,%s,%s,%s)""", (line_id,request_id,*line))
+                    (request_line_id,request_id,benefit_scheme,benefit_version,benefit_code,component_code,amount)
+                    values (%s,%s,%s,%s,%s,%s,%s)""", (line_id,request_id,*line))
             connection.execute("""insert into finance.payables
                 (request_id,idempotency_key,payee_ref,submitted_at,currency_code,requested_amount,claims_import)
                 values (%s,%s,%s,%s,%s,%s,true)""", header)

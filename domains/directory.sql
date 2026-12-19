@@ -46,25 +46,27 @@ create table directory.organization_unit_relations (
 create table directory.party_roles (
  party_id uuid not null,
  organization_id uuid not null,
+ role_scheme text not null check (role_scheme ~ '^[^[:space:]]+$'),
  role_code text not null,
  valid_from date not null,
  recorded_at timestamptz not null,
  valid_until date,
- primary key (party_id, organization_id, role_code, valid_from, recorded_at),
+ primary key (party_id, organization_id, role_scheme, role_code, valid_from, recorded_at),
  foreign key (party_id) references parties (party_id) on delete restrict,
  foreign key (organization_id) references organizations (party_id) on delete restrict,
- check (btrim(role_code) <> ''),
+ check (role_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  check (valid_until is null or valid_until >= valid_from)
 );
 create table directory.party_preferences (
   party_id uuid not null,
   purpose text not null check (btrim(purpose)<>''),
-  preference_code text not null check (btrim(preference_code)<>''),
+  preference_scheme text not null check (preference_scheme ~ '^[^[:space:]]+$'),
+  preference_code text not null check (preference_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
   value_code text check (btrim(value_code)<>''),
   effective_at timestamptz not null,
   recorded_at timestamptz not null,
   evidence_id uuid not null,
-  primary key (party_id, purpose, preference_code, effective_at, recorded_at),
+  primary key (party_id, purpose, preference_scheme, preference_code, effective_at, recorded_at),
   foreign key (party_id) references parties (party_id) on delete restrict,
   foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
 );

@@ -27,6 +27,8 @@ def bank_case(db, receiver, unit, relay):
             "currency_code": "TWD",
             "requested_amount": Decimal(470000),
             "request_line_id": uuid4(),
+            "benefit_scheme": "CORE",
+            "benefit_version": "1",
             "benefit_code": "TEST",
             "component_code": "PRINCIPAL",
             "amount": Decimal(470000),

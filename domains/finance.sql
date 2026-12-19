@@ -17,7 +17,9 @@ create table finance.payables (
 create table finance.payable_lines (
  request_line_id uuid not null,
  request_id uuid not null references payables (request_id) deferrable initially deferred,
- benefit_code text not null check (btrim(benefit_code)<>''),
+ benefit_scheme text not null check (benefit_scheme ~ '^[^[:space:]]+$'),
+ benefit_version text not null check (benefit_version ~ '^[^[:space:]]+$'),
+ benefit_code text not null check (benefit_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  component_code text not null check (component_code in ('PRINCIPAL','INTEREST')),
  amount numeric(22,4) not null check (amount>0 and amount<'NaN'::numeric),
  primary key (request_line_id)
@@ -61,7 +63,7 @@ create trigger protect before insert or update or delete on disbursements for ea
 
 
 create view finance.v_payee_purposes with (security_invoker=true) as
- select a.payee_ref,a.request_id,a.submitted_at,l.request_line_id,l.benefit_code,l.component_code,
+ select a.payee_ref,a.request_id,a.submitted_at,l.request_line_id,l.benefit_scheme,l.benefit_version,l.benefit_code,l.component_code,
   a.currency_code,l.amount,d.payment_ref,d.paid_on
  from payables a join payable_lines l using(request_id) left join disbursements d using(request_id);
 

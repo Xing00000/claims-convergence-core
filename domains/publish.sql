@@ -54,13 +54,13 @@ begin
   ) refs;
   packet:=packet||jsonb_build_object(
    'benefit_types',(select jsonb_agg(t) from catalog.benefit_types t join catalog.benefit_rules b
-       using(benefit_code) where b.rule_version_id=k),
+       using(benefit_scheme,benefit_version,benefit_code) where b.rule_version_id=k),
    'clauses',(select jsonb_agg(t order by clause_id) from catalog.clauses t
        where clause_id in (select clause_id from catalog.clause_versions where clause_version_id=any(related))),
    'clause_versions',(select jsonb_agg(t order by clause_version_id) from catalog.clause_versions t
        where clause_version_id=any(related)),
    'clause_benefits',(select jsonb_agg(t) from catalog.clause_benefits t join catalog.benefit_rules b
-       using(clause_version_id,benefit_code) where b.rule_version_id=k));
+       using(clause_version_id,benefit_scheme,benefit_version,benefit_code) where b.rule_version_id=k));
  else
   -- An interest-only rule carries no benefit model.
   packet:=jsonb_build_object('catalog.calculation_rule_versions',

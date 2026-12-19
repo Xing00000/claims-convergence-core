@@ -55,18 +55,18 @@ PLANS = {
 def publish(author, verifier, checker, sources, sinks, relay, proof):
     rule, clause, version, model = [uuid4() for _ in range(4)]
     with author.transaction():
-        author.execute("insert into catalog.clauses values(%s,'D1','Property')", (clause,))
+        author.execute("insert into catalog.clauses values(%s,'CORE','D1','Property')", (clause,))
         author.execute(
             "insert into catalog.clause_versions values(%s,%s,'1',%s)", (version, clause, proof)
         )
-        author.execute("insert into catalog.clause_benefits values(%s,'TEST')", (version,))
+        author.execute("insert into catalog.clause_benefits values(%s,'CORE','1','TEST')", (version,))
         author.execute(
             """insert into catalog.calculation_rule_versions
-          values(%s,'D1','1',%s,null,now(),'sha256:'||repeat('d',64),1000,'TWD',array['loss'])""",
+          values(%s,'CORE','D1','1',%s,null,now(),'sha256:'||repeat('d',64),1000,'TWD',array['loss'])""",
             (rule, START),
         )
         author.execute(
-            "insert into catalog.benefit_rules values(%s,'D1',%s,'TEST',false)", (rule, version)
+            "insert into catalog.benefit_rules values(%s,'D1',%s,'CORE','1','TEST',false)", (rule, version)
         )
         author.execute(
             "insert into catalog.award_requirements values(%s,'NONE','RULE',null,null,'D1',0)", (rule,)
@@ -383,7 +383,7 @@ def exercise(
     for cov in (issued.coverage_id, flood):
         term, link = uuid4(), uuid4()
         terms[cov] = (term, link)
-        db.execute("insert into policy.coverage_benefits values(%s,%s,'P','TEST')", (clause, cov))
+        db.execute("insert into policy.coverage_benefits values(%s,%s,'P','CORE','1','TEST')", (clause, cov))
         db.execute(
             "insert into policy.coverage_effectivity values(null,%s,%s,now(),'ACTIVE')", (cov, START)
         )

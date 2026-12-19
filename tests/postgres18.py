@@ -80,18 +80,18 @@ def release_cases(db,connect,name):
 
     with db.transaction():
         db.execute("insert into evidence.evidence_sources values ('T','test')")
-        db.execute("insert into evidence.evidence_types values ('T','test')")
-        proof = one(db, """insert into evidence.evidence_records(source_code,source_ref,version_ref,type_code,received_at)
-                      values ('T','fixture','1','T',clock_timestamp()) returning evidence_id""")
+        db.execute("insert into evidence.evidence_types values ('DOC','1','T','test')")
+        proof = one(db, """insert into evidence.evidence_records(source_code,source_ref,version_ref,type_scheme,type_version,type_code,received_at)
+                      values ('T','fixture','1','DOC','1','T',clock_timestamp()) returning evidence_id""")
         db.execute('insert into catalog.evidence_records values (%s)',(proof,))
-        db.execute("insert into catalog.benefit_types values ('TEST','test')")
-        clause = one(db,"insert into catalog.clauses(clause_code,clause_name) values ('T','test') returning clause_id")
+        db.execute("insert into catalog.benefit_types values ('CORE','1','TEST','test')")
+        clause = one(db,"insert into catalog.clauses(clause_scheme,clause_code,clause_name) values ('CORE','T','test') returning clause_id")
         version = one(db, """insert into catalog.clause_versions(clause_id,version_code,document_id)
                       values (%s,'1',%s) returning clause_version_id""", clause, proof)
-        db.execute("insert into catalog.clause_benefits values (%s,'TEST')", (version,))
-        rule = one(db, """insert into catalog.calculation_rule_versions(rule_code,version_code,valid_from,recorded_at,artifact_ref)
-                   values ('T','1',current_date,clock_timestamp(),'sha256:'||repeat('a',64)) returning rule_version_id""")
-        db.execute("insert into catalog.benefit_rules values (%s,'T',%s,'TEST',false)", (rule, version))
+        db.execute("insert into catalog.clause_benefits values (%s,'CORE','1','TEST')", (version,))
+        rule = one(db, """insert into catalog.calculation_rule_versions(rule_scheme,rule_code,version_code,valid_from,recorded_at,artifact_ref)
+                   values ('CORE','T','1',current_date,clock_timestamp(),'sha256:'||repeat('a',64)) returning rule_version_id""")
+        db.execute("insert into catalog.benefit_rules values (%s,'T',%s,'CORE','1','TEST',false)", (rule, version))
         db.execute("insert into catalog.award_requirements values (%s,'NONE','MULTIPLE','BASE',1,'test',0)", (rule,))
         db.execute("insert into catalog.rule_fact_inputs values (%s,'claim_review_units',false)", (rule,))
         root, leaf = model('root'), model('leaf')
@@ -216,14 +216,56 @@ def main():
             for rows in exports:
                 receipt=accept(db,rows)
                 assert receipt[1:]==('ACCEPTED',2) and accept(db,rows[::-1])==receipt
-                try:
-                    accept(db,[dict(r,amount=Decimal(3)-r['amount']) for r in rows])
-                except ValueError as exc:
-                    assert 'conflicting' in str(exc)
-                else:
-                    raise AssertionError('conflicting finance retry accepted')
+                assert all((r['benefit_scheme'], r['benefit_version']) == ('CORE', '1') for r in rows)
+                for altered in ([dict(r,amount=Decimal(3)-r['amount']) for r in rows],
+                                [dict(r,benefit_scheme='OTHER') for r in rows],
+                                [dict(r,benefit_version='2') for r in rows]):
+                    try:
+                        accept(db,altered)
+                    except ValueError as exc:
+                        assert 'conflicting' in str(exc)
+                    else:
+                        raise AssertionError('conflicting finance retry accepted')
             assert one(db,'select count(*) from finance.payables')==2
             print('finance: isolated export, exact retry, changed lines, cancellation and journal OK')
+
+
+def other_coverage_cases(db, run, party, proof):
+    # Same party, same raw code. Only a correction to the selected scheme and
+    # edition (including a move away from it) should make this run stale.
+    with db.transaction(force_rollback=True):
+        insurer = uuid4()
+        change = one(db, """insert into claim.fact_changes
+            (entity_name,operation,effective_on,recorded_at,actor_ref,reason)
+            values('parties','ASSERT',current_date,clock_timestamp(),'review','fixture')
+            returning change_id""")
+        db.execute("insert into claim.change_sources values(%s,%s)", (change, proof))
+        db.execute("insert into claim.h_parties values(%s,%s,'ORG','Insurer')", (change, insurer))
+        db.execute("insert into party.organizations values(%s)", (insurer,))
+        db.execute("""insert into product.benefit_types values
+            ('ALT','1','TEST','alternate'),('CORE','2','TEST','revised')""")
+        db.execute("insert into adjudication.run_evidence values(%s,%s)", (run, proof))
+        scope = """insert into adjudication.run_check_scopes
+            values(%s,'OTHER',1,%s,%s,'CORE',%s,'TEST')"""
+        with rejects(db, "foreign key", "23503"):
+            db.execute(scope, (run, proof, party, None))
+        db.execute(scope, (run, proof, party, '1'))
+        events = []
+        for series, rev, scheme, version in (
+            ('A', 1, 'ALT', '1'), ('B', 1, 'CORE', '2'),
+            ('C', 1, 'CORE', '1'), ('C', 2, 'ALT', '1'),
+        ):
+            key = uuid4()
+            events.append(key)
+            db.execute("""insert into adjudication.other_insurance_coverages
+                values(%s,%s,%s,null,%s,null,100,'USD',clock_timestamp(),%s)""",
+                (key, insurer, series, party, proof))
+            db.execute("""insert into adjudication.other_coverage_versions
+                values(%s,%s,%s,%s,%s,'TEST',false)""", (key, series, rev, scheme, version))
+        hits = db.execute("""select event_id from claim.v_rule_scope_hits
+            where kind='OTHER_COVERAGE' and run_id=%s""", (run,)).fetchall()
+        assert {k for k, in hits} == set(events[2:]), hits
+    print("  other coverage: cross-scheme and cross-edition matches excluded, reclassification detected")
 
 
 def money_cases(connect,name,db,checker,refs,registered=None):
@@ -245,7 +287,7 @@ def money_cases(connect,name,db,checker,refs,registered=None):
             add('claim.policy_claims',"%s,uuidv7(),'USD'",case)
         add('claim.claim_review_units',"%s,%s,%s,%s,'B','O'",unit,case,cov,subject)
         add('claim.h_claim_review_units',"%s,%s,%s,%s,%s,'B','O'",change,unit,case,cov,subject)
-        add('policy.coverage_benefits',"%s,%s,'B','TEST'",clause,cov)
+        add('policy.coverage_benefits',"%s,%s,'B','CORE','1','TEST'",clause,cov)
         add('policy.coverage_terms(coverage_term_id,coverage_id,valid_from,recorded_at,evidence_id)',
             '%s,%s,current_date,now(),%s',term,cov,proof)
         add('policy.coverage_amounts',"%s,'BASE',100,'USD'",term)
@@ -260,6 +302,7 @@ def money_cases(connect,name,db,checker,refs,registered=None):
             add('adjudication.calculation_items',"%s,1,'BASE',%s",k,amount)
     assert one(db,'show session_replication_role')=='origin'
     assert one(db,'show is_superuser')=='off' and one(checker,'show is_superuser')=='off'
+    other_coverage_cases(db, run, party, proof)
     def envelope(scope,k,header):
         return one(db,'select claim.envelope84(%s,%s,%s)::text',scope,k,Jsonb(header))
     def approve(scope,k,payload):
@@ -334,7 +377,7 @@ def money_cases(connect,name,db,checker,refs,registered=None):
         add('settlement.settlement_adjustments',"%s,'I','INTEREST',1",alloc)
         add('payment.payment_instructions',"%s,%s,%s,'TWD',3",order,name,party)
         add('payment.instruction_lines','%s,%s,%s,2,1,uuidv7()',order,alloc,recipient)
-        add('claim.claim_reserve_lines',"%s,%s,'BASE'",line,unit)
+        add('claim.claim_reserve_lines',"%s,%s,'CORE','1','BASE'",line,unit)
         add('claim.reserve_denominations',"%s,'EUR'",line)
         add('claim.reserve_authorities',"%s,%s,uuidv7(),now()-interval '1 day',now()+interval '1 day',500,%s",auth,case,proof)
 
