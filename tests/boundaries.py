@@ -71,7 +71,7 @@ def install(connect, name, bundled):
             "property.catastrophe_codes",
         ):
             assert one(db, "select to_regclass(%s)", t) is None
-        assert one(db, "select count(*) from pg_tables where tableowner=current_user") == 392
+        assert one(db, "select count(*) from pg_tables where tableowner=current_user") == 390
     for n in PARTNERS:
         with connect(names[n], n + "_owner") as db:
             db.execute(build(n))

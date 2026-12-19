@@ -178,6 +178,10 @@ class Deductibles:
                         returning decision_id""",
                         (net, a.previous, a.run, requested, a.denial, a.reviewer),
                     ).fetchone()[0]
+                    self.db.execute(
+                        """insert into adjudication.decision_facts
+                        select %s,fact_version_id,'CURRENT' from adjudication.v_run_document_inputs
+                        where run_id=%s""", (decision,a.run))
                     for loss, amount in a.losses:
                         self.db.execute(
                             "insert into property.decision_losses values(%s,%s,%s)",
