@@ -22,7 +22,42 @@ python build_pg18.py underwriting > underwriting.sql
 python build_pg18.py billing > billing.sql
 ```
 
-舊的 general、life 及 reference 入口均已移除。未指定 `--capabilities` 時理賠有 404 張表，僅指定旗標而不列能力時有 310 張。數量含理賠本地收送事件表。獨立財務、商品編輯圖及其他領域另計。空庫腳本不支援原庫直接升級，[逐表責任](domains/ownership.md)與[舊資料銜接](CAPABILITIES.md)可供遷移規劃。
+舊的 general、life 及 reference 入口均已移除。空庫腳本不支援原庫直接升級，[逐表責任](domains/ownership.md)與[舊資料銜接](CAPABILITIES.md)可供遷移規劃。
+
+## 資料表與欄位統計
+
+以 PostgreSQL 18.7 空庫實測。完整保險生命週期有 **541 張表、2,394 個欄位**。加裝聯合發單與區塊鏈存證後，共 **547 張表、2,420 個欄位**。
+
+|部署組合|實體表|欄位|
+|---|---:|---:|
+|最小理賠核心（`claims --capabilities`）|310|1,355|
+|理賠全部能力（`claims`）|404|1,731|
+|完整保險生命週期（含理賠全部能力）|541|2,394|
+|完整保險生命週期及兩個外掛|547|2,420|
+
+各列為該組合的總數。下表按建庫模組拆分，包含各領域本地投影、事件收送及歷史表。欄位逐表計數，同名欄位分別計入。排除系統表、檢視表、索引及已刪除欄位。
+
+|領域|建庫模組|實體表|欄位|
+|---|---|---:|---:|
+|理賠全部能力|`claims`|404|1,731|
+|商品與規則|`catalog`|47|193|
+|投保|`applications`|13|74|
+|核保|`underwriting`|9|51|
+|收費|`billing`|8|45|
+|保單管理|`policy_admin`|8|46|
+|契約變更|`endorsements`|6|42|
+|再保險|`reinsurance`|9|54|
+|財務會計|`finance`|11|58|
+|會員治理|`membership`|8|31|
+|當事人與組織|`directory`|10|39|
+|文件管理|`documents`|2|11|
+|臨床資料|`clinical`|3|11|
+|登錄資料|`registry`|3|8|
+|聯合發單外掛|`mutual`|5|20|
+|區塊鏈存證外掛|`notary`|1|6|
+|**合計**||**547**|**2,420**|
+
+依[驗證環境說明](#驗證與比較範圍)安裝依賴後，在專案根目錄執行 `python -m acceptance.schema_counts`。[統計程式](acceptance/schema_counts.py)會建立暫時叢集，依序輸出模組名稱、表數與欄位數。
 
 ## 領域與介面
 
