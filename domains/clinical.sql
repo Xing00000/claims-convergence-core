@@ -1,3 +1,12 @@
+create table clinical.assessment_metrics (
+ instrument_code text not null,
+ version_code text not null,
+ metric_code text not null,
+ primary key (instrument_code, version_code, metric_code),
+ check (btrim(instrument_code) <> ''),
+ check (btrim(version_code) <> ''),
+ check (btrim(metric_code) <> '')
+);
 create table clinical.metric_ids (
  object_id uuid primary key,
  instrument_code text not null,

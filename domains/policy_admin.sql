@@ -1,3 +1,27 @@
+create table policy_admin.policies (
+ policy_id uuid not null default uuidv7(),
+ policy_no text not null check (policy_no=btrim(policy_no) and policy_no<>''),
+ lock_version bigint not null default 1 check (lock_version>=1),
+ primary key (policy_id),
+ unique (policy_no)
+);
+create table policy_admin.policy_coverages (
+ coverage_id uuid not null default uuidv7(),
+ policy_id uuid not null,
+ coverage_scope text not null,
+ coverage_no text not null,
+ component_kind text not null,
+ product_ref text not null,
+ primary key (coverage_id),
+ unique (policy_id, coverage_no),
+ foreign key (policy_id) references policies (policy_id) on delete restrict,
+ check (btrim(coverage_scope) <> ''),
+ check (coverage_scope in ('GROUP','NON_GROUP')),
+ check (btrim(coverage_no) <> ''),
+ check (btrim(component_kind) <> ''),
+ check (btrim(product_ref) <> ''),
+ check (component_kind in ('BASE','RIDER','ENDORSEMENT'))
+);
 -- The policy timeline owns legal effect. All foreign references below are local.
 create table policy_admin.versions (
  policy_id uuid references policy_admin.policies,

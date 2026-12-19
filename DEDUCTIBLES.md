@@ -1,6 +1,6 @@
 # 自負額如何從商品走到核賠
 
-同一次事故有兩筆核損 30 萬、50 萬。約定為固定 5 萬與損失 10% 取大。跨區段共用時合計扣 8 萬，賠 72 萬。若兩個處所各自計算，合計扣 10 萬，賠 70 萬。這兩個案例使用同一份契約在不同生效期間的選項。可執行的路徑見 [PG18 驗收](acceptance/deductibles.py)。
+同一次事故有兩筆核損 30 萬、50 萬。約定為固定 5 萬與損失 10% 取大。跨區段共用時合計扣 8 萬，賠 72 萬。若兩個處所各自計算，合計扣 10 萬，賠 70 萬。這兩個案例使用同一份契約在不同生效期間的選項。可執行的路徑見 [PG18 驗收](tests/deductibles.py)。
 
 ## 商品設計
 
@@ -44,24 +44,24 @@ EVENT 要求每個單元採用一筆已核對的事故版本，多單元可以�
 |領域|本地寫入與對外證據|
 |---|---|
 |商品|發布 offer，包含可選方案與區段對照。理賠另收完整簽核包。|
-|投保|在 valuations 保存估值及處所。用 [Choice](services/deductibles.py) 和 [Local.save](services/pg_lifecycle.py) 選擇，投保送出時驗證並凍結全部明細。|
+|投保|在 valuations 保存估值及處所。依[契約條件](domains/deductible_contract.sql)記錄選項，投保送出時驗證並凍結全部明細。|
 |核保|逐筆確認風險，另以 Acceptance 保存每組核准選項及證據。不同意可以拒絕投保。核准回執綁定整份投保摘要。|
 |收費及保服|保服對照發布、投保、核保、實收才出單。以 policy_id 和版號在 deductible_choices 檢視表查閱該版選擇。|
 |契變|使用 selection_hash 計算前一版與新選項的摘要。requests 帶 program 與 option_code。將 proposed 送核保，underwriting_reviewer 以 amendment_decisions 另作決定。amended 同時送契變與保服。契變獨立核准後送 approved，保服核對同一份提案，依序追加生效版本。|
 |理賠|以事故日的 term、承保標的及已驗算商品重建規則。另收理賠證據與估損。核賠後才計入正式帳。|
 
-同庫及分庫使用[相同投遞路徑](ports_pg18.py)。三個新增方向分別為 endorsements → underwriting、underwriting → endorsements、underwriting → policy_admin 的 amended 主題。最後一組沿用原有核保到保服帳號。建庫前建立 [relay 登入](acceptance/boundaries.py)，核保與契變使用不同覆核登入。投保、核保、契變的 deductible_menu 只讀本地收件，核保覆核者可由 deductible_reviews 查閱提案。理賠只需收到已選方案的代碼與累計起始版次。聯合發單與存證使用原有外部對照。
+同庫及分庫使用[相同投遞路徑](domains/routes.sql)。三個新增方向分別為 endorsements → underwriting、underwriting → endorsements、underwriting → policy_admin 的 amended 主題。最後一組沿用原有核保到保服帳號。建庫前建立 [relay 登入](tests/boundaries.py)，核保與契變使用不同覆核登入。投保、核保、契變的 deductible_menu 只讀本地收件，核保覆核者可由 deductible_reviews 查閱提案。理賠只需收到已選方案的代碼與累計起始版次。聯合發單與存證使用原有外部對照。
 
-既有系統可實作相同的投遞介面，或只使用 [Python 函式](services/deductibles.py) 做試算。`total` 處理累計值，`assess` 計算單筆差額，`Adjustments` 定義讀取已生效條件及寫入結果的介面。PostgreSQL [轉接器](services/pg_deductibles.py) 會比較兩套計算結果。實際出單及核賠以各自的資料庫約束為準。
+外部系統透過相同事件契約接入。以 [adjudication.deductible_total](domains/deductible_claims.sql) 計算累計值，同一帳戶相鄰兩次的差額為本案金額。驗收使用[獨立測試模型](tests/reference/deductibles.py)交叉比對，出單及核賠由各自的資料庫約束檢核。
 
 ## 核賠、重送與重審
 
 1. 完成事故日保障登錄、審理單元、核損證據、理算所採條件與事故版本。以最小單位整數傳入核損。理算建議金額、給付與帳戶扣抵沿用原本幣別的十進位主單位。
 2. 在 SERIALIZABLE 交易中，以 `Deductibles(db).adjust(run_id, coverage_term_id, evidence_id, gross_minor)` 寫入。資料庫推導帳戶，鍵包含保單、規則版本、組別、選項、該組起始版、共用範圍及期間。計算每筆前後的累計差額，由正核損扣除自負、分攤及限額減項。只有正扣抵建立 BR-37 的 SHARED_DEDUCTIBLE 負數行。零元核給仍可累計，拒賠不得消耗。相同 run 及相同輸入可重送。
 3. 以 `adjudication.deductible_results` 查閱公式、採用版本、證據、順位、前額和各項差額。驗算方獨立核對 RUN 封存包，再依原有流程審批。開啟 loss 能力的財產標的，另須逐筆附 decision_losses 和 loss_assessment_evidence。核損合計、事故、物件和證據必須一致。
-4. 新案與重審都依已核准的商品順位重建累計。使用 [replay](services/convergence.py) 計畫每案金額及前額，審核後使用 [post](services/pg_deductibles.py) 整批封存。反向送入 FLOOD、FIRE 依然核給 47 萬、25 萬。按事故日優先的年度定額 10 萬，早案損失 8 萬、晚案 7 萬，早案賠 0、晚案賠 5 萬。
+4. 新案與重審都依已核准的商品順位重建累計。依[扣抵順位](domains/deductible_claims.sql)計算每案金額及前額，審核後整批封存。反向送入 FLOOD、FIRE 依然核給 47 萬、25 萬。按事故日優先的年度定額 10 萬，早案損失 8 萬、晚案 7 萬，早案賠 0、晚案賠 5 萬。
 5. 原核損 30 萬改為 20 萬後，第二案要從賠 47 萬改為 48 萬，合計賠 63 萬。只換第一案會回滾。可由 `claim.v_deductible_history` 查扣抵和取代時間，另見[同案再採信、舊新帳戶沖回及差額](TEMPORAL.md)。
-6. [驗收腳本](acceptance/deductibles.py) 用實際查核、估損、理算、核准與封存命令執行上述流程。執行 `python acceptance/boundaries.py` 可在同庫與分庫重現，另核對 17,568 組金額與順序。使用合成證據與測試商品，無外部銀行及真實保戶資料。
+6. [驗收腳本](tests/deductibles.py) 用實際查核、估損、理算、核准與封存命令執行上述流程。執行 `python tests/boundaries.py` 可在同庫與分庫重現，另核對 17,568 組金額與順序。使用合成證據與測試商品，無外部銀行及真實保戶資料。
 
 ## 拒賠與零元核給
 
