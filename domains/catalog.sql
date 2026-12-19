@@ -129,7 +129,8 @@ create table catalog.benefit_criteria (
 );
 create table catalog.criterion_outcomes (
  criterion_ref text not null check (btrim(criterion_ref) <> ''),
- result_code text not null check (btrim(result_code) <> ''),
+ result_code text not null check (result_code collate "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:/+-]*$'),
+ result_name text not null check (result_name ~ '[^[:space:]]'),
  primary key (criterion_ref,result_code)
 );
 create table catalog.benefit_coordination_rules (
@@ -195,12 +196,12 @@ create table catalog.rule_benefit_inputs (
   rule_version_id uuid not null,
   input_code text not null check (btrim(input_code) <> ''),
   source_kind text not null check (btrim(source_kind) <> ''),
-  value_kind text not null check (btrim(value_kind) <> ''),
+  criterion_ref text,
   allow_empty boolean not null,
   primary key (rule_version_id, input_code),
   foreign key (rule_version_id) references catalog.benefit_rules (rule_version_id) on delete restrict,
   check (source_kind in ('DECISION','COVERED','RECEIPT','ADVANCE','OTHER','AMOUNT','FACT','HOLD','POSTING')),
-  check (value_kind in ('NUMBER','CODE'))
+  foreign key (rule_version_id,criterion_ref) references catalog.benefit_criteria (rule_version_id,criterion_ref) on delete restrict
 );
 create function catalog.freeze_package85() returns trigger
 language plpgsql set search_path = pg_catalog as $$

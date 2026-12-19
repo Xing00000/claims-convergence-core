@@ -70,7 +70,7 @@ begin
   select r.*,coalesce(sp.party_id,ge.insured_id) as party_id,d.decision_code,d.decided_at into strict ctx from claim_decisions d join claim_calculations r using(run_id)
    join claim_review_units u using(review_unit_id)
    left join policy.subject_parties sp on sp.subject_id=u.subject_id
-   left join adjudication.run_group_basis gb on gb.run_id=r.run_id and gb.exclusion_reason is null
+   left join adjudication.run_group_basis gb on gb.run_id=r.run_id and gb.exclusion_code is null
    left join policy.group_enrollments ge on ge.enrollment_id=gb.enrollment_id where d.decision_id=new.decision_id;
   if exists(select 1 from decision_checks b join benefit_checks c using(check_id)
     where b.decision_id=new.decision_id and (c.party_id is distinct from ctx.party_id or c.checked_at>ctx.knowledge_at or c.checked_at>ctx.decided_at
@@ -91,7 +91,7 @@ begin
   select r.*,coalesce(sp.party_id,ge.insured_id) as party_id,a.decided_at into strict ctx from allocation_decisions a join claim_decisions d on d.decision_id=a.claim_decision_id
    join claim_calculations r using(run_id) join claim_review_units u using(review_unit_id)
    left join policy.subject_parties sp on sp.subject_id=u.subject_id
-   left join adjudication.run_group_basis gb on gb.run_id=r.run_id and gb.exclusion_reason is null
+   left join adjudication.run_group_basis gb on gb.run_id=r.run_id and gb.exclusion_code is null
    left join policy.group_enrollments ge on ge.enrollment_id=gb.enrollment_id
    where a.allocation_decision_id=new.allocation_decision_id;
   if exists(select 1 from awarded_benefits b join benefit_installments i using(benefit_id)

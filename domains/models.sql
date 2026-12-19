@@ -20,10 +20,10 @@ create table rules.input_nodes (
   model_id uuid not null,
   node_code text not null check (btrim(node_code) <> ''),
   source_code text not null check (btrim(source_code) <> ''),
-  value_type text not null check (btrim(value_type) <> ''),
+  data_type text not null check (btrim(data_type) <> ''),
   primary key (model_id, node_code),
   foreign key (model_id, node_code) references rules.nodes (model_id, node_code) on delete restrict,
-  check (value_type in ('NUMBER','MONEY','DATE','BOOLEAN','CODE','DATE_SET','INSTANT','ROWS','BENEFIT_ROWS'))
+  check (data_type in ('NUMBER','MONEY','DATE','BOOLEAN','CODE','DATE_SET','INSTANT','ROWS','BENEFIT_ROWS'))
 );
 
 create table rules.benefit_inputs (
@@ -41,11 +41,11 @@ create table rules.benefit_inputs (
 create table rules.constants (
   model_id uuid not null,
   node_code text not null check (btrim(node_code) <> ''),
-  value_type text not null check (btrim(value_type) <> ''),
-  literal_value text not null check (btrim(literal_value) <> ''),
+  data_type text not null check (btrim(data_type) <> ''),
+  literal text not null check (btrim(literal) <> ''),
   primary key (model_id, node_code),
   foreign key (model_id, node_code) references rules.nodes (model_id, node_code) on delete restrict,
-  check (value_type in ('NUMBER','MONEY','DATE','BOOLEAN','CODE'))
+  check (data_type in ('NUMBER','MONEY','DATE','BOOLEAN','CODE'))
 );
 
 create table rules.operations (
@@ -110,12 +110,12 @@ create table rules.row_fields (
   node_code text not null check (btrim(node_code) <> ''),
   input_code text not null check (btrim(input_code) <> ''),
   field_code text not null check (btrim(field_code) <> ''),
-  value_type text not null check (btrim(value_type) <> ''),
+  data_type text not null check (btrim(data_type) <> ''),
   primary key (model_id, node_code),
   unique (model_id, input_code, field_code),
   foreign key (model_id, node_code) references rules.nodes (model_id, node_code) on delete restrict,
   foreign key (model_id, input_code) references rules.input_nodes (model_id, node_code) on delete restrict,
-  check (value_type in ('MONEY','NUMBER','CODE','DATE','INSTANT','BOOLEAN'))
+  check (data_type in ('MONEY','NUMBER','CODE','DATE','INSTANT','BOOLEAN'))
 );
 
 create table rules.model_calls (
@@ -259,14 +259,15 @@ begin
     where (a.model_id,a.node_code)=(c.model_id,c.node_code)) is distinct from
    (select array_agg(node_code order by node_code) from rules.input_nodes i where i.model_id=c.callee_id))
  or exists(select from rules.input_nodes i where i.model_id=any(ids) and
-    (i.value_type='BENEFIT_ROWS')<>exists(select from rules.benefit_inputs b
+    (i.data_type='BENEFIT_ROWS')<>exists(select from rules.benefit_inputs b
      where (b.model_id,b.node_code)=(i.model_id,i.node_code)))
  or exists(select from rules.row_fields f join rules.input_nodes i on (i.model_id,i.node_code)=(f.model_id,f.input_code)
-    where f.model_id=any(ids) and i.value_type not in ('ROWS','BENEFIT_ROWS'))
+    where f.model_id=any(ids) and i.data_type not in ('ROWS','BENEFIT_ROWS'))
  or exists(select from rules.constants c where c.model_id=any(ids) and (
-   (value_type in ('MONEY','NUMBER') and literal_value !~ '^[+-]?[0-9]+([.][0-9]+)?$')
-   or (value_type='BOOLEAN' and literal_value not in ('true','false'))
-   or (value_type='DATE' and (literal_value !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' or not pg_input_is_valid(literal_value,'date')))))
+   (data_type in ('MONEY','NUMBER') and literal !~ '^[+-]?[0-9]+([.][0-9]+)?$')
+   or (data_type='CODE' and literal collate "C" !~ '^[A-Za-z0-9][A-Za-z0-9._:/+-]*$')
+   or (data_type='BOOLEAN' and literal not in ('true','false'))
+   or (data_type='DATE' and (literal !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' or not pg_input_is_valid(literal,'date')))))
  then raise exception 'BR85: invalid expression or parameter contract'; end if;
  return ids;
 end;
@@ -279,8 +280,12 @@ declare root_id uuid; ids uuid[]; tab text; rows_json jsonb; source_doc jsonb; p
 begin
  select model_id into root_id from rules.bindings where rule_version_id=k;
  if not found then raise exception 'BR85: missing benefit model binding'; end if;
+ if exists(select from product.rule_benefit_inputs i
+   where i.rule_version_id=k and i.criterion_ref is not null and not exists(
+    select from product.criterion_outcomes o where o.criterion_ref=i.criterion_ref))
+ then raise exception 'BR86: empty input vocabulary'; end if;
  ids:=rules.closure85(root_id);
- source_doc:=jsonb_build_object('root',root_id,'format','CORE-2/PG18-v1');
+ source_doc:=jsonb_build_object('root',root_id,'format','CORE-2/PG18-v2');
  foreach tab in array array['model_versions','nodes','input_nodes','benefit_inputs','constants','operations',
    'arguments','decision_tables','decision_rows','outputs','row_fields','model_calls','call_arguments','output_overrides']
  loop

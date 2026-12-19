@@ -26,6 +26,15 @@ def main():
             print(module, current[0] - previous[0], current[1] - previous[1])
             previous = current
         print("Total", *previous)
+        ambiguous = db.execute("""
+            select c.relname, a.attname
+            from pg_class c join pg_attribute a on a.attrelid=c.oid
+            where c.relkind in ('r','p','v') and c.relowner=current_user::regrole
+              and a.attnum>0 and not a.attisdropped
+              and (a.attname ~ '(^value($|_)|_value$)'
+                   or a.attname in ('rationale','denial_reason','result_text','finding_text'))
+        """).fetchall()
+        assert not ambiguous, ambiguous
 
 
 if __name__ == "__main__":

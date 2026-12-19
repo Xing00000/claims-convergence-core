@@ -30,7 +30,7 @@ create table billing.dues (
 create table billing.movements (
  movement_id uuid primary key, application_id uuid not null, installment integer not null,
  sequence_no integer not null check(sequence_no>0), bank_ref text not null unique check(btrim(bank_ref)<>''),
- value_on date not null check(isfinite(value_on)), amount bigint not null check(amount<>0),
+ funds_effective_on date not null check(isfinite(funds_effective_on)), amount bigint not null check(amount<>0),
  currency text not null, reverses uuid unique references billing.movements,
  foreign key(application_id,installment) references billing.dues,
  unique(application_id,sequence_no), check((amount<0)=(reverses is not null))
@@ -47,7 +47,7 @@ begin
   return new;
  end if;
  select premium into strict total from billing.invoices where application_id=k for update;
- select coalesce(max(sequence_no),0),max(value_on),coalesce(sum(amount),0)
+ select coalesce(max(sequence_no),0),max(funds_effective_on),coalesce(sum(amount),0)
   into last_no,latest,collected from billing.movements where application_id=k;
  if tg_table_name='dues' then
   if last_no<>0 or new.due_on not between (d->>'decided_on')::date and (d->>'expires')::date
@@ -56,8 +56,8 @@ begin
   then raise exception 'Invalid installment schedule'; end if;
  elsif tg_table_name='movements' then
   select amount into strict due from billing.dues where application_id=k and installment=new.installment;
-  if last_no+1<>new.sequence_no or new.currency<>d->>'currency' or new.value_on<latest
-    or new.value_on<(d->>'decided_on')::date
+  if last_no+1<>new.sequence_no or new.currency<>d->>'currency' or new.funds_effective_on<latest
+    or new.funds_effective_on<(d->>'decided_on')::date
     or (select sum(amount) from billing.dues where application_id=k)<>total
     or (select coalesce(sum(amount),0)+new.amount from billing.movements
         where application_id=k and installment=new.installment) not between 0 and due
@@ -66,7 +66,7 @@ begin
   then raise exception 'Invalid collection, sequence or reversal'; end if;
   if exists(select from billing.collections where application_id=k) then
     insert into billing.outbox(topic,object_id,revision,body)
-     select 'premium',k,1+count(*),jsonb_build_object('balance',collected+new.amount,'movement',new.movement_id,'paid_on',new.value_on,
+     select 'premium',k,1+count(*),jsonb_build_object('balance',collected+new.amount,'movement',new.movement_id,'paid_on',new.funds_effective_on,
        'status',case when collected+new.amount=total then 'RESTORED' else 'SHORTFALL' end)
       from billing.outbox where object_id=k and topic='premium';
   end if;

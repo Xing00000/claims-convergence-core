@@ -77,7 +77,7 @@ begin
   insert into claim.change_sources values(ack,(p->>'proof')::uuid);
   insert into claim.h_parties values(ack,k,p->>'kind',p->>'name');
   if v=1 and p->>'kind'='PERSON' then
-   insert into claim.fact_changes(entity_name,operation,effective_on,recorded_at,actor_ref,reason)
+   insert into claim.fact_changes(entity_name,operation,effective_on,recorded_at,actor_ref,change_note)
     values('persons','ASSERT',(p->>'effective_on')::date,clock_timestamp(),session_user,'directory v1')
     returning change_id into subtype;
    insert into claim.change_sources values(subtype,(p->>'proof')::uuid);
@@ -195,7 +195,7 @@ begin
   then raise exception 'Unverified person mapping'; end if;
  when 'PROPERTY' then
   if not exists(select from policy.risk_objects where object_id=ext) then
-   insert into claim.fact_changes(entity_name,operation,effective_on,recorded_at,actor_ref,reason)
+   insert into claim.fact_changes(entity_name,operation,effective_on,recorded_at,actor_ref,change_note)
     values('risk_objects','ASSERT',(b->>'starts')::date,clock_timestamp(),session_user,'policy_admin v1')
     returning change_id into change_key;
    insert into claim.h_risk_objects values(change_key,ext,'PROPERTY',ext::text);

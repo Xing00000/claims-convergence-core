@@ -43,11 +43,11 @@ create table party.persons (
 create table party.party_identifiers (
  party_id uuid not null,
  identifier_scheme text not null,
- identifier_value text not null,
- primary key (party_id, identifier_scheme, identifier_value),
+ identifier_number text not null,
+ primary key (party_id, identifier_scheme, identifier_number),
  foreign key (party_id) references parties (party_id) on delete restrict,
  check (btrim(identifier_scheme) <> ''),
- check (btrim(identifier_value) <> '')
+ check (btrim(identifier_number) <> '')
 );
 
 create table party.organizations (
@@ -138,7 +138,7 @@ create table claim.identity_evidence (
  entry_no integer not null,
  party_kind text not null,
  identifier_scheme text not null,
- identifier_value text not null,
+ identifier_number text not null,
  birth_date date,
  gender_scheme text check (gender_scheme ~ '^[^[:space:]]+$'),
  check (num_nonnulls(gender_scheme, gender_code) in (0,2)),
@@ -149,7 +149,7 @@ create table claim.identity_evidence (
  check (entry_no > 0),
  check (btrim(party_kind) <> ''),
  check (btrim(identifier_scheme) <> ''),
- check (btrim(identifier_value) <> ''),
+ check (btrim(identifier_number) <> ''),
  check (gender_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  check (party_kind in ('PERSON','ORG')),
  check (party_kind = 'PERSON' or (birth_date is null and gender_code is null))
@@ -160,12 +160,12 @@ create table claim.identity_reviews (
  reviewed_at timestamptz not null,
  party_id uuid,
  reviewer_ref text not null,
- reason text not null,
+ reason_code text not null,
  primary key (identity_entry_id, reviewed_at),
  foreign key (identity_entry_id) references identity_evidence (identity_entry_id) on delete restrict,
  foreign key (party_id) references parties (party_id) on delete restrict,
  check (btrim(reviewer_ref) <> ''),
- check (btrim(reason) <> '')
+ check (reason_code in ('IDENTIFIER_MATCH','DOCUMENT_MATCH','MANUAL_VERIFICATION','CONFLICT','INSUFFICIENT_EVIDENCE'))
 );
 
 create table claim.identity_review_evidence (
@@ -486,19 +486,19 @@ create table policy.premium_payment_terms (
 );
 
 create table policy.contract_value_records (
- value_id uuid not null default uuidv7(),
+ measure_id uuid not null default uuidv7(),
  coverage_id uuid not null,
- value_kind text not null check (btrim(value_kind)<>''),
+ measure_kind text not null check (btrim(measure_kind)<>''),
  as_of_on date not null,
  recorded_at timestamptz not null,
  quantity numeric(28,10) not null check (quantity<>'NaN'::numeric),
  unit_scheme text not null check (unit_scheme ~ '^[^[:space:]]+$'),
  unit_code text not null check (unit_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  evidence_id uuid not null,
- primary key (value_id),
+ primary key (measure_id),
  foreign key (coverage_id) references policy_coverages (coverage_id),
  foreign key (evidence_id) references evidence_records (evidence_id),
- unique (coverage_id,value_kind,as_of_on,recorded_at)
+ unique (coverage_id,measure_kind,as_of_on,recorded_at)
 );
 
 create table policy.coverage_subject_effectivity (
@@ -654,7 +654,8 @@ create table product.benefit_criteria (
 
 create table product.criterion_outcomes (
  criterion_ref text not null check (btrim(criterion_ref) <> ''),
- result_code text not null check (btrim(result_code) <> ''),
+ result_code text not null check (result_code collate "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:/+-]*$'),
+ result_name text not null check (result_name ~ '[^[:space:]]'),
  primary key (criterion_ref,result_code)
 );
 
@@ -816,13 +817,13 @@ create table claim.claim_events (
  state_code text not null,
  occurred_at timestamptz not null,
  actor_ref text not null,
- reason text,
+ reason_code text,
  primary key (claim_id, event_no),
  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
  check (btrim(state_code) <> ''),
  check (btrim(actor_ref) <> ''),
- check (btrim(reason) <> ''),
- check (event_no > 0)
+ check (event_no > 0),
+ check (reason_code in ('NEW_EVIDENCE','CORRECTION','APPEAL','LEGAL_ORDER','REASSESSMENT','ADMINISTRATIVE'))
 );
 
 create table claim.incidents (
@@ -1042,15 +1043,15 @@ create table claim.review_unit_events (
  state_code text not null,
  occurred_at timestamptz not null,
  actor_ref text not null,
- reason text,
+ reason_code text,
  reopen_kind text,
  check ((state_code='REOPENED')=(reopen_kind is not null) and reopen_kind in ('ADMIN','REASSESS')),
  primary key (review_unit_id, event_no),
  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
  check (btrim(state_code) <> ''),
  check (btrim(actor_ref) <> ''),
- check (btrim(reason) <> ''),
- check (event_no > 0)
+ check (event_no > 0),
+ check (reason_code in ('NEW_EVIDENCE','CORRECTION','APPEAL','LEGAL_ORDER','REASSESSMENT','ADMINISTRATIVE','NOT_COVERED','DUPLICATE','EXCLUSION'))
 );
 
 create table claim.review_unit_scopes (
@@ -1073,15 +1074,15 @@ create table claim.coverage_assessments (
  assessed_at timestamptz not null,
  result_code text not null,
  reviewer_ref text not null,
- reason text,
+ reason_code text,
  primary key (claim_id, item_id, assessed_at),
  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
  foreign key (item_id) references submission_items (item_id) on delete restrict,
  check (btrim(result_code) <> ''),
  check (btrim(reviewer_ref) <> ''),
- check (btrim(reason) <> ''),
  check (result_code in ('PENDING','MATCHED','NOT_INSURED','OUT_OF_PERIOD','SUBJECT_NOT_COVERED','DUPLICATE','WITHDRAWN','TRANSFERRED')),
- check (result_code in ('PENDING','MATCHED') or reason is not null)
+ check (result_code in ('PENDING','MATCHED') or reason_code is not null),
+ check (reason_code in ('NO_POLICY','NO_MATCH','SUBJECT_MISMATCH','DATE_MISMATCH','DUPLICATE','WITHDRAWAL','TRANSFER','EXCLUSION'))
 );
 
 -- @module extensions
@@ -1252,9 +1253,10 @@ create table claim.functional_findings (
  effective_on date not null,
  primary key (finding_id),
  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
- check (btrim(criterion_ref) <> ''),
- check (btrim(result_code) <> '')
+ foreign key (criterion_ref,result_code) references product.criterion_outcomes on delete restrict
 );
+
+create index ix_functional_criterion on claim.functional_findings(criterion_ref,result_code);
 
 create table claim.functional_finding_evidence (
  finding_id uuid not null,
@@ -1415,7 +1417,7 @@ create table medical.assessment_results (
  instrument_code text not null,
  version_code text not null,
  metric_code text not null,
- measured_value numeric(16,6) not null,
+ measurement numeric(16,6) not null,
  lock_version bigint not null default 1,
  primary key (assessment_id, instrument_scheme, instrument_code, version_code, metric_code),
  foreign key (assessment_id) references assessments (assessment_id) on delete restrict,
@@ -1423,7 +1425,7 @@ create table medical.assessment_results (
  check (instrument_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  check (btrim(version_code) <> ''),
  check (btrim(metric_code) <> ''),
- check (measured_value <> 'NaN'::numeric),
+ check (measurement <> 'NaN'::numeric),
  check (lock_version >= 1)
 );
 --@end
@@ -1488,11 +1490,11 @@ create table evidence.expense_lines (
 
 create table evidence.expense_allocations (
  replaces_split integer,
- replacement_reason text,
+ replacement_code text,
  unique (receipt_ref,line_no,replaces_split),
  foreign key (receipt_ref,line_no,replaces_split) references expense_allocations (receipt_ref,line_no,split_no),
- check ((replaces_split is null and replacement_reason is null) or
-  (replaces_split is not null and replaces_split<split_no and replacement_reason is not null and btrim(replacement_reason)<>'')),
+ check ((replaces_split is null and replacement_code is null) or
+  (replaces_split is not null and replaces_split<split_no and replacement_code is not null and replacement_code in ('CORRECTION','DUPLICATE','REALLOCATION','REVERSAL'))),
  receipt_ref text not null,
  line_no integer not null,
  split_no integer not null check (split_no>0),
@@ -1598,11 +1600,12 @@ create table adjudication.assessment_relations (
  previous_id uuid not null,
  replacement_id uuid not null,
  relation_type text not null check (relation_type in ('PROGRESSION','CORRECTION','CONFIRMATION','REVOCATION','REASSESSMENT','COMPARISON')),
- reason text not null check (btrim(reason)<>''),
+ reason_code text not null,
  primary key (previous_id,replacement_id),
  foreign key (previous_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
  foreign key (replacement_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
- check (previous_id<>replacement_id)
+ check (previous_id<>replacement_id),
+ check (reason_code in ('NEW_EVIDENCE','CORRECTION','REASSESSMENT','CONDITION_CHANGE','EVIDENCE_REVOKED','APPEAL','LEGAL_ORDER'))
 );
 
 create table adjudication.assessment_evidence (
@@ -1693,7 +1696,7 @@ create table adjudication.qualification_intervals (
  determination_id uuid not null,
  purpose text not null check (btrim(purpose)<>''),
  threshold_on date,
- result_code text not null check (btrim(result_code)<>''),
+ result_code text not null check (result_code in ('CONTINUOUS','NOT_MATURED','INTERRUPTED')),
  valid_from date not null,
  valid_until date,
  recorded_at timestamptz not null,
@@ -1853,26 +1856,27 @@ create table adjudication.run_terms (
  run_id uuid not null,
  modifier_id uuid not null,
  result_code text not null,
- reason text,
+ reason_code text,
  primary key (run_id, modifier_id),
  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
  foreign key (modifier_id) references policy_coverages (coverage_id) on delete restrict,
  check (btrim(result_code) <> ''),
- check (btrim(reason) <> ''),
- check (result_code in ('APPLIED','EXCLUDED') and (result_code='APPLIED' or reason is not null))
+ check (result_code in ('APPLIED','EXCLUDED') and ((result_code='APPLIED') = (reason_code is null))),
+ check (reason_code in ('OUT_OF_PERIOD','NOT_APPLICABLE','SUPERSEDED','EXCLUSION'))
 );
 
 create table adjudication.run_group_basis (
  run_id uuid not null,
  assignment_id uuid,
  enrollment_id uuid,
- exclusion_reason text,
+ exclusion_code text,
  primary key (run_id),
  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
  foreign key (assignment_id) references party_assignments (assignment_id) on delete restrict,
  foreign key (enrollment_id) references group_enrollments (enrollment_id) on delete restrict,
- check ((assignment_id is not null and enrollment_id is not null and exclusion_reason is null)
-        or (assignment_id is null and enrollment_id is null and exclusion_reason is not null and btrim(exclusion_reason)<>''))
+ check ((assignment_id is not null and enrollment_id is not null and exclusion_code is null)
+        or (assignment_id is null and enrollment_id is null and exclusion_code is not null )),
+ check (exclusion_code in ('NOT_ENROLLED','INELIGIBLE','OUT_OF_PERIOD','EMPLOYMENT_ENDED','INSUFFICIENT_EVIDENCE'))
 );
 
 create table adjudication.run_identities (
@@ -1932,10 +1936,10 @@ create table adjudication.run_periods (
 
 create table adjudication.run_contract_values (
  run_id uuid not null,
- value_id uuid not null,
- primary key (run_id,value_id),
+ measure_id uuid not null,
+ primary key (run_id,measure_id),
  foreign key (run_id) references claim_calculations (run_id),
- foreign key (value_id) references contract_value_records (value_id)
+ foreign key (measure_id) references contract_value_records (measure_id)
 );
 
 create table adjudication.run_event_groups (
@@ -1967,15 +1971,15 @@ create table adjudication.calculation_inputs (
  run_id uuid not null,
  input_code text not null,
  item_no integer not null,
- number_value numeric(28,10),
- code_value text,
+ numeric_input numeric(28,10),
+ coded_input text,
  primary key (run_id, input_code, item_no),
  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
  check (btrim(input_code) <> ''),
- check (number_value <> 'NaN'::numeric),
- check (btrim(code_value) <> ''),
+ check (numeric_input <> 'NaN'::numeric),
+ check (coded_input collate "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:/+-]*$'),
  check (item_no > 0),
- check ((number_value is null) <> (code_value is null))
+ check ((numeric_input is null) <> (coded_input is null))
 );
 
 create table adjudication.input_evidence (
@@ -2005,14 +2009,14 @@ create table adjudication.calculation_adjustments (
  run_id uuid not null,
  adjustment_no integer not null,
  delta_amount numeric(22,4) not null,
- reason text not null,
+ reason_code text not null,
  actor_ref text not null,
  primary key (run_id, adjustment_no),
  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
  check (delta_amount <> 'NaN'::numeric),
- check (btrim(reason) <> ''),
  check (btrim(actor_ref) <> ''),
- check (adjustment_no > 0 and delta_amount <> 0)
+ check (adjustment_no > 0 and delta_amount <> 0),
+ check (reason_code in ('ROUNDING','LIMIT','COORDINATION','CORRECTION','DEDUCTIBLE','RECOVERY','LEGAL_ORDER'))
 );
 
 create table adjudication.run_expenses (
@@ -2113,7 +2117,7 @@ create table adjudication.calculation_steps (
  step_no integer not null,
  operation_code text not null check (btrim(operation_code)<>''),
  rounding_code text not null check (btrim(rounding_code)<>''),
- result_value numeric(28,10) not null check (result_value<>'NaN'::numeric),
+ step_result numeric(28,10) not null check (step_result<>'NaN'::numeric),
  line_no integer,
  primary key (run_id,step_no),
  foreign key (run_id) references claim_calculations (run_id),
@@ -2181,13 +2185,14 @@ create table adjudication.candidate_results (
  benefit_ref text not null check (btrim(benefit_ref) <> ''),
  procedure_id uuid not null,
  review_unit_id uuid,
- reason text check (btrim(reason) <> ''),
+ reason_code text,
  reviewed_at timestamptz not null,
  reviewer_ref text not null check (btrim(reviewer_ref)<>''),
  primary key (claim_id,coverage_id,benefit_ref,procedure_id,reviewed_at),
  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
  foreign key (claim_id,coverage_id,benefit_ref,procedure_id) references review_candidates (claim_id,coverage_id,benefit_ref,procedure_id) on delete restrict,
- check ((review_unit_id is null)<>(reason is null))
+ check ((review_unit_id is null)<>(reason_code is null)),
+ check (reason_code in ('NOT_COVERED','DUPLICATE','NOT_APPLICABLE','EXCLUSION','INSUFFICIENT_EVIDENCE'))
 );
 --@end
 
@@ -2208,10 +2213,26 @@ create table adjudication.run_reviews (
  check (step_no > 0 and result_code in ('AUTHORIZED','RETURNED'))
 );
 
+-- Canonical decision classes. Map external reason systems at the boundary.
+-- Explicit null handling is required because CHECK accepts UNKNOWN.
+create function adjudication.valid_reason_v1(decision text, reason text) returns boolean
+ language sql immutable parallel safe set search_path=pg_catalog as $$
+ select case decision
+   when 'APPROVED' then reason is null
+   when 'PARTIAL' then reason is not null and reason in
+     ('DEDUCTIBLE','LIMIT_REACHED','COINSURANCE','COORDINATION','EXCLUSION','INSUFFICIENT_EVIDENCE','INELIGIBLE_EXPENSE')
+   when 'DENIED' then reason is not null and reason in
+     ('LAPSED','CANCELLED','SURRENDERED','EVIDENCE_REVOKED','INSUFFICIENT_EVIDENCE',
+      'NOT_COVERED','EXCLUSION','WAITING_PERIOD','LIMIT_EXHAUSTED','DUPLICATE')
+   else false end
+$$;
+
 create table adjudication.rule_conclusions (
  run_id uuid not null,
  outcome text not null check (outcome in ('APPROVED','PARTIAL','DENIED')),
  evidence_id uuid not null,
+ reason_code text,
+ check (adjudication.valid_reason_v1(outcome,reason_code)),
  primary key (run_id),
  foreign key (run_id) references claim_calculations (run_id) on delete restrict,
  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
@@ -2221,7 +2242,9 @@ create table adjudication.decision_exceptions (
  run_id uuid not null,
  approved_code text not null check (approved_code in ('APPROVED','PARTIAL','DENIED')),
  authority_ref text not null check (btrim(authority_ref)<>''),
- reason text not null check (btrim(reason)<>''),
+ exception_code text not null check (exception_code in ('NEW_EVIDENCE','RULE_CORRECTION','APPEAL','LEGAL_ORDER')),
+ reason_code text,
+ check (adjudication.valid_reason_v1(approved_code,reason_code)),
  evidence_id uuid not null,
  primary key (run_id),
  foreign key (run_id) references rule_conclusions (run_id) on delete restrict,
@@ -2235,7 +2258,7 @@ create table adjudication.claim_decisions (
  run_id uuid not null,
  decided_at timestamptz not null,
  decision_code text not null,
- reason text,
+ reason_code text,
  reviewer_ref text not null,
  primary key (decision_id),
  unique (run_id),
@@ -2245,24 +2268,23 @@ create table adjudication.claim_decisions (
  check (cash_entitlement >= 0),
  check (decision_code <> 'DENIED' or coalesce(cash_entitlement,0) = 0),
  check (btrim(decision_code) <> ''),
- check (btrim(reason) <> ''),
  check (btrim(reviewer_ref) <> ''),
  check (decision_code in ('APPROVED','PARTIAL','DENIED')),
- check (decision_code = 'APPROVED' or reason is not null)
+ check (adjudication.valid_reason_v1(decision_code,reason_code))
 );
 
 create table adjudication.decision_evidence (
  decision_id uuid not null,
  evidence_id uuid not null,
  weight_code text not null,
- reason text,
+ reason_code text,
  primary key (decision_id, evidence_id),
  foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
  check (btrim(weight_code) <> ''),
- check (btrim(reason) <> ''),
  check (weight_code in ('ACCEPTED','PARTIAL','EXCLUDED')),
- check (weight_code='ACCEPTED' or reason is not null)
+ check ((weight_code='ACCEPTED') = (reason_code is null)),
+ check (reason_code in ('UNVERIFIED','REVOKED','CONFLICTING','DUPLICATE','OUT_OF_SCOPE','INSUFFICIENT_EVIDENCE'))
 );
 
 create table adjudication.decision_deaths (
@@ -2779,13 +2801,14 @@ create table settlement.late_interest_decisions (
  decided_at timestamptz not null,
  reviewer_ref text not null check (btrim(reviewer_ref) <> ''),
  amount numeric(22,4) not null,
- reason text check (btrim(reason) <> ''),
+ reason_code text,
  authorization_ref text check (btrim(authorization_ref) <> ''),
  primary key (calculation_id),
  foreign key (calculation_id) references late_interest_calculations (calculation_id) on delete restrict,
  foreign key (authorization_ref) references settlement_authorizations (authorization_ref) on delete restrict,
  unique (authorization_ref),
- check (amount>=0 and amount<'NaN'::numeric)
+ check (amount>=0 and amount<'NaN'::numeric),
+ check (reason_code in ('ROUNDING','WAIVER','LEGAL_ORDER','CORRECTION','EXEMPTION'))
 );
 
 create table payment.payment_instructions (
@@ -2821,17 +2844,18 @@ create table payment.fx_confirmations (
 -- BR-81 理賠端的受領決定，先寫受領人和憑證，表頭最後寫入。
 create table entitlement.benefit_recipient_assignments (
  suspended boolean not null default false,
- check (not suspended or (prior_assignment_id is not null and reason is not null and btrim(reason)<>'')),
+ check (not suspended or (prior_assignment_id is not null and reason_code is not null and reason_code in ('REVOCATION','LEGAL_ORDER','DISPUTE'))),
  assignment_id uuid not null default uuidv7(),
  allocation_id uuid not null references benefit_allocations (allocation_id),
  prior_assignment_id uuid references benefit_recipient_assignments (assignment_id),
  determined_at timestamptz not null default clock_timestamp() check (isfinite(determined_at)),
  determined_by text not null check (btrim(determined_by)<>''),
- reason text check (btrim(reason)<>''),
+ reason_code text,
  primary key (assignment_id),
  unique (allocation_id,determined_at),
  unique (prior_assignment_id),
- check (prior_assignment_id is null or (prior_assignment_id<>assignment_id and reason is not null))
+ check (prior_assignment_id is null or (prior_assignment_id<>assignment_id and reason_code is not null)),
+ check (reason_code in ('REVOCATION','LEGAL_ORDER','NEW_EVIDENCE','CORRECTION','DISPUTE','REINSTATEMENT'))
 );
 create unique index ix_recipient_first81 on benefit_recipient_assignments (allocation_id) where prior_assignment_id is null;
 
@@ -2880,13 +2904,13 @@ create table payment.payment_events (
  state_code text not null,
  occurred_at timestamptz not null,
  actor_ref text not null,
- reason text,
+ reason_code text,
  primary key (instruction_id, event_no),
  foreign key (instruction_id) references payment_instructions (instruction_id) on delete restrict,
  check (btrim(state_code) <> ''),
  check (btrim(actor_ref) <> ''),
- check (btrim(reason) <> ''),
- check (event_no > 0)
+ check (event_no > 0),
+ check (reason_code in ('BANK_RETURN','DUPLICATE','INVALID_ACCOUNT','CANCEL_REQUEST','STALE_DECISION','TECHNICAL_FAILURE','REJECTED'))
 );
 
 create table payment.payouts (
@@ -2922,13 +2946,13 @@ create table payment.payout_reversals (
  payment_ref text not null,
  reversal_ref text not null,
  reversed_on date not null,
- reason text not null,
+ reason_code text not null,
  primary key (payment_ref),
  unique (reversal_ref),
  foreign key (payment_ref) references payouts (payment_ref) on delete restrict,
  check (btrim(payment_ref) <> ''),
  check (btrim(reversal_ref) <> ''),
- check (btrim(reason) <> '')
+ check (reason_code in ('BANK_RETURN','DUPLICATE','WRONG_PAYEE','WRONG_AMOUNT','INVALID_ACCOUNT','LEGAL_ORDER'))
 );
 
 create table settlement.interest_returns (
@@ -3092,7 +3116,7 @@ create table claim.review_outcomes (
  primary key (review_id),
  foreign key (review_id) references review_cases (review_id) on delete restrict,
  foreign key (replacement_id) references claim_decisions (decision_id) on delete restrict,
- check (result_code ~ '^[^[:space:]](.*[^[:space:]])?$')
+ check (result_code in ('UPHELD','REVISED','DISMISSED','WITHDRAWN','REFERRED'))
 );
 
 create table adjudication.deductible_accounts (
@@ -3357,11 +3381,12 @@ create table adjudication.run_pc_facts (
 create table adjudication.run_act_exclusions (
  run_id uuid not null,
  fact_id uuid not null,
- reason text not null check (btrim(reason)<>''),
+ reason_code text not null,
  evidence_id uuid not null,
  primary key (run_id, fact_id),
  foreign key (fact_id) references legal_acts (fact_id) on delete restrict,
- foreign key (run_id, evidence_id) references run_evidence (run_id, evidence_id) on delete restrict
+ foreign key (run_id, evidence_id) references run_evidence (run_id, evidence_id) on delete restrict,
+ check (reason_code in ('OUT_OF_PERIOD','OUT_OF_SCOPE','SUPERSEDED','DUPLICATE','INVALID_AUTHORITY','INSUFFICIENT_EVIDENCE'))
 );
 -- @module loss
 create table adjudication.run_object_dates (
@@ -3637,7 +3662,7 @@ create index ix_coverage_limits_program_ref on coverage_limits (program_ref);
 create index ix_review_unit_scopes_program_ref on review_unit_scopes (program_ref);
 create index ix_review_unit_scopes_scope_ref on review_unit_scopes (scope_ref);
 create index ix_review_unit_scopes_evidence_id on review_unit_scopes (evidence_id);
-create index ix_identifier_lookup on party_identifiers (identifier_scheme, identifier_value);
+create index ix_identifier_lookup on party_identifiers (identifier_scheme, identifier_number);
 
 -- 標的及其子型可在同一交易內依序建立，提交時驗證最終狀態。
 create view opt_api.incident_windows with (security_invoker=true) as select * from claim.incident_windows offset 0;
@@ -3681,7 +3706,7 @@ create view opt_api.benefit_event_procedures with (security_invoker=true) as sel
 --@if medical
 create view opt_api.candidate_results with (security_invoker=true) as select * from adjudication.candidate_results offset 0;
 --@else
-create view opt_api.candidate_results with (security_invoker=true) as select null::uuid as claim_id, null::uuid as coverage_id, null::text as benefit_ref, null::uuid as procedure_id, null::uuid as review_unit_id, null::text as reason, null::timestamptz as reviewed_at, null::text as reviewer_ref where false;
+create view opt_api.candidate_results with (security_invoker=true) as select null::uuid as claim_id, null::uuid as coverage_id, null::text as benefit_ref, null::uuid as procedure_id, null::uuid as review_unit_id, null::text as reason_code, null::timestamptz as reviewed_at, null::text as reviewer_ref where false;
 --@end
 --@if reserves
 create view opt_api.claim_reserve_lines with (security_invoker=true) as select * from claim.claim_reserve_lines offset 0;
@@ -3998,7 +4023,7 @@ create unique index uq_basis_single on run_basis_dates (run_id, purpose) where p
 create function check_group_basis() returns trigger
 language plpgsql set search_path from current as $$
 begin
-    if new.exclusion_reason is not null then return new; end if;
+    if new.exclusion_code is not null then return new; end if;
   if not exists (
     select 1
     from claim_calculations r
@@ -4287,6 +4312,15 @@ begin
     return new;
   end if;
   if tg_table_name <> 'claim_decisions' then
+    if tg_table_name='calculation_inputs' then
+      if not exists (
+        select from claim_calculations r join product.rule_benefit_inputs i using(rule_version_id)
+        where r.run_id=new.run_id and i.input_code=new.input_code
+          and ((i.criterion_ref is null and new.numeric_input is not null)
+            or exists (select from product.criterion_outcomes o
+                       where (o.criterion_ref,o.result_code)=(i.criterion_ref,new.coded_input))))
+      then raise exception 'Invalid calculation input for rule criterion'; end if;
+    end if;
     if tg_table_name='run_reviews' then
       if new.step_no<>(select coalesce(max(step_no),0)+1 from run_reviews where run_id=new.run_id)
        or exists(select 1 from run_reviews where run_id=new.run_id and reviewed_at>new.reviewed_at) then
@@ -4562,7 +4596,7 @@ begin
                      and e.occurred_at>new.occurred_at)
            or new.event_no <> (select coalesce(max(event_no),0)+1 from payment_events
               where instruction_id=new.instruction_id)
-      or (new.state_code in ('FAILED','CANCELLED') and new.reason is null) then
+      or (new.state_code in ('FAILED','CANCELLED') and new.reason_code is null) then
       raise exception 'Invalid payment sequence or missing reason';
     end if;
   elsif exists(select 1 from payment_events where instruction_id=new.instruction_id)
@@ -4820,7 +4854,7 @@ begin
    and t.benefit_ref=e.benefit_ref and coverage_status(t.modifier_id,run_day(r.run_id,'COVERAGE'),r.knowledge_at,r.run_id) is null) then
     raise exception 'Unknown modifier status';
   end if;
-  if exists(select 1 from run_group_basis z where z.run_id=r.run_id and z.exclusion_reason is not null) and
+  if exists(select 1 from run_group_basis z where z.run_id=r.run_id and z.exclusion_code is not null) and
     (new.decision_code<>'DENIED' or not exists(select 1 from run_evidence x where x.run_id=r.run_id)) then
     raise exception 'Negative eligibility requires denial and evidence';
   end if;
@@ -4994,7 +5028,7 @@ begin
  or exists(select 1 from interest_segments g join benefit_allocations a on a.allocation_id=v.allocation_id
  where g.calculation_id=k and g.principal>a.principal)
  then raise exception 'Interest gap, overlap or principal excess'; end if;
- if v.amount<>coalesce((select sum(amount) from interest_segments where calculation_id=k),0) and v.reason is null
+ if v.amount<>coalesce((select sum(amount) from interest_segments where calculation_id=k),0) and v.reason_code is null
  then raise exception 'Explain interest override'; end if;
  if (v.delta=0)<>(v.authorization_ref is null) or (v.delta<>0 and not exists(
  select 1 from settlement_authorizations a join settlement_adjustments j on j.allocation_id=a.allocation_id and j.adjustment_ref=a.authorization_ref
@@ -5070,6 +5104,7 @@ begin
  if not exists(select 1 from rule_conclusions q join evidence_records f on q.evidence_id=f.evidence_id
   left join decision_exceptions m on m.run_id=q.run_id left join evidence_records y on y.evidence_id=m.evidence_id
   where q.run_id=r.run_id and f.received_at<=r.calculated_at and coalesce(m.approved_code,q.outcome)=new.decision_code
+  and (case when m.run_id is null then q.reason_code else m.reason_code end) is not distinct from new.reason_code
   and (m.run_id is null or (y.received_at<=new.decided_at and m.approved_code<>q.outcome)))
  or exists(select 1 from run_assessments x join assessment_relations t on t.previous_id=x.determination_id
   join v_assessments c on c.determination_id=t.replacement_id
@@ -5365,7 +5400,7 @@ begin
      end if;
      if not isfinite(new.occurred_at) or new.event_no<>coalesce(seq,0)+1 or new.occurred_at<latest_time or
       (coalesce(previous_state='CLOSED',false)<>(new.state_code='REOPENED')) or
-      (new.state_code='REOPENED' and new.reason is null) then
+      (new.state_code='REOPENED' and new.reason_code is null) then
       raise exception 'Invalid claim sequence or reopening';
     end if;
     return new;
@@ -5388,7 +5423,7 @@ begin
     from review_unit_events where review_unit_id=new.review_unit_id order by event_no desc limit 1;
     if new.event_no<>coalesce(seq,0)+1 or new.occurred_at<latest_time
       or (new.state_code='NOT_APPLICABLE' and exists(select 1 from claim_calculations r join claim_decisions d using(run_id) where r.review_unit_id=new.review_unit_id))
-      or (new.state_code in ('NOT_APPLICABLE','REOPENED') and new.reason is null)
+      or (new.state_code in ('NOT_APPLICABLE','REOPENED') and new.reason_code is null)
       or (coalesce(previous_state in ('CLOSED','NOT_APPLICABLE'),false)<>(new.state_code='REOPENED')) then
       raise exception 'Invalid claim review unit transition';
     end if;
@@ -6576,7 +6611,7 @@ begin
   or not (daterange(c.valid_from,c.valid_until,'[)') @> run_day(r.run_id,'COVERAGE'))
   or (s.schedule_id is not null and (s.coverage_id<>u.coverage_id or
     not (daterange(s.valid_from,s.valid_until,'[)') @> run_day(r.run_id,'AMOUNT'))))))
- or exists(select 1 from run_contract_values x join contract_value_records v using(value_id)
+ or exists(select 1 from run_contract_values x join contract_value_records v using(measure_id)
   where x.run_id=r.run_id and (v.coverage_id<>u.coverage_id or v.recorded_at>r.knowledge_at))
  then raise exception 'Unrelated or untimely contract basis'; end if;
  if exists(select 1 from run_qualifications x join qualification_intervals q using(interval_id)
@@ -6624,7 +6659,7 @@ begin
   where s.run_id=r.run_id and o.recorded_at>r.knowledge_at)
  then raise exception 'Invalid external insurance basis'; end if;
  if exists(select 1 from calculation_steps s join calculation_items i using(run_id,line_no)
-  where s.run_id=r.run_id and s.result_value<>i.amount)
+  where s.run_id=r.run_id and s.step_result<>i.amount)
  then raise exception 'Step differs from posted line'; end if;
  return new;
 end;
@@ -7400,7 +7435,7 @@ create table claim.fact_changes (
  effective_on date not null,
  recorded_at timestamptz not null,
  actor_ref text not null check (btrim(actor_ref)<>''),
- reason text not null check (btrim(reason)<>''),
+ change_note text check (change_note ~ '[^[:space:]]'),
  primary key (change_id),
  foreign key (prior_id) references fact_changes (change_id) on delete restrict,
  check (operation in ('ASSERT','CORRECT','REVOKE','RESTORE','REISSUE')),
@@ -7469,7 +7504,7 @@ create table claim.h_party_identifiers (
  change_id uuid not null,
  party_id uuid not null,
  identifier_scheme text not null check (btrim(identifier_scheme)<>''),
- identifier_value text not null check (btrim(identifier_value)<>''),
+ identifier_number text not null check (btrim(identifier_number)<>''),
  primary key (change_id),
  foreign key (change_id) references fact_changes (change_id) on delete restrict,
  foreign key (party_id) references parties (party_id) on delete restrict
@@ -7764,7 +7799,7 @@ create table claim.h_assessment_results (
  instrument_code text not null check (instrument_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  version_code text not null check (btrim(version_code)<>''),
  metric_code text not null check (btrim(metric_code)<>''),
- measured_value numeric(16,6) not null,
+ measurement numeric(16,6) not null,
  primary key (change_id),
  foreign key (change_id) references fact_changes (change_id) on delete restrict,
  foreign key (assessment_id) references assessments (assessment_id) on delete restrict,
@@ -8126,11 +8161,12 @@ create table adjudication.run_fact_checks (
   entity_name text not null check (btrim(entity_name)<>''),
   status_code text not null check (btrim(status_code)<>''),
   expected_hash text,
-  reason text check (btrim(reason)<>''),
+  reason_code text,
   evidence_id uuid not null,
   primary key (run_id, entity_name),
   foreign key (run_id, evidence_id) references run_evidence (run_id, evidence_id) on delete restrict,
-  check ((status_code='USED' and expected_hash is not null and expected_hash ~ '^[0-9a-f]{64}$' and reason is null) or (status_code in ('ABSENT','EXCLUDED') and expected_hash is null and reason is not null))
+  check ((status_code='USED' and expected_hash is not null and expected_hash ~ '^[0-9a-f]{64}$' and reason_code is null) or (status_code in ('ABSENT','EXCLUDED') and expected_hash is null and reason_code is not null)),
+ check (reason_code in ('NO_RECORD','NOT_REQUIRED','OUT_OF_SCOPE','SUPERSEDED','DUPLICATE','REVOKED','INSUFFICIENT_EVIDENCE'))
 );
 
 -- 19r 事實核對與重算封存 · run_archives　理算重現封存
@@ -8303,7 +8339,7 @@ create table property.place_assessments (
   peril_version text not null check (peril_version ~ '^[^[:space:]]+$'),
   peril_code text not null check (peril_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
   result_scheme text not null check (result_scheme ~ '^[^[:space:]]+$'),
-  result_code text not null check (result_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
+  result_code text not null check (result_code in ('EXPOSED','NOT_EXPOSED','UNDETERMINED','LOW','MODERATE','HIGH','EXTREME')),
   evidence_id uuid not null,
   primary key (assessment_ref),
   foreign key (location_ref) references geographic_locations (location_ref) on delete restrict,
@@ -8532,7 +8568,7 @@ create view claim.v_policy_seeds23 with (security_invoker=true) as
  select change_id,party_id from h_persons union select change_id,party_id from h_parties
  union select change_id,party_id from h_party_identifiers union select change_id,party_id from h_item_parties
  union select change_id,party_id from h_review_unit_claimants
- union select x.change_id,y.party_id from h_party_identifiers x join h_party_identifiers y using(identifier_scheme,identifier_value)
+ union select x.change_id,y.party_id from h_party_identifiers x join h_party_identifiers y using(identifier_scheme,identifier_number)
 --@if medical
 -- BEGIN MED22
  union select w.change_id,p.party_id from h_ward_segments w join h_medical_encounters e using(encounter_id) join h_incident_parties p using(incident_party_id)
@@ -8732,8 +8768,8 @@ create trigger apply22 after insert on h_parties for each row execute function p
 create trigger guard22 before insert or update or delete on parties for each row execute function projection_guard22();
 create trigger apply22 after insert on h_persons for each row execute function project22('party','persons','VERSIONED','party_id');
 create trigger guard22 before insert or update or delete on persons for each row execute function projection_guard22();
-create index ix_h_party_identifiers15 on h_party_identifiers (party_id,identifier_scheme,identifier_value);
-create trigger apply22 after insert on h_party_identifiers for each row execute function project22('party','party_identifiers','LINK','party_id,identifier_scheme,identifier_value');
+create index ix_h_party_identifiers15 on h_party_identifiers (party_id,identifier_scheme,identifier_number);
+create trigger apply22 after insert on h_party_identifiers for each row execute function project22('party','party_identifiers','LINK','party_id,identifier_scheme,identifier_number');
 create trigger guard22 before insert or update or delete on party_identifiers for each row execute function projection_guard22();
 create trigger apply22 after insert on h_claim_submissions for each row execute function project22('claim','claim_submissions','VERSIONED','submission_id');
 create trigger guard22 before insert or update or delete on claim_submissions for each row execute function projection_guard22();
@@ -9172,8 +9208,9 @@ create table entitlement.allocation_terms (
  designation_id uuid references beneficiary_designations (designation_id),
  priority_no integer not null check (priority_no>0),
  rounding_scale integer not null check (rounding_scale between 0 and 4),
- override_reason text check (btrim(override_reason)<>''),
- primary key (allocation_decision_id)
+ override_reason_code text,
+ primary key (allocation_decision_id),
+ check (override_reason_code in ('LEGAL_ORDER','DESIGNATION_REVOKED','WAIVER','INELIGIBLE','CORRECTION'))
 );
 
 create table entitlement.beneficiary_shares (
@@ -9272,7 +9309,7 @@ begin
  end if;
  select * into t from allocation_terms where allocation_decision_id=k;
  if not found then raise exception 'ENT71: positive award requires allocation_terms before sealing'; end if;
- if (t.override_reason is not null)<>exists(select 1 from allocation_override_evidence where allocation_decision_id=k)
+ if (t.override_reason_code is not null)<>exists(select 1 from allocation_override_evidence where allocation_decision_id=k)
  then raise exception 'ENT71: attach evidence specifically supporting the override'; end if;
  if a.prior_allocation_decision_id is not null and a.reason_code<>'REASSESSMENT' and
    ((a.reason_code='RECOVERY')<>exists(select 1 from decision_recoveries where allocation_decision_id=k))
@@ -9282,7 +9319,7 @@ begin
    select allocation_decision_id,'RIGHT' kind,to_jsonb(f)-'allocation_decision_id' payload from beneficiary_findings f
    union all select allocation_decision_id,'SHARE',to_jsonb(s)-'allocation_decision_id' from beneficiary_shares s
    union all select allocation_decision_id,'PERIOD',to_jsonb(p)-'allocation_decision_id' from period_rights p
-   union all select allocation_decision_id,'TERMS',to_jsonb(z)-'allocation_decision_id'-'override_reason' from allocation_terms z
+   union all select allocation_decision_id,'TERMS',to_jsonb(z)-'allocation_decision_id'-'override_reason_code' from allocation_terms z
   ), x as (select kind,payload from details where allocation_decision_id=k),
   y as (select kind,payload from details where allocation_decision_id=a.prior_allocation_decision_id)
   (select * from x except select * from y) union all (select * from y except select * from x)
@@ -9304,7 +9341,7 @@ begin
  select count(*) into members from beneficiary_shares where allocation_decision_id=k;
  if members=0 then raise exception 'Select one eligible beneficiary tier'; end if;
  perform entitlement.check_split70(k,false);
- if chosen is not null and t.override_reason is null and exists(select 1 from beneficiary_designations where designation_id=chosen and not withdrawn)
+ if chosen is not null and t.override_reason_code is null and exists(select 1 from beneficiary_designations where designation_id=chosen and not withdrawn)
  and exists(
   with original as (select * from beneficiary_designation_members where designation_id=chosen
    and priority_no=(select min(priority_no) from beneficiary_designation_members where designation_id=chosen)),
@@ -9392,7 +9429,7 @@ $$;
 revoke all on function payment.export84(uuid) from public;
 
 create view payment.payment_request_events with (security_invoker=true) as
- select e.instruction_id request_id,e.event_no,e.state_code,e.occurred_at,e.reason,x.result_ref
+ select e.instruction_id request_id,e.event_no,e.state_code,e.occurred_at,e.reason_code,x.result_ref
  from payment_events e left join payment_result_events x using(instruction_id,event_no);
 
 -- BR-81 每版只處理當時未付的本金及利息。舊版與原付款維持綁定。
@@ -9932,7 +9969,7 @@ create index fk80_048_run_assessments_determination_id on run_assessments (deter
 create index fk80_049_run_coverage_clocks_evidence_id on run_coverage_clocks (evidence_id);
 create index fk80_050_run_periods_span_id on run_periods (span_id);
 create index fk80_051_run_periods_schedule_id on run_periods (schedule_id);
-create index fk80_052_run_contract_values_value_id on run_contract_values (value_id);
+create index fk80_052_run_contract_values_measure_id on run_contract_values (measure_id);
 create index fk80_053_run_event_groups_event_group_id on run_event_groups (event_group_id);
 create index fk80_054_run_qualifications_interval_id on run_qualifications (interval_id);
 create index fk80_055_run_elections_election_id on run_elections (election_id);

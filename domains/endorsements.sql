@@ -12,7 +12,7 @@ create table endorsements.changes (
 create table endorsements.requests (
  change_id uuid primary key, policy_id uuid not null, base_revision integer not null,
  operation text not null, effective_on date not null, terms_hash text not null,
- reason text not null check(btrim(reason)<>''), consent_id uuid not null unique,
+ request_note text check (request_note ~ '[^[:space:]]'), consent_id uuid not null unique,
  requested_by name not null default session_user,
  program text, option_code text,
  check((program is null)=(option_code is null)),
@@ -86,7 +86,7 @@ begin
  select o into strict opt from jsonb_array_elements(prior->'options') o
  where o->>'program'=new.program and o->>'option_code'=new.option_code;
  insert into endorsements.outbox(topic,object_id,revision,body)
- values('proposed',new.change_id,1,(to_jsonb(new)-'reason'-'requested_by')||
+ values('proposed',new.change_id,1,(to_jsonb(new)-'request_note'-'requested_by')||
    jsonb_build_object('option',opt,'previous',prior->'choices'->new.program,'from',prior->'effective_on'));
  return new;
 end;

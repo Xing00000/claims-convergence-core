@@ -14,7 +14,10 @@ create table underwriting.assessments (
 create table underwriting.reviews (
  application_id uuid, coverage_id uuid, subject_id uuid, starts date,
  accepted boolean not null, reviewed_on date not null check(isfinite(reviewed_on)),
- rationale text not null check(btrim(rationale)<>''), reviewer name not null default session_user,
+ reason_code text not null,
+ check ((accepted and reason_code in ('RISK_VERIFIED','ADDITIONAL_EVIDENCE','TERMS_ADJUSTED'))
+     or (not accepted and reason_code in ('RISK_EXCEEDED','INSUFFICIENT_EVIDENCE','INELIGIBLE'))),
+ reviewer name not null default session_user,
  primary key(application_id,coverage_id,subject_id,starts),
  foreign key(application_id,coverage_id,subject_id,starts) references underwriting.assessments
 );
