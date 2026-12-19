@@ -160,7 +160,13 @@ create table catalog.rule_fact_inputs (
   rule_version_id uuid not null,
   entity_name text not null check (btrim(entity_name)<>''),
   allow_absence boolean not null,
+  fact_scheme text check (fact_scheme ~ '^[^[:space:]]+$'),
+  fact_version text check (fact_version ~ '^[^[:space:]]+$'),
+  fact_code text check (fact_code ~ '^[^[:space:]]+$'),
   primary key (rule_version_id, entity_name),
+  unique (rule_version_id,fact_scheme,fact_version,fact_code),
+  check ((num_nonnulls(fact_scheme,fact_version,fact_code)=0 and left(entity_name,1)<>'@')
+      or (num_nonnulls(fact_scheme,fact_version,fact_code)=3 and entity_name ~ '^@[^[:space:]]+$')),
   foreign key (rule_version_id) references benefit_rules (rule_version_id) on delete restrict
 );
 create table catalog.award_requirements (

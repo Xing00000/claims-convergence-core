@@ -1273,7 +1273,16 @@ create table evidence.fact_series (
  incident_party_id uuid references incident_parties,
  party_id uuid references parties,
  subject_id uuid references insured_subjects,
+--@if loss
+ location_ref text check (btrim(location_ref)<>''),
+ assessor_ref text check (assessor_ref ~ '^[^[:space:]]+$'),
+ assessed_at timestamptz check (isfinite(assessed_at)),
+ check (num_nonnulls(incident_party_id,party_id,subject_id,location_ref)=1),
+ check (num_nonnulls(location_ref,assessor_ref,assessed_at) in (0,3)),
+ unique (location_ref,fact_type_id,assessor_ref,assessed_at)
+--@else
  check (num_nonnulls(incident_party_id,party_id,subject_id)=1)
+--@end
 );
 
 create table evidence.fact_versions (
@@ -1310,6 +1319,10 @@ begin
   return new;
  end if;
  select ft.* into strict t from fact_series f join fact_types ft using(fact_type_id) where f.fact_id=new.fact_id;
+--@if loss
+ if exists(select from fact_series where fact_id=new.fact_id and assessed_at>new.recorded_at)
+ then raise exception 'Assessment after fact registration'; end if;
+--@end
  if not exists(select from fact_sources where fact_version_id=new.fact_version_id)
   or exists(select from fact_sources join evidence_records using(evidence_id)
    where fact_version_id=new.fact_version_id and (not isfinite(received_at) or received_at>new.recorded_at))
@@ -2140,37 +2153,39 @@ create table adjudication.run_corrections (
  foreign key (evidence_id) references evidence_records (evidence_id)
 );
 
---@if medical
--- @module medical
 create table adjudication.review_candidates (
+ candidate_id uuid primary key default uuidv7(),
  claim_id uuid not null,
  coverage_id uuid not null,
- benefit_ref text not null check (btrim(benefit_ref) <> ''),
- procedure_id uuid not null,
- evidence_id uuid not null,
- primary key (claim_id,coverage_id,benefit_ref,procedure_id),
- foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
- foreign key (procedure_id) references procedures (procedure_id) on delete restrict,
- foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
- foreign key (coverage_id,benefit_ref) references coverage_benefits (coverage_id,benefit_ref) on delete restrict
+ benefit_ref text not null,
+ subject_id uuid not null,
+ rule_version_id uuid not null references benefit_rules,
+ basis_on date not null check (isfinite(basis_on)),
+ identified_at timestamptz not null default clock_timestamp() check (isfinite(identified_at)),
+ fact_version_id uuid references fact_versions,
+--@if medical
+ procedure_id uuid references procedures,
+ evidence_id uuid references evidence_records,
+ check ((procedure_id is null)=(evidence_id is null) and num_nonnulls(procedure_id,fact_version_id)=1),
+ unique (claim_id,coverage_id,benefit_ref,subject_id,rule_version_id,procedure_id),
+--@else
+ check (fact_version_id is not null),
+--@end
+ unique (claim_id,coverage_id,benefit_ref,subject_id,rule_version_id,fact_version_id),
+ foreign key (claim_id,subject_id) references claim_targets,
+ foreign key (coverage_id,benefit_ref,subject_id) references benefit_subjects
 );
--- @module medical
+
 create table adjudication.candidate_results (
- claim_id uuid not null,
- coverage_id uuid not null,
- benefit_ref text not null check (btrim(benefit_ref) <> ''),
- procedure_id uuid not null,
- review_unit_id uuid,
+ candidate_id uuid not null references review_candidates,
+ review_unit_id uuid references claim_review_units,
  reason_code text,
- reviewed_at timestamptz not null,
+ reviewed_at timestamptz not null check (isfinite(reviewed_at)),
  reviewer_ref text not null check (btrim(reviewer_ref)<>''),
- primary key (claim_id,coverage_id,benefit_ref,procedure_id,reviewed_at),
- foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
- foreign key (claim_id,coverage_id,benefit_ref,procedure_id) references review_candidates (claim_id,coverage_id,benefit_ref,procedure_id) on delete restrict,
+ primary key (candidate_id,reviewed_at),
  check ((review_unit_id is null)<>(reason_code is null)),
  check (reason_code in ('NOT_COVERED','DUPLICATE','NOT_APPLICABLE','EXCLUSION','INSUFFICIENT_EVIDENCE'))
 );
---@end
 
 create table adjudication.run_reviews (
  run_id uuid not null,
@@ -3620,11 +3635,6 @@ create view opt_api.benefit_event_procedures with (security_invoker=true) as sel
 --@else
 create view opt_api.benefit_event_procedures with (security_invoker=true) as select null::uuid as event_group_id, null::uuid as procedure_id where false;
 --@end
---@if medical
-create view opt_api.candidate_results with (security_invoker=true) as select * from adjudication.candidate_results offset 0;
---@else
-create view opt_api.candidate_results with (security_invoker=true) as select null::uuid as claim_id, null::uuid as coverage_id, null::text as benefit_ref, null::uuid as procedure_id, null::uuid as review_unit_id, null::text as reason_code, null::timestamptz as reviewed_at, null::text as reviewer_ref where false;
---@end
 --@if reserves
 create view opt_api.claim_reserve_lines with (security_invoker=true) as select * from claim.claim_reserve_lines offset 0;
 --@else
@@ -3706,11 +3716,6 @@ create view opt_api.reserve_movements with (security_invoker=true) as select nul
 create view opt_api.reserve_reversals with (security_invoker=true) as select * from claim.reserve_reversals offset 0;
 --@else
 create view opt_api.reserve_reversals with (security_invoker=true) as select null::text as original_ref, null::text as reversing_ref where false;
---@end
---@if medical
-create view opt_api.review_candidates with (security_invoker=true) as select * from adjudication.review_candidates offset 0;
---@else
-create view opt_api.review_candidates with (security_invoker=true) as select null::uuid as claim_id, null::uuid as coverage_id, null::text as benefit_ref, null::uuid as procedure_id, null::uuid as evidence_id where false;
 --@end
 --@if loss
 create view opt_api.review_unit_losses with (security_invoker=true) as select * from property.review_unit_losses offset 0;
@@ -4832,7 +4837,7 @@ create unique index one_person_scope on limit_scopes(party_id) where scope_kind=
 create function protect_procedure7() returns trigger language plpgsql set search_path from current as $$
 begin
  if exists(select 1 from opt_api.assessment_procedures where procedure_id=old.procedure_id) or
-  exists(select 1 from opt_api.review_candidates where procedure_id=old.procedure_id) then raise exception 'Procedure in use'; end if;
+  exists(select 1 from review_candidates where procedure_id=old.procedure_id) then raise exception 'Procedure in use'; end if;
  if tg_op='DELETE' then return old; end if;
  return new;
 end;
@@ -4943,11 +4948,11 @@ begin
  elsif tg_table_name='deadline_evidence' then
   if exists(select 1 from late_interest_calculations where deadline_id=new.deadline_id) then raise exception 'Deadline used'; end if;
  elsif tg_table_name in ('run_assessments','limit_bases') then
+  if tg_table_name='run_assessments' and exists(select from run_archives where run_id=new.run_id)
+  then raise exception 'Frozen assessment inventory'; end if;
   if exists(select 1 from claim_decisions where run_id=new.run_id) then raise exception 'Run used'; end if;
  elsif tg_table_name in ('period_rights','recovery_releases') then
   if exists(select 1 from allocation_seals where allocation_decision_id=new.allocation_decision_id) then raise exception 'Decision sealed'; end if;
- elsif tg_table_name in ('review_candidates','candidate_results') then
-  if (select state_code from claim_events where claim_id=new.claim_id order by event_no desc limit 1)='CLOSED' then raise exception 'Reopen claim'; end if;
  else
   if exists(select 1 from run_assessments where determination_id=new.determination_id) then raise exception 'Assessment used'; end if;
  end if;
@@ -5090,8 +5095,6 @@ create trigger freeze7 before insert on assessment_evidence for each row execute
 create trigger freeze7 before insert on assessment_facts for each row execute function freeze7();
 --@if medical
 create trigger freeze7 before insert on assessment_procedures for each row execute function freeze7();
-create trigger freeze7 before insert on review_candidates for each row execute function freeze7();
-create trigger freeze7 before insert on candidate_results for each row execute function freeze7();
 --@end
 
 create view v_right_changes with (security_invoker=true) as
@@ -5343,12 +5346,13 @@ begin
       and not exists(select 1 from claim_review_units where claim_id=cid) then
       raise exception 'Empty case';
     end if;
-    if exists(select 1 from opt_api.candidate_results h where h.claim_id=cid and h.reviewed_at>new.occurred_at)
-     or exists(select 1 from opt_api.review_candidates c left join (select distinct on(claim_id,coverage_id,benefit_ref,procedure_id) *
-     from opt_api.candidate_results where reviewed_at<=new.occurred_at
-     order by claim_id,coverage_id,benefit_ref,procedure_id,reviewed_at desc) x using(claim_id,coverage_id,benefit_ref,procedure_id)
-     where c.claim_id=cid and (x.claim_id is null or (x.review_unit_id is not null and not exists(
-     select 1 from claim_review_units e where e.review_unit_id=x.review_unit_id and e.claim_id=c.claim_id and e.coverage_id=c.coverage_id and e.benefit_ref=c.benefit_ref))))
+    if exists(select from review_candidates c
+      left join lateral (select * from candidate_results where candidate_id=c.candidate_id
+         order by reviewed_at desc limit 1) x on true
+      where c.claim_id=cid and (x.candidate_id is null or x.reviewed_at>new.occurred_at
+       or (x.review_unit_id is not null and not exists(select from claim_review_units e
+         where e.review_unit_id=x.review_unit_id and (e.claim_id,e.coverage_id,e.benefit_ref,e.subject_id)
+           =(c.claim_id,c.coverage_id,c.benefit_ref,c.subject_id)))))
      or exists(select 1 from v_unreviewed_benefits where claim_id=cid)
       or exists(select 1 from v_item_decisions where claim_id=cid and
        coalesce(state_code,'OPEN') not in ('CLOSED','NOT_APPLICABLE')) then
@@ -6130,17 +6134,6 @@ begin
   where c.completeness_id=new.completeness_id and c.assessed_at<=new.assessed_at and b.rule_ref=new.rule_ref
    and (new.purpose='REVIEW' or c.complete_on is not null))
  then raise exception 'Invalid deadline basis'; end if;
- elsif tg_table_name='candidate_results' then
-  if new.review_unit_id is not null and not exists(select 1 from claim_review_units u
-    where u.review_unit_id=new.review_unit_id and u.claim_id=new.claim_id
-    and u.coverage_id=new.coverage_id and u.benefit_ref=new.benefit_ref)
-  then raise exception 'Candidate belongs to another coverage or claim'; end if;
- if not exists(select 1 from opt_api.review_candidates c join evidence_records z using(evidence_id)
-   where c.claim_id=new.claim_id and c.coverage_id=new.coverage_id and c.benefit_ref=new.benefit_ref
-   and c.procedure_id=new.procedure_id and z.received_at<=new.reviewed_at)
-  or exists(select 1 from opt_api.candidate_results c where c.claim_id=new.claim_id and c.coverage_id=new.coverage_id
-   and c.benefit_ref=new.benefit_ref and c.procedure_id=new.procedure_id and c.reviewed_at>=new.reviewed_at)
- then raise exception 'Append candidate result in order'; end if;
  end if;
  return new;
 end;
@@ -6168,9 +6161,7 @@ begin
  return null;
 end;
 $$;
---@if medical
-create trigger validate8 before insert on candidate_results for each row execute function validate_history8();
---@end
+
 create trigger validate8 before insert on claim_deadlines for each row execute function validate_history8();
 create trigger validate8 before insert on assessment_relations for each row execute function validate_history8();
 create trigger validate8 before insert on decision_exceptions for each row execute function validate_history8();
@@ -7989,9 +7980,19 @@ create table product.rule_fact_inputs (
   rule_version_id uuid not null,
   entity_name text not null check (btrim(entity_name)<>''),
   allow_absence boolean not null,
+  fact_scheme text check (fact_scheme ~ '^[^[:space:]]+$'),
+  fact_version text check (fact_version ~ '^[^[:space:]]+$'),
+  fact_code text check (fact_code ~ '^[^[:space:]]+$'),
   primary key (rule_version_id, entity_name),
+  unique (rule_version_id,fact_scheme,fact_version,fact_code),
+  check ((num_nonnulls(fact_scheme,fact_version,fact_code)=0 and left(entity_name,1)<>'@')
+      or (num_nonnulls(fact_scheme,fact_version,fact_code)=3 and entity_name ~ '^@[^[:space:]]+$')),
+  foreign key (fact_scheme,fact_version,fact_code) references evidence.fact_types(fact_scheme,fact_version,fact_code) match full,
   foreign key (rule_version_id) references benefit_rules (rule_version_id) on delete restrict
 );
+
+create index rule_input_type on product.rule_fact_inputs(fact_scheme,fact_version,fact_code)
+ where fact_scheme is not null;
 
 -- 19r 事實核對與重算封存 · run_fact_checks　理算事實核對
 create table adjudication.run_fact_checks (
@@ -8050,39 +8051,58 @@ begin
 end;
 $$;
 create trigger replay24 before insert on replay_attempts for each row execute function verify_attempt24();
+-- The same current version can support several determinations. Count it once per input.
+create view adjudication.v_run_document_inputs with (security_invoker=true) as
+ select distinct r.run_id,q.entity_name,v.fact_version_id
+ from claim_calculations r join rule_fact_inputs q using(rule_version_id)
+ join fact_types t using(fact_scheme,fact_version,fact_code)
+ join fact_series f using(fact_type_id) join fact_versions v using(fact_id)
+ join assessment_facts a using(fact_version_id) join run_assessments b using(determination_id,run_id)
+ join benefit_eligibility_assessments z using(determination_id)
+ join assessment_cases k using(assessment_case_id,review_unit_id)
+ where b.basis_role='CURRENT';
+
 create function check_inputs23() returns trigger language plpgsql set search_path from current as $$
 declare r record;
 begin
  if tg_table_name='rule_fact_inputs' then
-  if not exists(select 1 from pg_catalog.pg_tables where schemaname='claim' and tablename='h_'||new.entity_name)
+  if (new.fact_scheme is null and not exists(select 1 from pg_catalog.pg_tables
+      where schemaname='claim' and tablename='h_'||new.entity_name))
    or exists(select 1 from claim_calculations where rule_version_id=new.rule_version_id)
   then raise exception 'Unknown or frozen input category'; end if;
+  return new;
  elsif tg_table_name='claim_calculations' then
   if not exists(select 1 from rule_fact_inputs where rule_version_id=new.rule_version_id
     and entity_name='claim_review_units' and not allow_absence)
   or (exists(select 1 from rule_fact_inputs where rule_version_id=new.rule_version_id and entity_name='ward_segments')
     and not exists(select 1 from rule_fact_inputs where rule_version_id=new.rule_version_id and entity_name='medical_encounters' and not allow_absence))
   then raise exception 'Declare mandatory unit and all input categories first'; end if;
+  return new;
  elsif tg_table_name in ('run_fact_checks','run_archives') then
   if exists(select 1 from run_reviews where run_id=new.run_id) or exists(select 1 from claim_decisions where run_id=new.run_id)
    or (tg_table_name='run_fact_checks' and exists(select 1 from run_archives where run_id=new.run_id))
   then raise exception 'Frozen archive'; end if;
- else
-  select * into r from claim_calculations where run_id=new.run_id;
-  if not found then raise exception 'CLM79: unknown calculation run %',new.run_id; end if;
-  if not exists(select 1 from run_archives where run_id=r.run_id)
+  if tg_table_name='run_fact_checks' then return new; end if;
+ end if;
+ select * into strict r from claim_calculations where run_id=new.run_id;
+ if exists(select from v_run_document_inputs i where i.run_id=r.run_id
+    and not evidence.usable(i.fact_version_id,r.run_id,run_day(r.run_id,'ASSESSMENT'),r.knowledge_at,true))
+ then raise exception 'Invalid document input for calculation'; end if;
+ if (tg_table_name<>'run_archives' and not exists(select 1 from run_archives where run_id=r.run_id))
    or exists(with used as (
     select f.entity_name,encode(sha256(convert_to(string_agg(a.change_id::text||'@'||(a.used_on-date '2000-01-01')::text,
      ',' order by a.change_id,a.used_on),'UTF8')),'hex') digest from run_fact_changes a join fact_changes f using(change_id)
-     where a.run_id=r.run_id group by f.entity_name)
+     where a.run_id=r.run_id group by f.entity_name
+    union all
+    select i.entity_name,encode(sha256(convert_to(string_agg(i.fact_version_id::text,',' order by i.fact_version_id),'UTF8')),'hex')
+    from v_run_document_inputs i where i.run_id=r.run_id group by i.entity_name)
     select 1 from (select * from rule_fact_inputs where rule_version_id=r.rule_version_id) q
      full join (select * from run_fact_checks where run_id=r.run_id) c using(entity_name)
      full join used u using(entity_name)
      left join evidence_records e on e.evidence_id=c.evidence_id
     where q.entity_name is null or c.entity_name is null or e.received_at>r.knowledge_at
      or c.expected_hash is distinct from u.digest or (not q.allow_absence and c.status_code<>'USED'))
-  then raise exception 'Missing archive or inconsistent fact inventory'; end if;
- end if;
+ then raise exception 'Missing archive or inconsistent fact inventory'; end if;
  return new;
 end;
 $$;
@@ -8166,36 +8186,8 @@ create table property.location_addresses (
 );
 --@end
 
--- 9g 地點與風險評估 · place_assessments　場所風險評估
 --@if loss
--- @module loss
-create table property.place_assessments (
-  assessment_ref uuid not null default uuidv7(),
-  location_ref text not null check (btrim(location_ref)<>''),
-  assessed_at timestamptz not null,
-  peril_scheme text not null check (peril_scheme ~ '^[^[:space:]]+$'),
-  peril_version text not null check (peril_version ~ '^[^[:space:]]+$'),
-  peril_code text not null check (peril_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
-  result_scheme text not null check (result_scheme ~ '^[^[:space:]]+$'),
-  result_code text not null check (result_code in ('EXPOSED','NOT_EXPOSED','UNDETERMINED','LOW','MODERATE','HIGH','EXTREME')),
-  evidence_id uuid not null,
-  primary key (assessment_ref),
-  foreign key (location_ref) references geographic_locations (location_ref) on delete restrict,
-  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict
-);
---@end
-
--- 9g 地點與風險評估 · run_place_assessments　理算採信場所評估
---@if loss
--- @module loss
-create table adjudication.run_place_assessments (
-  run_id uuid not null,
-  fact_id uuid not null,
-  assessment_ref uuid not null,
-  primary key (run_id, fact_id, assessment_ref),
-  foreign key (assessment_ref) references place_assessments (assessment_ref) on delete restrict,
-  foreign key (run_id, fact_id) references run_pc_facts (run_id, fact_id) on delete restrict
-);
+alter table evidence.fact_series add foreign key (location_ref) references property.geographic_locations;
 --@end
 
 create function record_time25() returns trigger language plpgsql set search_path from current as $$
@@ -8239,22 +8231,12 @@ begin
  elsif tg_table_name='geographic_locations' then
   if new.parent_ref is not null and not exists(select 1 from geographic_locations where location_ref=new.parent_ref)
   then raise exception 'Create parent before child'; end if;
- else
-  if exists(select 1 from run_reviews where run_id=new.run_id)
-   or exists(select 1 from claim_decisions where run_id=new.run_id)
-   or not exists(select 1 from claim_calculations r join object_positions o on o.fact_id=new.fact_id
-     join place_assessments a on a.location_ref=o.location_ref and a.assessment_ref=new.assessment_ref
-     join run_evidence v on v.run_id=r.run_id and v.evidence_id=a.evidence_id
-     join evidence_records e on e.evidence_id=v.evidence_id
-     where r.run_id=new.run_id and a.assessed_at<=r.knowledge_at and e.received_at<=r.knowledge_at)
-  then raise exception 'Place, knowledge time or source mismatch'; end if;
  end if;
  return new;
 end;
 $$;
 create trigger verify25 before insert on geographic_locations for each row execute function place25();
 create trigger verify25 before insert on location_addresses for each row execute function place25();
-create trigger verify25 before insert on run_place_assessments for each row execute function place25();
 -- END LOSS18
 --@end
 --@if medical
@@ -8496,8 +8478,9 @@ create view claim.v_impacted_units23 with (security_invoker=true) as
 --@end
 --@if loss
 -- BEGIN LOSS18
- union select 'PLACE',a.assessment_ref,c.review_unit_id from place_assessments a join object_positions z using(location_ref)
- join run_pc_facts x using(fact_id) join claim_calculations c using(run_id)
+ union select 'FACT',v.fact_version_id,c.review_unit_id from fact_versions v join fact_series f using(fact_id)
+ join object_positions z on z.location_ref=f.location_ref join run_object_dates x on x.fact_id=z.fact_id
+ join claim_calculations c on c.run_id=x.run_id
 -- END LOSS18
 --@end
  union select 'RETURN',x.return_id,r.review_unit_id from payment_return_lines x
@@ -8562,11 +8545,6 @@ create view claim.v_unrouted23 with (security_invoker=true) as
  union all select 'CLAUSE',coverage_clause_id from coverage_clauses
  union all select 'IDENTITY',identity_entry_id from identity_evidence
  union all select 'ENROLLMENT',enrollment_id from group_enrollments
---@if loss
--- BEGIN LOSS18
- union all select 'PLACE',assessment_ref from place_assessments
--- END LOSS18
---@end
  union all select 'COMPLETENESS',completeness_id from completeness_assessments
  union all select 'DEADLINE',deadline_id from claim_deadlines
  union all select 'RETURN',return_id from payment_returns
@@ -9576,6 +9554,10 @@ returns boolean language sql stable set search_path from current as $$
       and (m.encounter_type<>'VETERINARY' or claim.vet83(p_run,u.subject_id,i.incident_party_id,'F',v.fact_version_id))))
 --@end
    and (f.subject_id=u.subject_id or f.party_id=insured_person(u.review_unit_id)
+--@if loss
+    or exists(select from run_object_dates x join object_positions z using(fact_id)
+       where x.run_id=p_run and z.location_ref=f.location_ref)
+--@end
     or (exists(select from run_incidents j join incident_revisions rev using(revision_id)
       where j.run_id=p_run and rev.incident_id=i.incident_id)
      and (i.party_id=insured_person(u.review_unit_id)
@@ -9613,6 +9595,10 @@ begin
   and not evidence.usable(y.fact_version_id,d.run_id,run_day(d.run_id,'ASSESSMENT'),
     least(d.knowledge_at,d.decided_at),y.basis_role='CURRENT'))
  then raise exception 'Invalid, stale or unrelated decision fact'; end if;
+ if exists(select from v_run_document_inputs i where i.run_id=d.run_id
+   and not exists(select from decision_facts y where y.decision_id=new.decision_id
+    and y.basis_role='CURRENT' and y.fact_version_id=i.fact_version_id))
+ then raise exception 'Missing adoption of document input'; end if;
  -- Only an explicitly adopted death status can satisfy the product requirement.
  select case when count(*)=1 then (array_agg(i.incident_id))[1] end into incident_key
   from decision_facts y join fact_versions v using(fact_version_id)
@@ -9851,12 +9837,15 @@ create index fk80_065_calculation_segments_span_id on calculation_segments (span
 create index fk80_066_calculation_segments_coverage_term_id on calculation_segments (coverage_term_id);
 create index fk80_067_run_corrections_coverage_term_id on run_corrections (coverage_term_id);
 create index fk80_068_run_corrections_evidence_id on run_corrections (evidence_id);
+create index candidate_benefit on review_candidates(coverage_id,benefit_ref,subject_id);
+create index candidate_target on review_candidates(claim_id,subject_id);
+create index candidate_rule on review_candidates(rule_version_id);
+create index candidate_fact on review_candidates(fact_version_id);
 --@if medical
-create index fk80_069_review_candidates_coverage_id on review_candidates (coverage_id, benefit_ref);
-create index fk80_070_review_candidates_procedure_id on review_candidates (procedure_id);
-create index fk80_071_review_candidates_evidence_id on review_candidates (evidence_id);
-create index fk80_072_candidate_results_review_unit_id on candidate_results (review_unit_id);
+create index candidate_procedure on review_candidates(procedure_id);
+create index candidate_evidence on review_candidates(evidence_id);
 --@end
+create index candidate_unit on candidate_results(review_unit_id);
 create index fk80_073_rule_conclusions_evidence_id on rule_conclusions (evidence_id);
 create index fk80_074_decision_exceptions_evidence_id on decision_exceptions (evidence_id);
 create index fk80_075_limit_holds_evidence_id on limit_holds (evidence_id);
@@ -9990,9 +9979,6 @@ create index fk80_190_policy_relationships_evidence_id on policy_relationships (
 create index fk80_191_notice_routes_contact_id on notice_routes (contact_id);
 --@if loss
 create index fk80_192_location_addresses_contact_id on location_addresses (contact_id);
-create index fk80_193_place_assessments_location_ref on place_assessments (location_ref);
-create index fk80_194_place_assessments_evidence_id on place_assessments (evidence_id);
-create index fk80_195_run_place_assessments_assessment_ref on run_place_assessments (assessment_ref);
 --@end
 --@if medical
 create index fk80_196_procedure_encounters_session_id on procedure_encounters (session_id);
@@ -10215,10 +10201,8 @@ begin
  ('period_rights','K','APPEND','write7','iso7'),
  ('recovery_releases','K','APPEND','write7','iso7'),
  ('limit_bases','K','APPEND','write7','iso7'),
---@if medical
- ('review_candidates','O','APPEND','write7','iso7'),
- ('candidate_results','O','APPEND','write7','iso7'),
---@end
+ ('review_candidates','K','APPEND','write7','iso7'),
+ ('candidate_results','K','APPEND','write7','iso7'),
 --@if loss
  ('affected_parties','O','APPEND','write7','iso7'),
 --@end
@@ -10423,8 +10407,6 @@ begin
 --@if loss
  ('geographic_locations','O','APPEND','write18','iso18'),
  ('location_addresses','O','APPEND','write18','iso18'),
- ('place_assessments','O','APPEND','write18','iso18'),
- ('run_place_assessments','O','APPEND','write18','iso18'),
 --@end
  ('payment_returns','K','APPEND','write18','iso18'),
  ('payment_return_lines','K','APPEND','write18','iso18'),
@@ -10573,6 +10555,8 @@ begin
     'requirements',to_jsonb(r),'basis',to_jsonb(b),'amount',to_jsonb(m),
     'items',(select jsonb_agg(i order by line_no) from calculation_items i where run_id=k),
     'adjustments',(select jsonb_agg(a order by adjustment_no) from calculation_adjustments a where run_id=k),
+    'document_inputs',(select jsonb_agg(i order by entity_name collate "C",fact_version_id)
+       from v_run_document_inputs i where run_id=k),
     'facts',(select jsonb_agg(f order by change_id,used_on) from run_fact_changes f where run_id=k),
     'evidence',(select jsonb_agg(evidence_id order by evidence_id) from run_evidence where run_id=k),
     'expenses',(select jsonb_agg(e order by receipt_ref collate "C",line_no,split_no) from opt_api.run_expenses e where run_id=k),
@@ -10806,6 +10790,105 @@ create table product.rule_release_events (
   foreign key (evidence_id) references evidence.evidence_records (evidence_id) on delete restrict,
   check (event_kind in ('PUBLISH','WITHDRAW'))
 );
+
+-- Enumerate possible benefits, leaving eligibility to the adjudicator.
+create function adjudication.candidate_rules(p_claim uuid,p_day date,p_known timestamptz)
+returns table(coverage_id uuid,benefit_ref text,subject_id uuid,rule_version_id uuid)
+language sql stable set search_path=pg_catalog as $$
+ select s.coverage_id,s.benefit_ref,s.subject_id,r.rule_version_id
+ from claim.policy_claims c join claim.claim_targets t using(claim_id)
+ join policy.policy_coverages p using(policy_id)
+ join policy.benefit_subjects s using(coverage_id,subject_id)
+ join policy.coverage_benefits b using(coverage_id,benefit_ref)
+ join product.benefit_rules r using(product_ref,benefit_scheme,benefit_version,benefit_code)
+ join product.clause_versions v using(clause_version_id,clause_id)
+ join product.calculation_rule_versions g using(rule_version_id)
+ where c.claim_id=p_claim and g.valid_from<=p_day and (g.valid_until is null or p_day<g.valid_until)
+  and exists(select from policy.coverage_clauses l where l.coverage_id=s.coverage_id
+    and l.clause_version_id=r.clause_version_id and l.recorded_at<=p_known
+    and l.valid_from<=p_day and (l.valid_until is null or p_day<l.valid_until))
+  and exists(select from product.rule_release_events e where e.rule_version_id=r.rule_version_id
+    and e.event_kind='PUBLISH' and e.recorded_at<=p_known)
+  and not exists(select from product.rule_release_events e where e.rule_version_id=r.rule_version_id
+    and e.event_kind='WITHDRAW' and e.recorded_at<=p_known)
+$$;
+
+create function adjudication.fact_candidates(p_claim uuid,p_day date,p_known timestamptz)
+returns table(coverage_id uuid,benefit_ref text,subject_id uuid,rule_version_id uuid,fact_version_id uuid)
+language sql stable set search_path=pg_catalog as $$
+ select r.*,v.fact_version_id
+ from adjudication.candidate_rules(p_claim,p_day,p_known) r
+ join product.rule_fact_inputs q using(rule_version_id)
+ join evidence.fact_types t using(fact_scheme,fact_version,fact_code)
+ join evidence.fact_series f using(fact_type_id)
+ cross join lateral evidence.as_of(f.fact_id,p_day,p_known) v
+ left join claim.incident_parties i using(incident_party_id)
+ where f.subject_id=r.subject_id
+  or ((exists(select from policy.subject_parties s where s.subject_id=r.subject_id
+       and s.party_id=coalesce(i.party_id,f.party_id))
+     or exists(select from claim.claim_review_units u where u.claim_id=p_claim and u.subject_id=r.subject_id
+       and u.coverage_id=r.coverage_id and claim.insured_person(u.review_unit_id)=coalesce(i.party_id,f.party_id)))
+    and (i.incident_id is null or exists(select from claim.claim_review_units u
+        join claim.review_unit_incidents j using(review_unit_id)
+        where u.claim_id=p_claim and u.subject_id=r.subject_id and j.incident_id=i.incident_id)))
+--@if loss
+  or exists(select from property.object_positions z join adjudication.run_object_dates d using(fact_id)
+     join adjudication.claim_calculations a using(run_id) join claim.claim_review_units u using(review_unit_id)
+     where z.location_ref=f.location_ref and u.subject_id=r.subject_id and u.claim_id=p_claim
+       and a.knowledge_at<=p_known)
+--@end
+$$;
+
+create function adjudication.check_candidate() returns trigger language plpgsql set search_path=pg_catalog as $$
+declare c adjudication.review_candidates%rowtype;
+begin
+ if tg_table_name='review_candidates' then
+   new.identified_at:=claim.record_time79(new.identified_at);
+   c:=new;
+   if c.fact_version_id is not null then
+    if not exists(select from adjudication.fact_candidates(c.claim_id,c.basis_on,c.identified_at) a
+      where (a.coverage_id,a.benefit_ref,a.subject_id,a.rule_version_id,a.fact_version_id)
+           =(c.coverage_id,c.benefit_ref,c.subject_id,c.rule_version_id,c.fact_version_id))
+    then raise exception 'Unrelated or unavailable candidate fact'; end if;
+--@if medical
+   elsif not exists(select from adjudication.candidate_rules(c.claim_id,c.basis_on,c.identified_at) a
+       join claim.claim_review_units u on u.claim_id=c.claim_id and u.subject_id=a.subject_id
+       join claim.review_unit_incidents j using(review_unit_id)
+       join claim.incident_parties i using(incident_id) join medical.procedures p using(incident_party_id)
+       where (a.coverage_id,a.benefit_ref,a.subject_id,a.rule_version_id)
+           =(c.coverage_id,c.benefit_ref,c.subject_id,c.rule_version_id)
+        and p.procedure_id=c.procedure_id and p.performed_on<=c.basis_on
+        and i.party_id=claim.insured_person(u.review_unit_id))
+      or not exists(select from evidence.evidence_records e where e.evidence_id=c.evidence_id
+          and e.received_at<=c.identified_at)
+   then raise exception 'Unrelated or unavailable procedure';
+--@end
+   end if;
+ else
+   select * into strict c from adjudication.review_candidates where candidate_id=new.candidate_id;
+   if new.reviewed_at<c.identified_at or new.reviewed_at>clock_timestamp()
+      or exists(select from adjudication.candidate_results where candidate_id=c.candidate_id
+         and reviewed_at>=new.reviewed_at)
+   then raise exception 'Append candidate result in order'; end if;
+   if new.review_unit_id is not null and c.fact_version_id is not null and not exists(
+      select from adjudication.fact_candidates(c.claim_id,c.basis_on,new.reviewed_at) a
+       where (a.coverage_id,a.benefit_ref,a.subject_id,a.rule_version_id,a.fact_version_id)
+            =(c.coverage_id,c.benefit_ref,c.subject_id,c.rule_version_id,c.fact_version_id))
+   then raise exception 'Candidate fact no longer current'; end if;
+   if new.review_unit_id is not null and not exists(select from claim.claim_review_units u
+      where u.review_unit_id=new.review_unit_id and (u.claim_id,u.coverage_id,u.benefit_ref,u.subject_id)
+        =(c.claim_id,c.coverage_id,c.benefit_ref,c.subject_id))
+   then raise exception 'Unrelated review unit'; end if;
+ end if;
+ if (select state_code from claim.claim_events where claim_id=c.claim_id order by event_no desc limit 1)='CLOSED'
+ then raise exception 'Reopen claim'; end if;
+ return new;
+end;
+$$;
+create trigger check_candidate before insert on adjudication.review_candidates
+ for each row execute function adjudication.check_candidate();
+create trigger check_candidate before insert on adjudication.candidate_results
+ for each row execute function adjudication.check_candidate();
 
 create table product.rule_benefit_inputs (
   rule_version_id uuid not null,
@@ -12573,7 +12656,7 @@ begin
   if exists(select from jsonb_array_elements_text(pkg#>'{catalog.calculation_rule_versions,0,required_capabilities}') f
             where (f=any(claim.capabilities_v1())) is not true)
     or exists(select from jsonb_array_elements(coalesce(nullif(pkg->'catalog.rule_fact_inputs','null'),'[]')) f
-            where to_regclass(format('claim.%I','h_'||(f->>'entity_name'))) is null)
+            where f->>'fact_scheme' is null and to_regclass(format('claim.%I','h_'||(f->>'entity_name'))) is null)
   then raise exception 'Rule requires unavailable capability'; end if;
   is_benefit:=pkg->>'catalog.benefit_rules' is not null;
   if jsonb_array_length(pkg->'catalog.calculation_rule_versions') is distinct from 1

@@ -360,7 +360,7 @@ order by submitted_at desc, request_line_id;
 
 病理切片報告、診斷書及其他第三方文件均以 `fact_sources` 連到結構化事實。更正時沿用 `fact_id`，新增有來源的版本。不同機構的獨立意見可各自建立事實。以 `assessment_facts` 查明條款評估採信的是哪一版。
 
-同一判準可同時有不同意見。原認定經更正或撤銷後僅供追溯。病況演變的適用期間見 BR-29。每次理算在核定前寫 rule_conclusions，引用包含必要條件、任一符合、除外與判準結果的版本化評估紀錄。例外須先寫 decision_exceptions 並採用授權結果。資料庫查核結果一致性，授權權限與條款語義由規則服務驗證。候選手術重審沿用原鍵並追加 reviewed_at 及審查者，結案依截至當時的最新版本檢查。
+同一判準可同時有不同意見。原認定經更正或撤銷後僅供追溯。病況演變的適用期間見 BR-29。每次理算在核定前寫 rule_conclusions，引用包含必要條件、任一符合、除外與判準結果的版本化評估紀錄。例外須先寫 decision_exceptions 並採用授權結果。資料庫查核結果一致性，授權權限與條款語義由規則服務驗證。給付候選重審沿用原鍵並追加 reviewed_at 及審查者，結案依截至當時的最新版本檢查。
 
 ### BR-26　先建期限，再核定
 
@@ -424,7 +424,7 @@ B2 申訴改判時，新增 B2 認定與理算，沿用 B1，透過 prior_decisi
 
 **BR-61　[契約間關係](#fig-3r)。** 舊契約終止並轉換至新契約時，不能由兩張保單各自的附約反推轉換關係。policy_relationships 逐次追加，不改保單識別。v_related_policies25 為雙向歷史候選閉包，含自己、撤回及間接關聯，不推定保障有效。核賠按原方向與關係種類，以有效及登錄時間雙截止取末筆再判定 is_active。新舊有關係但無理賠案件，也要列入保障探索。聯絡與契約關係對應 OMG Communication Identity、Party Communication、Party Preference 及 Policy Relationship 的理賠用途。
 
-**BR-62　[地點與風險評估](#fig-9g)。** 標的事故時位於甲地，查勘報告卻屬乙地，只有外部地點字串無法核對。Geographic Location、Location Address 與 Place Assessment 分別由地點版本、郵遞端點及場所評估表示。區域可無門牌。先建上級，再掛地點與地址。run_place_assessments 必須引用同地點、同理算已採位置及已知證據。PLACE 按 assessment_ref 反查採用該位置的單元。地理區域邊界及國別地址細節由原件保存，不宣稱可無損匯出。
+**BR-62　[地點與風險評估](#fig-9g)。** 地點可無門牌。危險別以版本化事實類型表達，例如 HAZARD / 1 / FLOOD。地點版本、事實類型、查勘人及查勘時點共同識別一項意見。更正與撤回追加同系列版本。採信時透過 run_object_dates 核對事故時採用的 object_positions，並核對全部來源及知悉時間。更正依 FACT 和 fact_version_id 列出受影響單元。
 
 **BR-63　原始集合核對。** 每類由獨立來源輸出清單並簽署，依 UUID 與業務日升序，每組以小寫標準 UUID、@、業務日距 2000-01-01 的有號整數日差串接，組間用半形逗號。UTF-8 取 SHA-256 小寫十六進位。USED 必有非空集合，其他狀態的 expected_hash 留空。不得從待驗資料反向製造預期值。重算報告不得早於核賠封存，原件收件時間不得早於重算時刻。報告輸出一致仍須查實原決定與例外核准。
 
@@ -432,7 +432,9 @@ B2 申訴改判時，新增 B2 認定與理算，沿用 B1，透過 prior_decisi
 
 ### 原理算重現與跨項複查
 
-**BR-57　[規則需求](#fig-6r)與[理算清單](#fig-19r)。** 每個規則版本在首次理算前列明所有會讀取的現況類別，必含 claim_review_units。允許缺件須由商品規則明訂。先寫 run_evidence、run_fact_changes 及 run_fact_checks，再寫 run_archives，最後才可覆核或核賠。封存後不可追加理算輸入，另案例外核准沿用獨立決策歷程。每類逐一比對，USED 的摘要按確切版本與適用日配對計算。ABSENT 代表查無資料，EXCLUDED 代表查得但排除，均須理由及當時查核清單，清單逐筆列出來源、查詢範圍及排除依據。允許缺件僅容許記錄該狀態，能否給付仍依條款判斷。
+**BR-57　[規則需求](#fig-6r)與[理算清單](#fig-19r)。** 每個規則版本在首次理算前列明所有會讀取的現況類別，必含 claim_review_units。允許缺件須由商品規則明訂。先寫 run_evidence、run_fact_changes 及 run_fact_checks，再寫 run_archives，最後才可覆核或核賠。封存後不可追加理算輸入，另案例外核准沿用獨立決策歷程。歷程類別逐一比對，USED 的摘要按確切版本與適用日配對計算。ABSENT 代表查無資料，EXCLUDED 代表查得但排除，均須理由及當時查核清單，清單逐筆列出來源、查詢範圍及排除依據。允許缺件僅容許記錄該狀態，能否給付仍依條款判斷。
+
+文件事實在 rule_fact_inputs 以 @ 開頭的輸入名稱加上 fact_scheme、fact_version、fact_code 宣告。發布包只帶業務鍵，理賠端用本地事實定義驗證。採用 CURRENT 評估後，v_run_document_inputs 按輸入名稱列出相異 fact_version_id。各類按 UUID 排序、以逗號串接標準 UUID 文字，將 UTF-8 位元組的 SHA-256 十六進位摘要填入 run_fact_checks。封存時核對來源、適用日、知悉時間及集合，核賠時須以 CURRENT 採信每個輸入版本。評估結果與給付判準仍分開留存。
 
 住院規則聲明 ward_segments 時須列出所採事件群組就診及各採用就診在該業務日已知的完整病房區段。區段納入重現資料後，再按保障期間篩選計費部分。服務須獨立從原始證據產生預期清單，核對內容及歸屬。資料庫能阻擋漏類、集合不符及已列就診漏段，無法辨識規則與來源清單共同漏列的事實。
 
@@ -656,7 +658,7 @@ actor_id 是本人或機關，recipient_id 為相對人本人。代理時先登�
 |文件|`requirement_ref` 是單元內的請求序號，兩位權利人的同一種文件各有序號。共同需求影響所有採用者，個人需求只影響本人。兩人可同時齊備，同人同時點及共同範圍重送均拒絕。|
 |分配|`allocation_decision_id` 識別分配，`claim_decision_id` 引用核賠的 `decision_id`。首次 INITIAL。核賠鍵改變用 REASSESSMENT。原核賠下未付移轉 TRANSFER、未付失權重分 DISQUALIFICATION 逐筆配對。已付追收用 RECOVERY，其他更正用 CORRECTION。服務核對原因與原件。|
 |結算|先配置批次 UUID，在同一交易寫入所有明細，明細對主檔的外鍵延至提交檢查。再用獨立的 INSERT 寫入核准主檔，此時逐行重讀餘額，確認無在途款、分配最新且已封存。空批次、缺主檔或核准後補行均拒絕。之後另發指令，付款再驗最新批次與餘額。|
-|外鍵|移除 8 條已由非空複合鍵保障的直接引用，涉及審理單元、量表觀察、候選手術結果、逐期權利、付款指令行及追收釋放。候選手術一旦指派，須當下符合相同案件與給付項次。|
+|外鍵|審理單元、量表觀察、逐期權利、付款指令行及追收釋放保留非空複合鍵保障。給付候選保留案件標的及給付標的複合外鍵。處理結果引用候選鍵，指派時核對案件、保障、給付項次與標的。|
 
 **反證範圍**　下方 Python 3 範例對應[原條款案例](#accept13)，共 15 組及四個移轉、抵銷與更正情境。固定樣例核對公式與邊界，詳見各案例的原文、假設及人工判斷。條款服務仍須驗證適用對象、等待期、憑據、除外與時序。靜態驗算未連線資料庫，不能證明併發、觸發器執行或服務整合通過。
 
@@ -858,7 +860,7 @@ flowchart TD
 - 先建立 assessment_cases 和 benefit_eligibility_assessments。assessment_evidence 引用原件，assessment_facts 指向可機讀的事實版本。核定與拒賠均須逐判準、逐適用標的指定本次認定，可附歷史依據。
 - 核定前檢查選用的審理單元、判準、事故、人員、證據收件時點。服務核對判準版本的法律適用性、必要的事實種類、身分角色是否齊備及各判準如何共同影響結果。變更商品定義須另建保障版本，既有判準清單不得補改。
 - 跨案件以 policy_id、coverage_no、benefit_ref、承保對象及 occurrence_ref 識別契約審理單元。服務需跨批改維持穩定鍵，發生鍵涵蓋實際事件、請求權對象與契約週期。不同附約可共用事實。相同單位已有決定時，後件以 DUPLICATE 或 TRANSFERRED 分流，補件回原審理單元重審。不同代碼指向同一事實仍需來源比對。
-- review_candidates 由獨立的手術清冊與保障規則產生。每筆 candidate_results 須綁定同案同項審理單元或列排除理由。合併計算可多筆指向同一審理單元。清冊完整性及對象、事故、手術對應仍須由服務與原件核對。
+- 服務用 adjudication.fact_candidates 查出給付候選，將待查事實版本或醫療處置登錄在 review_candidates。每次 candidate_results 依 candidate_id 追加同案、同保障、同項及同標的的審理單元或排除理由。結案核對每個已登錄候選的最新結果。服務仍須核對來源清冊完整性。
 
 ### BR-23　逐項期限與遲延利息
 
@@ -2242,9 +2244,13 @@ erDiagram
   benefit_rules["benefit_rules　保險給付規則"]
   rule_fact_inputs["rule_fact_inputs　規則事實需求"] {
     uuid rule_version_id PK,FK "固定商品規則"
-    text entity_name PK "現況表名對應具型別歷程"
+    text entity_name PK "歷程類別或 @ 開頭的事實輸入名稱"
     boolean allow_absence  "允許記缺件或排除"
+    text fact_scheme FK "事實碼系"
+    text fact_version FK "事實版次"
+    text fact_code FK "事實代碼"
   }
+  fact_types |o..o{ rule_fact_inputs : "事實定義"
   benefit_rules ||--o{ rule_fact_inputs : "固定商品規則"
 ```
 
@@ -2563,29 +2569,13 @@ erDiagram
     text location_ref PK,FK "地點版本"
     uuid contact_id PK,FK "郵遞端點版本"
   }
-  place_assessments["place_assessments　場所風險評估"] {
-    uuid assessment_ref PK "評估版本鍵"
-    text location_ref FK "受評地點"
-    timestamptz assessed_at  "評估時刻"
-    text peril_scheme "代碼表識別"
-    text peril_version "代碼表版本"
-    text peril_code  "風險類別"
-    text result_scheme "代碼表識別"
-    text result_code  "風險結論"
-    uuid evidence_id FK "查勘來源版本"
-  }
-  run_place_assessments["run_place_assessments　理算採信場所評估"] {
-    uuid run_id PK,FK "理算鍵"
-    uuid fact_id PK,FK "採信位置事實"
-    uuid assessment_ref PK,FK "評估版本"
-  }
   geographic_locations |o..o{ geographic_locations : "上級區域版本"
   geographic_locations ||--o{ location_addresses : "地點版本"
   contact_points ||--o{ location_addresses : "郵遞端點版本"
-  geographic_locations ||..o{ place_assessments : "受評地點"
-  evidence_records ||..o{ place_assessments : "查勘來源版本"
-  place_assessments ||--o{ run_place_assessments : "評估版本"
-  run_pc_facts ||--o{ run_place_assessments : "理算鍵"
+  geographic_locations |o..o{ fact_series : "受評地點"
+  fact_series ||..o{ fact_versions : "查勘意見與更正"
+  fact_versions ||--o{ fact_sources : "佐證"
+  evidence_records ||--o{ fact_sources : "原件"
 ```
 
 <a id="fig-10"></a>
@@ -3310,6 +3300,7 @@ erDiagram
   fact_types ||..o{ fact_series : "事實定義"
   incident_parties |o..o{ fact_series : "事故關係人"
   parties |o..o{ fact_series : "當事人"
+  geographic_locations |o..o{ fact_series : "地點版本"
   insured_subjects |o..o{ fact_series : "承保標的"
   fact_series ||..o{ fact_versions : "更正或撤回"
   fact_versions ||--|{ fact_sources : "證據集合"
@@ -4399,22 +4390,25 @@ erDiagram
   evidence_records["evidence_records　來源憑據"]
   policy_claims["policy_claims　理賠案件"]
   procedures["procedures　手術及處置"]
-  review_candidates["review_candidates　候選手術"] {
-    uuid claim_id PK, FK "所屬案件"
-    uuid coverage_id PK, FK "承保項目鍵"
-    text benefit_ref PK, FK "給付項次"
-    uuid procedure_id PK, FK "待審手術"
-    uuid evidence_id FK "來源憑據鍵"
+  review_candidates["review_candidates　給付候選"] {
+    uuid candidate_id PK "候選鍵"
+    uuid claim_id FK "案件"
+    uuid coverage_id FK "承保項目"
+    text benefit_ref FK "給付項次"
+    uuid subject_id FK "標的"
+    uuid rule_version_id FK "商品規則"
+    date basis_on "業務日"
+    timestamptz identified_at "發現時間"
+    uuid fact_version_id FK "事實版本"
+    uuid procedure_id FK "醫療處置"
+    uuid evidence_id FK "處置憑據"
   }
-  candidate_results["candidate_results　候選手術處理結果"] {
-    uuid claim_id PK, FK "候選手術所屬案件"
-    uuid coverage_id PK, FK "承保項目鍵"
-    text benefit_ref PK, FK "給付項次"
-    uuid procedure_id PK, FK "定位原手術紀錄"
-    uuid review_unit_id FK "審理單元鍵"
+  candidate_results["candidate_results　給付候選處理結果"] {
+    uuid candidate_id PK,FK "候選鍵"
+    uuid review_unit_id FK "審理單元"
     text reason_code "排除原因碼"
-    timestamptz reviewed_at PK "區分重審並還原當時處理結果"
-    text reviewer_ref "誰處理這次審查"
+    timestamptz reviewed_at PK "處理時間"
+    text reviewer_ref "審查者"
   }
   run_reviews["run_reviews　理算覆核"] {
     uuid run_id PK, FK "理算版本鍵"
@@ -4439,12 +4433,14 @@ erDiagram
     text reason_code "改判後的原因碼"
     uuid evidence_id FK "來源憑據鍵"
   }
-  policy_claims ||--o{ review_candidates : "所屬案件"
-  procedures ||--o{ review_candidates : "待審手術"
-  evidence_records ||..o{ review_candidates : "來源憑據鍵"
-  coverage_benefits ||--o{ review_candidates : "保險給付項目複合鍵"
-  claim_review_units |o..o{ candidate_results : "審理單元鍵"
-  review_candidates ||--o{ candidate_results : "候選手術複合鍵"
+  claim_targets ||..o{ review_candidates : "案件標的"
+  benefit_subjects ||..o{ review_candidates : "給付標的"
+  benefit_rules ||..o{ review_candidates : "商品規則"
+  fact_versions |o..o{ review_candidates : "觸發事實"
+  procedures |o..o{ review_candidates : "醫療處置"
+  evidence_records |o..o{ review_candidates : "處置證據"
+  claim_review_units |o..o{ candidate_results : "審理單元"
+  review_candidates ||--o{ candidate_results : "歷次處理"
   claim_calculations ||--o{ run_reviews : "理算版本鍵"
   claim_calculations ||--o| rule_conclusions : "理算版本鍵"
   evidence_records ||..o{ rule_conclusions : "來源憑據鍵"
@@ -5574,8 +5570,6 @@ erDiagram
 |[`catastrophe_links`](#tbl-catastrophe_links)|巨災事故歸屬|9p|
 |[`geographic_locations`](#tbl-geographic_locations)|地理位置版本|9g|
 |[`location_addresses`](#tbl-location_addresses)|地點地址|9g|
-|[`place_assessments`](#tbl-place_assessments)|場所風險評估|9g|
-|[`run_place_assessments`](#tbl-run_place_assessments)|理算採信場所評估|9g|
 |[`benefit_occurrences`](#tbl-benefit_occurrences)|給付審理事由|10|
 |[`claim_review_units`](#tbl-claim_review_units)|理賠審理單元|10|
 |[`item_review_units`](#tbl-item_review_units)|請求與審理單元|10|
@@ -5736,8 +5730,8 @@ erDiagram
 |[`calculation_segments`](#tbl-calculation_segments)|理算期間明細|20b|
 |[`run_corrections`](#tbl-run_corrections)|理算採用更正|20b|
 |[`run_deductibles`](#tbl-run_deductibles)|自負額理算行|20d|
-|[`review_candidates`](#tbl-review_candidates)|候選手術|21|
-|[`candidate_results`](#tbl-candidate_results)|候選手術處理結果|21|
+|[`review_candidates`](#tbl-review_candidates)|給付候選|21|
+|[`candidate_results`](#tbl-candidate_results)|給付候選處理結果|21|
 |[`run_reviews`](#tbl-run_reviews)|理算覆核|21|
 |[`rule_conclusions`](#tbl-rule_conclusions)|規則建議結果|21|
 |[`decision_exceptions`](#tbl-decision_exceptions)|例外核准|21|
@@ -7260,8 +7254,11 @@ BR-57　按給付規則版本先定義所需的事實類別。
 |欄位|型別|必填|用途|參照|
 |---|---|---|---|---|
 |`rule_version_id`|`uuid`|是|固定商品規則|benefit_rules.rule_version_id|
-|`entity_name`|`text`|是|現況表名對應具型別歷程|—|
+|`entity_name`|`text`|是|歷程類別或 @ 開頭的事實輸入名稱|—|
 |`allow_absence`|`boolean`|是|允許記缺件或排除|—|
+|`fact_scheme`|`text`|文件事實必填|事實碼系|fact_types.fact_scheme|
+|`fact_version`|`text`|文件事實必填|事實版次|fact_types.fact_version|
+|`fact_code`|`text`|文件事實必填|事實代碼|fact_types.fact_code|
 
 <a id="dict-7"></a>
 
@@ -7812,36 +7809,6 @@ BR-62　地址與地理區域分離。地點版本可由多項標的共用。
 |---|---|---|---|---|
 |`location_ref`|`text`|是|地點版本|geographic_locations.location_ref|
 |`contact_id`|`uuid`|是|郵遞端點版本|contact_points.contact_id|
-
-<a id="tbl-place_assessments"></a>
-
-#### `place_assessments`　場所風險評估
-
-同一地點的不同風險及評估分列。 僅新增。候選鍵 (assessment_ref)。
-
-|欄位|型別|必填|用途與必要性|參照|
-|---|---|---|---|---|
-|`assessment_ref`|`uuid`|是|評估版本鍵|—|
-|`location_ref`|`text`|是|受評地點|geographic_locations.location_ref|
-|`assessed_at`|`timestamptz`|是|評估時刻|—|
-|`peril_scheme`|`text`|是|代碼表識別|界定碼值適用範圍|
-|`peril_version`|`text`|是|代碼表版本|區分相同碼值的不同版本|
-|`peril_code`|`text`|是|風險類別|—|
-|`result_scheme`|`text`|是|代碼表識別|界定碼值適用範圍|
-|`result_code`|`text`|是|風險結論|—|
-|`evidence_id`|`uuid`|是|查勘來源版本|evidence_records.evidence_id|
-
-<a id="tbl-run_place_assessments"></a>
-
-#### `run_place_assessments`　理算採信場所評估
-
-依採信位置事實指定該地點的評估版本。 僅新增。候選鍵 (run_id, fact_id, assessment_ref)。
-
-|欄位|型別|必填|用途與必要性|參照|
-|---|---|---|---|---|
-|`run_id`|`uuid`|是|理算鍵|run_pc_facts.run_id|
-|`fact_id`|`uuid`|是|採信位置事實|run_pc_facts.fact_id|
-|`assessment_ref`|`uuid`|是|評估版本|place_assessments.assessment_ref|
 
 <a id="dict-10"></a>
 
@@ -8849,7 +8816,7 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 #### `fact_series`　事實與對象
 
-主鍵 `(fact_id)`。fact_type_id 指向定義。incident_party_id、party_id、subject_id 恰選一個。啟用醫療後可用 care_encounter_id 連到同一事故關係人的就醫紀錄。
+主鍵 `(fact_id)`。fact_type_id 指向定義。incident_party_id、party_id、subject_id 及地點 location_ref 恰選一個。啟用財損後可填地點，須一併指定 assessor_ref（查勘人識別）與 assessed_at（查勘時點）。啟用醫療後可用 care_encounter_id 連到同一事故關係人的就醫紀錄。
 
 <a id="tbl-fact_versions"></a>
 
@@ -10478,31 +10445,34 @@ BR-37　按封存決定的有效版本計入扣抵，不重複儲存金額。
 
 <a id="tbl-review_candidates"></a>
 
-#### `review_candidates`　候選手術
+#### `review_candidates`　給付候選
 
-依事實清冊獨立列出的一項候選手術
+同一案、保障、項次、標的及規則下，同一事實版本或同一處置只登錄一次。處置與憑據限醫療模組成對使用，文件事實從 fact_sources 取全部來源。
 
 |欄位|型別|必填|必要性|
 |---|---|---|---|
+|`candidate_id`|uuid|是|候選鍵|
 |`claim_id`|uuid|是|所屬案件|
-|`coverage_id`|uuid|是|承保項目鍵|
-|`benefit_ref`|text|是|保障內給付項次|
-|`procedure_id`|uuid|是|待審手術|
-|`evidence_id`|uuid|是|憑據版本，保留原件來源|
+|`coverage_id`|uuid|是|承保項目|
+|`benefit_ref`|text|是|給付項次|
+|`subject_id`|uuid|是|案件與給付交集中的標的|
+|`rule_version_id`|uuid|是|已發布的規則版本|
+|`basis_on`|date|是|檢查適用日|
+|`identified_at`|timestamptz|是|登錄時點|
+|`fact_version_id`|uuid|條件|觸發查漏的事實版本|
+|`procedure_id`|uuid|條件|待審處置|
+|`evidence_id`|uuid|條件|處置憑據|
 
 <a id="tbl-candidate_results"></a>
 
-#### `candidate_results`　候選手術處理結果
+#### `candidate_results`　給付候選處理結果
 
-候選手術的一次排除或歸入紀錄
+給付候選的一次排除或歸入紀錄
 
 |欄位|型別|必填|必要性|
 |---|---|---|---|
-|`claim_id`|uuid|是|候選手術所屬案件|
-|`coverage_id`|uuid|是|承保項目鍵|
-|`benefit_ref`|text|是|保障內的項目|
-|`procedure_id`|uuid|是|定位原手術紀錄|
-|`review_unit_id`|uuid,|否|審理單元鍵|
+|`candidate_id`|uuid|是|對應給付候選|
+|`review_unit_id`|uuid|否|審理單元鍵|
 |`reason_code`|text|否|不建立審理單元時必填排除原因碼|
 |`reviewed_at`|timestamptz|是|區分重審並還原當時處理結果|
 |`reviewer_ref`|text|是|誰處理這次審查|
@@ -12284,7 +12254,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |表名|候選鍵|非主屬性|結論|
 |---|---|---|---|
-|[`rule_fact_inputs`](#tbl-rule_fact_inputs)　規則事實需求|(rule_version_id, entity_name)|allow_absence|上述相依下符合 3NF|
+|[`rule_fact_inputs`](#tbl-rule_fact_inputs)　規則事實需求|(rule_version_id, entity_name)|allow_absence, fact_scheme, fact_version, fact_code|上述相依下符合 3NF|
 
 <a id="nf-7"></a>
 
@@ -12363,8 +12333,6 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |---|---|---|---|
 |[`geographic_locations`](#tbl-geographic_locations)　地理位置版本|(location_ref)|kind, parent_ref|上述相依下符合 3NF|
 |[`location_addresses`](#tbl-location_addresses)　地點地址|(location_ref, contact_id)|無|上述相依下符合 3NF|
-|[`place_assessments`](#tbl-place_assessments)　場所風險評估|(assessment_ref)|location_ref, assessed_at, peril_scheme, peril_version, peril_code, result_scheme, result_code, evidence_id|上述相依下符合 3NF|
-|[`run_place_assessments`](#tbl-run_place_assessments)　理算採信場所評估|(run_id, fact_id, assessment_ref)|無|上述相依下符合 3NF|
 
 <a id="nf-10"></a>
 
@@ -12783,8 +12751,8 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |表名|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|`review_candidates`　候選手術|(claim_id,coverage_id,benefit_ref,procedure_id)|evidence_id|通過¹|
-|`candidate_results`　候選手術處理結果|(claim_id,coverage_id,benefit_ref,procedure_id,reviewed_at)|review_unit_id, reason_code, reviewer_ref|通過¹|
+|`review_candidates`　給付候選|(candidate_id)|案件、給付、標的、規則、日期及觸發來源|通過¹|
+|`candidate_results`　給付候選處理結果|(candidate_id,reviewed_at)|review_unit_id, reason_code, reviewer_ref|通過¹|
 |`run_reviews`　理算覆核|(run_id, step_no)|stage_code, actor_ref, reviewed_at, authority_ref, result_code|BR-18 符合|
 |`rule_conclusions`　規則建議結果|(run_id)|outcome, evidence_id, reason_code|通過¹|
 |`decision_exceptions`　例外核准|(run_id)|approved_code, authority_ref, exception_code, reason_code, evidence_id|通過¹|

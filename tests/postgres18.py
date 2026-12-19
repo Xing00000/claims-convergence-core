@@ -244,7 +244,6 @@ def other_coverage_cases(db, run, party, proof):
         db.execute("insert into party.organizations values(%s)", (insurer,))
         db.execute("""insert into product.benefit_types values
             ('ALT','1','TEST','alternate'),('CORE','2','TEST','revised')""")
-        db.execute("insert into adjudication.run_evidence values(%s,%s)", (run, proof))
         scope = """insert into adjudication.run_check_scopes
             values(%s,'OTHER',1,%s,%s,'CORE',%s,'TEST')"""
         with rejects(db, "foreign key", "23503"):
@@ -286,6 +285,7 @@ def money_cases(connect,name,db,checker,refs,registered=None):
             add('party.parties',"%s,'PERSON','test'",party)
             add('claim.policy_claims',"%s,uuidv7(),'USD'",case)
         add('claim.claim_review_units',"%s,%s,%s,%s,'B','O'",unit,case,cov,subject)
+        add('claim.fact_changes',"%s,'claim_review_units',null,'ASSERT',current_date,now(),'seed'",change)
         add('claim.h_claim_review_units',"%s,%s,%s,%s,%s,'B','O'",change,unit,case,cov,subject)
         add('policy.coverage_benefits',"%s,%s,'B','CORE','1','TEST'",clause,cov)
         add('policy.coverage_terms(coverage_term_id,coverage_id,valid_from,recorded_at,evidence_id)',
@@ -296,6 +296,9 @@ def money_cases(connect,name,db,checker,refs,registered=None):
                 k,unit,rule,proof,amount)
             if registered:
                 seed.execute('insert into claim.run_cover select %s,claim_id,contract_revision from claim.loss_cover where claim_id=%s',(k,case))
+            add('adjudication.run_evidence','%s,%s',k,proof)
+            add('adjudication.run_fact_checks',"""%s,'claim_review_units','USED',
+                encode(sha256(convert_to(%s::text||'@'||(current_date-date '2000-01-01')::text,'UTF8')),'hex'),null,%s""",k,change,proof)
             add('adjudication.run_fact_changes','%s,%s,current_date',k,change)
             add('adjudication.run_coverage_terms','%s,%s',k,term)
             add('adjudication.run_award_bases','%s,%s,%s',k,term,amount)

@@ -77,6 +77,8 @@ def publish(author, verifier, checker, sources, sinks, relay, proof):
             values(%s,'GRADE','FACT','PROPERTY',true),(%s,'UNITS','FACT',null,true)""", (rule, rule))
         for entity in ("claim_review_units", "review_unit_incidents"):
             author.execute("insert into catalog.rule_fact_inputs values(%s,%s,false)", (rule, entity))
+        author.execute("""insert into catalog.rule_fact_inputs
+            values(%s,'@area',false,'APPRAISAL','1','AREA')""",(rule,))
         author.execute("insert into rules.model_versions values(%s,'property','1','CORE-2')", (model,))
         author.execute("insert into rules.nodes values(%s,'gross')", (model,))
         author.execute("insert into rules.outputs values(%s,'PAYABLE','gross')", (model,))
@@ -373,6 +375,11 @@ def exercise(
     bank,
 ):
     arithmetic(db)
+    damage_type = one(db, """insert into evidence.fact_types
+        (fact_scheme,fact_version,fact_code,fact_name,result_kind,unit_scheme,unit_code,minimum)
+        values('APPRAISAL','1','AREA','公證受損面積','NUMBER','UCUM','m2',0) returning fact_type_id""")
+    db.execute("""insert into evidence.fact_source_types select %s,type_scheme,type_version,type_code
+        from evidence.evidence_records where evidence_id=%s""",(damage_type,proof))
     offer, clause, version = publish(author, verifier, checker, sources, sinks, relay, proof)
     book, issued, flood, a, b = originate(svc, reviewers, relay, offer, send, proof)
     delayed = []
@@ -418,11 +425,6 @@ def exercise(
         return key
 
     loss_ids = {}
-    damage_type = one(db, """insert into evidence.fact_types
-        (fact_scheme,fact_version,fact_code,fact_name,result_kind,unit_scheme,unit_code,minimum)
-        values('APPRAISAL','1','AREA','公證受損面積','NUMBER','UCUM','m2',0) returning fact_type_id""")
-    db.execute("""insert into evidence.fact_source_types select %s,type_scheme,type_version,type_code
-        from evidence.evidence_records where evidence_id=%s""",(damage_type,proof))
     damage = {}
 
     def event(day):
@@ -605,7 +607,18 @@ def exercise(
                 with rejects(db, "Missing or incorrect deductible"):
                     db.execute("insert into adjudication.calculation_items values(%s,8,'FAKE',1)", (k,))
                     archive()
+        check_area = """insert into adjudication.run_fact_checks values(%s,'@area','USED',
+            encode(sha256(convert_to(%s::text,'UTF8')),'hex'),null,%s)"""
+        if negative:
+            with rejects(db,"inconsistent fact inventory"):
+                archive()
+            with rejects(db,"inconsistent fact inventory"):
+                db.execute(check_area,(k,uuid4(),proof))
+                archive()
+        db.execute(check_area,(k,damage[unit],proof))
         packet = one(db, "select claim.envelope84('RUN',%s,%s)::text", k, Jsonb(header))
+        assert json.loads(packet)["document_inputs"] == [
+            {"run_id":str(k), "entity_name":"@area", "fact_version_id":str(damage[unit])}]
         if not denial:
             expected = json.loads(packet)["deductible"]
             assert expected["gross_minor"] == gross and expected["payable"] == net
@@ -638,7 +651,9 @@ def exercise(
                 "insert into property.loss_assessment_evidence values(%s,%s,%s)",
                 (decision, loss, proof),
             )
-            if adopted is not None:
+            if adopted is None:
+                adopted = one(conn,"select fact_version_id from adjudication.v_run_document_inputs where run_id=%s",k)
+            if adopted:
                 conn.execute("insert into adjudication.decision_facts values(%s,%s,'CURRENT')",
                              (decision,adopted))
             conn.execute(
@@ -707,10 +722,96 @@ def exercise(
             db.execute(link,(measure,other_patient,encounter))
         print("  veterinary source required and cross-incident fact rejected")
     old_b = open_case(replace(issued, coverage_id=flood), b, old_storm, day)
+    with db.transaction(force_rollback=True):
+        key = cid(old_a)
+        matches = db.execute("""select * from adjudication.fact_candidates(%s,%s,clock_timestamp())
+            where fact_version_id=%s""",(key,day,damage[old_a[0]])).fetchall()
+        assert matches == [(issued.coverage_id,'P',a,issued.rule_id,damage[old_a[0]])], matches
+        add = """insert into adjudication.review_candidates
+            (claim_id,coverage_id,benefit_ref,subject_id,rule_version_id,basis_on,fact_version_id)
+            values(%s,%s,'P',%s,%s,%s,%s) returning candidate_id"""
+        args = (key,issued.coverage_id,a,issued.rule_id,day)
+        with rejects(db,"Unrelated or unavailable candidate"):
+            one(db,add,*args,damage[old_b[0]])
+        candidate = one(db,add,*args,damage[old_a[0]])
+        with rejects(db,'duplicate key','23505'):
+            one(db,add,*args,damage[old_a[0]])
+        result = """insert into adjudication.candidate_results
+            values(%s,%s,%s,clock_timestamp(),'adjuster') returning reviewed_at"""
+        with rejects(db,'Unrelated review unit'):
+            one(db,result,candidate,old_b[0],None)
+        first = one(db,result,candidate,None,'INSUFFICIENT_EVIDENCE')
+        assert one(db,result,candidate,old_a[0],None)>first
+        with rejects(db,'Append candidate result'):
+            db.execute("insert into adjudication.candidate_results values(%s,null,'DUPLICATE',%s,'adjuster')",
+                       (candidate,first))
+        correction = uuid4()
+        db.execute("insert into evidence.fact_sources values(%s,%s)",(correction,proof))
+        db.execute("""insert into evidence.fact_versions
+            select %s,fact_id,effective_on,clock_timestamp(),'WITHDRAWN',null,null,null
+            from evidence.fact_versions where fact_version_id=%s""",(correction,damage[old_a[0]]))
+        with rejects(db,"Candidate fact no longer current"):
+            one(db,result,candidate,old_a[0],None)
+        print("  fact-driven candidate, wrong subject, duplicate, cross-claim and ordered review OK")
+    # The same source can support separate professional opinions. A correction
+    # of one opinion must never replace another site's or assessor's series.
+    with db.transaction(force_rollback=True):
+        db.execute("insert into property.geographic_locations values ('A','SITE',null),('B','SITE',null)")
+        hazard = one(db, """insert into evidence.fact_types
+            (fact_scheme,fact_version,fact_code,fact_name,result_kind,result_scheme,result_version)
+            values('HAZARD','1','FLOOD','淹水風險','CODE','EXPOSURE','1') returning fact_type_id""")
+        db.execute("""insert into evidence.fact_source_types select %s,type_scheme,type_version,type_code
+            from evidence.evidence_records where evidence_id=%s""",(hazard,proof))
+        entry = """insert into evidence.fact_series(fact_type_id,location_ref,assessor_ref,assessed_at)
+                   values(%s,%s,%s,now()) returning fact_id"""
+        site_a = one(db,entry,hazard,'A','expert-1')
+        with rejects(db,'duplicate key','23505'):
+            one(db,entry,hazard,'A','expert-1')
+        peer = one(db,entry,hazard,'A','expert-2')
+        site_b = one(db,entry,hazard,'B','expert-1')
+
+        def assess(series, code):
+            v = uuid4()
+            db.execute("insert into evidence.fact_sources values(%s,%s)",(v,proof))
+            db.execute("""insert into evidence.fact_versions values
+                (%s,%s,%s,clock_timestamp(),'ASSERTED',%s,null,null)""",(v,series,day,code))
+            return v
+
+        with rejects(db,'Invalid fact result'):
+            assess(site_a,'HIGH')
+        db.execute("""insert into evidence.fact_codes values
+            ('EXPOSURE','1','HIGH','高'),('EXPOSURE','1','LOW','低')""")
+        high, low, wrong = assess(site_a,'HIGH'), assess(peer,'LOW'), assess(site_b,'LOW')
+        pos, trial = uuid4(), uuid4()
+        db.execute("insert into claim.incident_windows values(%s,%s,null,'UTC')",(old_a[3],day))
+        db.execute("insert into evidence.pc_facts values(%s,clock_timestamp())",(pos,))
+        db.execute("insert into evidence.pc_fact_evidence values(%s,%s)",(pos,proof))
+        db.execute("""insert into property.object_positions
+            select %s,object_id,%s,'A' from policy.subject_properties where subject_id=%s""",(pos,day,a))
+        known = one(db,"""insert into adjudication.claim_calculations
+            values(%s,%s,%s,%s,clock_timestamp(),clock_timestamp(),%s,'engine',0)
+            returning knowledge_at""",trial,old_a[0],issued.rule_id,day,proof)
+        db.execute("insert into adjudication.run_evidence values(%s,%s)",(trial,proof))
+        db.execute("insert into adjudication.run_incidents values(%s,%s)",(trial,old_a[3]))
+        db.execute("insert into adjudication.run_pc_facts values(%s,%s)",(trial,pos))
+        db.execute("insert into adjudication.run_object_dates values(%s,%s,%s)",(trial,pos,old_a[3]))
+        check = 'select evidence.usable(%s,%s,%s,%s,true)'
+        assert one(db,check,high,trial,day,known) and one(db,check,low,trial,day,known)
+        assert not one(db,check,wrong,trial,day,known)
+        corrected = assess(site_a,'LOW')
+        later = one(db,'select clock_timestamp()')
+        assert one(db,check,high,trial,day,known) and not one(db,check,high,trial,day,later)
+        assert one(db,check,corrected,trial,day,later) and one(db,check,low,trial,day,later)
+        assert one(db,"""select exists(select from claim.v_impacted_units23
+            where kind='FACT' and event_id=%s and review_unit_id=%s)""",corrected,old_a[0])
+        db.execute("set constraints all immediate")
+        print("  location: unregistered code, duplicate opinion, wrong site, correction and impact OK")
     pending = run(old_a, 300000, 250000)
     approved_a = run(old_a, 300000, 250000)
     with rejects(db, "Invalid, stale or unrelated decision fact"):
         seal(approved_a, adopted=damage[old_b[0]])
+    with rejects(db,"Missing adoption"):
+        seal(approved_a,adopted=False)
     first_old = seal(approved_a, adopted=damage[old_a[0]])
     with db.transaction(force_rollback=True):
         old = damage[old_a[0]]

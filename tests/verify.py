@@ -113,7 +113,7 @@ for x in rules.splitlines():
  require(k not in checks and src in refs,k)
  checks[k]=(src,tests,b)
 feature=(D/'claims.feature').read_text(encoding='utf-8')
-require(hashlib.sha256(feature.encode()).hexdigest()=='23a9bb5b9357c40ba1d976d7e331744b6c7e3ff8670b68cec021fa751907b181','Gherkin 基準已變更，請先審查差異')
+require(hashlib.sha256(feature.encode()).hexdigest()=='dea63ee3f024a67743007f2684fcf6a61a9480d1cf69cec824207d4dd7f07500','Gherkin 基準已變更，請先審查差異')
 parsed=Parser().parse(feature);parsed['uri']='claims.feature'
 pickles=Compiler().compile(parsed)
 metadata={line+1: json.loads(row[4:]) for line,row in enumerate(feature.splitlines(),1) if row.startswith('  # {')}
