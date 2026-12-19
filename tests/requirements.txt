@@ -1,0 +1,3 @@
+gherkin-official==32.2.0
+pglast==8.9
+psycopg[binary]>=3.2,<4
