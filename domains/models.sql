@@ -29,11 +29,13 @@ create table rules.input_nodes (
 create table rules.benefit_inputs (
   model_id uuid not null,
   node_code text not null check (btrim(node_code) <> ''),
-  benefit_code text not null check (btrim(benefit_code) <> ''),
+  benefit_scheme text not null check (benefit_scheme ~ '^[^[:space:]]+$'),
+  benefit_version text not null check (benefit_version ~ '^[^[:space:]]+$'),
+  benefit_code text not null check (benefit_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
   provision_ref text not null check (btrim(provision_ref) <> ''),
-  primary key (model_id, node_code, benefit_code, provision_ref),
+  primary key (model_id, node_code, benefit_scheme, benefit_version, benefit_code, provision_ref),
   foreign key (model_id, node_code) references rules.input_nodes (model_id, node_code) on delete restrict,
-  foreign key (benefit_code) references product.benefit_types (benefit_code) on delete restrict
+  foreign key (benefit_scheme, benefit_version, benefit_code) references product.benefit_types (benefit_scheme, benefit_version, benefit_code) on delete restrict
 );
 
 create table rules.constants (

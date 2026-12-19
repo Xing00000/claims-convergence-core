@@ -87,7 +87,7 @@ def evaluate(db,mid,ctx,output='PAYABLE',active=(),permitted=(),path=()):
         x=checked(typ,ctx.get(src))
         if typ in ('ROWS','BENEFIT_ROWS'):
             require(len({checked('CODE',a['id']) for a in x})==len(x),'duplicate row')
-            if filters:x=[a for a in x if (a['benefit'],a['provision']) in filters]
+            if filters:x=[a for a in x if (a['benefit_scheme'],a['benefit_version'],a['benefit'],a['provision']) in filters]
             x=(n,x)
         cache[n]=x
     def val(n,current,scope):
@@ -152,7 +152,7 @@ def reject(fn):
     raise AssertionError('expected rejection')
 day=date(2026,1,10)
 history=[dict(id=str(i),year='Y',case_key=str(i)) for i in range(5)]
-paid=dict(id='t',day=day,benefit='INPATIENT',provision='8.3.9')
+paid=dict(id='t',day=day,benefit_scheme='CORE',benefit_version='1',benefit='INPATIENT',provision='8.3.9')
 def expenses(x):return [dict(id='1',day=day,self_paid=x)]
 base=dict(EXPENSES=expenses(20000),OTHER_PAYMENTS=[],HISTORY=history,POLICY_YEAR='Y',
           PROCEDURE_DAY=day,PAID_PROCEDURES=[],PLAN_CODE='P1')
@@ -162,6 +162,8 @@ assert op(EXPENSES=expenses(20000)+[dict(id='2',day=day-timedelta(days=1),self_p
 assert run('RATE',SURGERY='APPENDIX')==D('0.58')
 reject(lambda:op(PLAN_CODE='P3',PAID_PROCEDURES=[paid]))
 assert op(PAID_PROCEDURES=[paid])==0
+assert op(PAID_PROCEDURES=[paid|{'benefit_scheme':'OTHER'}])==5000
+assert op(PAID_PROCEDURES=[paid|{'benefit_version':'2'}])==5000
 assert op(PAID_PROCEDURES=[paid|{'day':day-timedelta(days=1)}])==5000
 assert op(PAID_PROCEDURES=[paid|{'provision':'8.3.7'}])==5000
 assert op(HISTORY=history+[dict(id='6',year='Y',case_key='6')])==0

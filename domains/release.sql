@@ -15,7 +15,7 @@ create trigger inbound_only before insert on product.rule_release_events
 create function claim.activate_v1(k uuid,v bigint,p jsonb) returns void language plpgsql
  set search_path=pg_catalog set timezone='UTC' set datestyle='ISO, YMD' as $$
 declare pkg jsonb:=p->'package'; tab text; key_name text; dest regclass; row_doc jsonb;
-        typed jsonb; present boolean; approval_key uuid; is_benefit boolean;
+        typed jsonb; present boolean; approval_key uuid; is_benefit boolean; benefit jsonb; code_key jsonb;
 begin
  if v not in (1,2) or (p->>'rule')::uuid is distinct from k
     or (p->>'event') is distinct from (case v when 1 then 'PUBLISH' else 'WITHDRAW' end)
@@ -42,6 +42,17 @@ begin
     or coalesce(jsonb_array_length(pkg->'models'),0)=0
     or jsonb_array_length(pkg->'catalog.benefit_rules') is distinct from 1)
   then raise exception 'Invalid benefit manifest'; end if;
+  -- A previously imported dictionary entry must not mask a mismatched release.
+  if is_benefit then
+   benefit:=pkg#>'{catalog.benefit_rules,0}';
+   code_key:=jsonb_build_object('benefit_scheme',benefit->'benefit_scheme',
+        'benefit_version',benefit->'benefit_version','benefit_code',benefit->'benefit_code');
+   if jsonb_array_length(pkg->'benefit_types') is distinct from 1
+     or (pkg#>'{benefit_types,0}' @> code_key) is not true
+     or pkg->'clause_benefits' is distinct from jsonb_build_array(
+          code_key || jsonb_build_object('clause_version_id',benefit->'clause_version_id'))
+   then raise exception 'Inconsistent benefit identity'; end if;
+  end if;
   -- The allowlist and destination relation names are local constants. Shared
   -- references may recur across releases only with identical typed contents.
   foreach tab in array array['benefit_types','clauses','clause_versions','clause_benefits',

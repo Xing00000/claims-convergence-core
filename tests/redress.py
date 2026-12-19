@@ -27,6 +27,8 @@ def request_payment(db, receiver, unit, decision, amount):
             "currency_code": "TWD",
             "requested_amount": Decimal(amount),
             "request_line_id": uuid4(),
+            "benefit_scheme": "CORE",
+            "benefit_version": "1",
             "benefit_code": "TEST",
             "component_code": "PRINCIPAL",
             "amount": Decimal(amount),

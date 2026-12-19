@@ -26,12 +26,12 @@ begin
  if src is null or session_user::text is distinct from 'claims_'||src||'_feed'
  then raise exception 'Wrong delivery identity'; end if;
  case src
-  when 'documents' then required:=array['source','reference','version','type','sha256'];
+  when 'documents' then required:=array['source','reference','version','type_scheme','type_version','type','sha256'];
   when 'policy_admin' then required:=array['policy','number','scope','coverage','component','product'];
   when 'directory' then required:=array['kind','name','effective_on','proof'];
   when 'clinical' then
    if to_regclass('medical.assessment_metrics') is null then raise exception 'No medical port'; end if;
-   required:=array['instrument','version','metric'];
+   required:=array['instrument_scheme','instrument','version','metric'];
   when 'registry' then
    if to_regclass('property.catastrophes') is null then raise exception 'No catastrophe port'; end if;
    required:=array[]::text[];
@@ -60,9 +60,9 @@ begin
  when 'documents' then
   if p->>'sha256' !~ '^[0-9a-f]{64}$' then raise exception 'Invalid document digest'; end if;
   insert into evidence.evidence_sources values(p->>'source',p->>'source') on conflict do nothing;
-  insert into evidence.evidence_types values(p->>'type',p->>'type') on conflict do nothing;
-  insert into evidence.evidence_records(evidence_id,source_code,source_ref,version_ref,type_code,received_at)
-   values(k,p->>'source',p->>'reference',p->>'version',p->>'type',clock_timestamp());
+  insert into evidence.evidence_types values(p->>'type_scheme',p->>'type_version',p->>'type',p->>'type') on conflict do nothing;
+  insert into evidence.evidence_records(evidence_id,source_code,source_ref,version_ref,type_scheme,type_version,type_code,received_at)
+   values(k,p->>'source',p->>'reference',p->>'version',p->>'type_scheme',p->>'type_version',p->>'type',clock_timestamp());
  when 'policy_admin' then
   insert into policy.policies(policy_id,policy_no) values((p->>'policy')::uuid,p->>'number')
    on conflict(policy_id) do nothing;
@@ -81,14 +81,14 @@ begin
     values('persons','ASSERT',(p->>'effective_on')::date,clock_timestamp(),session_user,'directory v1')
     returning change_id into subtype;
    insert into claim.change_sources values(subtype,(p->>'proof')::uuid);
-   insert into claim.h_persons values(subtype,k,null,null);
+   insert into claim.h_persons values(subtype,k,null,null,null);
   elsif v=1 then
    insert into party.organizations values(k);
   end if;
   set constraints party.person80, claim.complete22 immediate;
   set constraints party.person80, claim.complete22 deferred;
  when 'clinical' then
-  insert into medical.assessment_metrics values(p->>'instrument',p->>'version',p->>'metric');
+  insert into medical.assessment_metrics values(p->>'instrument_scheme',p->>'instrument',p->>'version',p->>'metric');
  when 'registry' then
   insert into property.catastrophes values(k);
  when 'catalog' then

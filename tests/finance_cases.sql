@@ -4,7 +4,7 @@ declare
  c uuid:=gen_random_uuid(); p uuid:=gen_random_uuid(); j uuid:=uuidv7(); k uuid;
 begin
  foreach k in array array[c,p] loop
-  insert into finance.payable_lines values(gen_random_uuid(),k,'DEATH','PRINCIPAL',100);
+  insert into finance.payable_lines values(gen_random_uuid(),k,'CORE','1','DEATH','PRINCIPAL',100);
   insert into finance.payables values(k,k::text,'TEST-PAYEE',clock_timestamp(),'TWD',100);
   insert into finance.payable_events(request_id,event_no,event_ref,state_code,actor_ref)
    values(k,1,'ACK/'||k,'ACCEPTED','intake');

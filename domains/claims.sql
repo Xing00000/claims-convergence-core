@@ -30,11 +30,13 @@ create table party.parties (
 create table party.persons (
  party_id uuid not null,
  birth_date date,
+ gender_scheme text check (gender_scheme ~ '^[^[:space:]]+$'),
+ check (num_nonnulls(gender_scheme, gender_code) in (0,2)),
  gender_code text,
  lock_version bigint not null default 1,
  primary key (party_id),
  foreign key (party_id) references parties (party_id) on delete restrict,
- check (btrim(gender_code) <> ''),
+ check (gender_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  check (lock_version >= 1)
 );
 
@@ -74,15 +76,16 @@ create table party.party_assignments (
  assignment_id uuid not null default uuidv7(),
  party_id uuid not null,
  unit_id uuid not null,
+ assignment_scheme text not null check (assignment_scheme ~ '^[^[:space:]]+$'),
  assignment_code text not null,
  valid_from date not null,
  recorded_at timestamptz not null,
  valid_until date,
  primary key (assignment_id),
- unique (party_id, unit_id, assignment_code, valid_from, recorded_at),
+ unique (party_id, unit_id, assignment_scheme, assignment_code, valid_from, recorded_at),
  foreign key (party_id) references persons (party_id) on delete restrict,
  foreign key (unit_id) references organization_units (unit_id) on delete restrict,
- check (btrim(assignment_code) <> ''),
+ check (assignment_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  check (valid_until is null or valid_until >= valid_from)
 );
 
@@ -97,11 +100,13 @@ create table evidence.evidence_sources (
 );
 
 create table evidence.evidence_types (
+ type_scheme text not null check (type_scheme ~ '^[^[:space:]]+$'),
+ type_version text not null check (type_version ~ '^[^[:space:]]+$'),
  type_code text not null,
  type_name text not null,
  lock_version bigint not null default 1,
- primary key (type_code),
- check (btrim(type_code) <> ''),
+ primary key (type_scheme, type_version, type_code),
+ check (type_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  check (btrim(type_name) <> ''),
  check (lock_version >= 1)
 );
@@ -111,18 +116,20 @@ create table evidence.evidence_records (
  source_code text not null,
  source_ref text not null,
  version_ref text not null,
+ type_scheme text not null check (type_scheme ~ '^[^[:space:]]+$'),
+ type_version text not null check (type_version ~ '^[^[:space:]]+$'),
  type_code text not null,
  issuer_party_id uuid,
  received_at timestamptz not null,
  primary key (evidence_id),
  unique (source_code, source_ref, version_ref),
  foreign key (source_code) references evidence_sources (source_code) on delete restrict,
- foreign key (type_code) references evidence_types (type_code) on delete restrict,
+ foreign key (type_scheme, type_version, type_code) references evidence_types (type_scheme, type_version, type_code) on delete restrict,
  foreign key (issuer_party_id) references parties (party_id) on delete restrict,
  check (btrim(source_code) <> ''),
  check (btrim(source_ref) <> ''),
  check (btrim(version_ref) <> ''),
- check (btrim(type_code) <> '')
+ check (type_code ~ '^[^[:space:]](.*[^[:space:]])?$')
 );
 
 create table claim.identity_evidence (
@@ -133,6 +140,8 @@ create table claim.identity_evidence (
  identifier_scheme text not null,
  identifier_value text not null,
  birth_date date,
+ gender_scheme text check (gender_scheme ~ '^[^[:space:]]+$'),
+ check (num_nonnulls(gender_scheme, gender_code) in (0,2)),
  gender_code text,
  primary key (identity_entry_id),
  unique (evidence_id, entry_no),
@@ -141,7 +150,7 @@ create table claim.identity_evidence (
  check (btrim(party_kind) <> ''),
  check (btrim(identifier_scheme) <> ''),
  check (btrim(identifier_value) <> ''),
- check (btrim(gender_code) <> ''),
+ check (gender_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  check (party_kind in ('PERSON','ORG')),
  check (party_kind = 'PERSON' or (birth_date is null and gender_code is null))
 );
@@ -179,11 +188,12 @@ create table policy.policies (
 create table policy.policy_roles (
  policy_id uuid not null,
  party_id uuid not null,
- role_code text not null check (btrim(role_code)<>''),
+ role_scheme text not null check (role_scheme ~ '^[^[:space:]]+$'),
+ role_code text not null check (role_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  effective_on date not null,
  recorded_at timestamptz not null,
  is_active boolean not null,
- primary key (policy_id,party_id,role_code,effective_on,recorded_at),
+ primary key (policy_id,party_id,role_scheme, role_code,effective_on,recorded_at),
  foreign key (policy_id) references policies (policy_id),
  foreign key (party_id) references parties (party_id)
 );
@@ -308,19 +318,22 @@ create table policy.coverage_effectivity (
 );
 
 create table product.benefit_types (
+ benefit_scheme text not null check (benefit_scheme ~ '^[^[:space:]]+$'),
+ benefit_version text not null check (benefit_version ~ '^[^[:space:]]+$'),
  benefit_code text not null,
  benefit_name text not null,
- primary key (benefit_code),
- check (btrim(benefit_code) <> ''),
+ primary key (benefit_scheme, benefit_version, benefit_code),
+ check (benefit_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  check (btrim(benefit_name) <> '')
 );
 
 create table product.clauses (
  clause_id uuid not null default uuidv7(),
- clause_code text not null check (btrim(clause_code)<>''),
+ clause_scheme text not null check (clause_scheme ~ '^[^[:space:]]+$'),
+ clause_code text not null check (clause_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  clause_name text not null check (btrim(clause_name)<>''),
  primary key (clause_id),
- unique (clause_code)
+ unique (clause_scheme, clause_code)
 );
 
 create table policy.coverage_benefits (
@@ -328,13 +341,15 @@ create table policy.coverage_benefits (
  foreign key (clause_id) references clauses (clause_id),
  coverage_id uuid not null,
  benefit_ref text not null,
+ benefit_scheme text not null check (benefit_scheme ~ '^[^[:space:]]+$'),
+ benefit_version text not null check (benefit_version ~ '^[^[:space:]]+$'),
  benefit_code text not null,
  expense_pool text,
  primary key (coverage_id, benefit_ref),
  foreign key (coverage_id) references policy_coverages (coverage_id) on delete restrict,
- foreign key (benefit_code) references benefit_types (benefit_code) on delete restrict,
+ foreign key (benefit_scheme, benefit_version, benefit_code) references benefit_types (benefit_scheme, benefit_version, benefit_code) on delete restrict,
  check (btrim(benefit_ref) <> ''),
- check (btrim(benefit_code) <> ''),
+ check (benefit_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  check (btrim(expense_pool) <> '')
 );
 
@@ -372,10 +387,12 @@ create table product.clause_versions (
 
 create table product.clause_benefits (
  clause_version_id uuid not null,
+ benefit_scheme text not null check (benefit_scheme ~ '^[^[:space:]]+$'),
+ benefit_version text not null check (benefit_version ~ '^[^[:space:]]+$'),
  benefit_code text not null,
- primary key (clause_version_id,benefit_code),
+ primary key (clause_version_id,benefit_scheme, benefit_version, benefit_code),
  foreign key (clause_version_id) references clause_versions (clause_version_id),
- foreign key (benefit_code) references benefit_types (benefit_code)
+ foreign key (benefit_scheme, benefit_version, benefit_code) references benefit_types (benefit_scheme, benefit_version, benefit_code)
 );
 
 create table policy.coverage_clauses (
@@ -475,7 +492,8 @@ create table policy.contract_value_records (
  as_of_on date not null,
  recorded_at timestamptz not null,
  quantity numeric(28,10) not null check (quantity<>'NaN'::numeric),
- unit_code text not null check (btrim(unit_code)<>''),
+ unit_scheme text not null check (unit_scheme ~ '^[^[:space:]]+$'),
+ unit_code text not null check (unit_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  evidence_id uuid not null,
  primary key (value_id),
  foreign key (coverage_id) references policy_coverages (coverage_id),
@@ -498,9 +516,10 @@ create table policy.coverage_subject_effectivity (
 
 create table product.benefit_plans (
  plan_id uuid not null default uuidv7(),
- plan_code text not null check (btrim(plan_code)<>''),
+ plan_scheme text not null check (plan_scheme ~ '^[^[:space:]]+$'),
+ plan_code text not null check (plan_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  primary key (plan_id),
- unique (plan_code)
+ unique (plan_scheme, plan_code)
 );
 
 create table product.benefit_plan_versions (
@@ -519,7 +538,8 @@ create table product.plan_benefit_terms (
  scope_code text not null check (btrim(scope_code)<>''),
  term_code text not null check (btrim(term_code)<>''),
  quantity numeric(28,10) not null check (quantity<>'NaN'::numeric),
- unit_code text not null check (btrim(unit_code)<>''),
+ unit_scheme text not null check (unit_scheme ~ '^[^[:space:]]+$'),
+ unit_code text not null check (unit_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  primary key (plan_version_id,scope_code,term_code),
  foreign key (plan_version_id) references benefit_plan_versions (plan_version_id),
  check (quantity>=0)
@@ -581,6 +601,7 @@ create table policy.plan_benefits (
 
 create table product.calculation_rule_versions (
  rule_version_id uuid not null default uuidv7(),
+ rule_scheme text not null check (rule_scheme ~ '^[^[:space:]]+$'),
  rule_code text not null,
  version_code text not null,
  valid_from date not null,
@@ -588,8 +609,8 @@ create table product.calculation_rule_versions (
  recorded_at timestamptz not null,
  artifact_ref text not null,
  primary key (rule_version_id),
- unique (rule_code, version_code),
- check (btrim(rule_code) <> ''),
+ unique (rule_scheme, rule_code, version_code),
+ check (rule_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  check (btrim(version_code) <> ''),
  check (btrim(artifact_ref) <> ''),
  check (artifact_ref ~ '^sha256:[0-9a-f]{64}$'),
@@ -606,11 +627,13 @@ create table product.benefit_rules (
  rule_version_id uuid not null,
  product_ref text not null check (btrim(product_ref)<>''),
  clause_version_id uuid not null,
+ benefit_scheme text not null check (benefit_scheme ~ '^[^[:space:]]+$'),
+ benefit_version text not null check (benefit_version ~ '^[^[:space:]]+$'),
  benefit_code text not null,
  expense_limited boolean not null,
  primary key (rule_version_id),
  foreign key (rule_version_id) references calculation_rule_versions (rule_version_id),
- foreign key (clause_version_id,benefit_code) references clause_benefits (clause_version_id,benefit_code)
+ foreign key (clause_version_id,benefit_scheme, benefit_version, benefit_code) references clause_benefits (clause_version_id,benefit_scheme, benefit_version, benefit_code)
 );
 
 create table product.rule_modifiers (
@@ -709,22 +732,26 @@ create table claim.claim_submissions (
 create table claim.submission_items (
  item_id uuid not null default uuidv7(),
  submission_id uuid not null,
+ request_scheme text check (request_scheme ~ '^[^[:space:]]+$'),
+ request_version text check (request_version ~ '^[^[:space:]]+$'),
+ check (num_nonnulls(request_scheme, request_version, request_code) in (0,3)),
  request_code text,
  lock_version bigint not null default 1,
  primary key (item_id),
  foreign key (submission_id) references claim_submissions (submission_id) on delete restrict,
- check (btrim(request_code) <> ''),
+ check (request_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  check (lock_version >= 1)
 );
 
 create table claim.item_parties (
  item_id uuid not null,
  party_id uuid not null,
+ role_scheme text not null check (role_scheme ~ '^[^[:space:]]+$'),
  role_code text not null,
- primary key (item_id, party_id, role_code),
+ primary key (item_id, party_id, role_scheme, role_code),
  foreign key (item_id) references submission_items (item_id) on delete restrict,
  foreign key (party_id) references parties (party_id) on delete restrict,
- check (btrim(role_code) <> '')
+ check (role_code ~ '^[^[:space:]](.*[^[:space:]])?$')
 );
 
 create table claim.item_evidence (
@@ -856,18 +883,21 @@ create table claim.incident_parties (
 
 create table claim.incident_roles (
  incident_party_id uuid not null,
+ role_scheme text not null check (role_scheme ~ '^[^[:space:]]+$'),
  role_code text not null,
- primary key (incident_party_id, role_code),
+ primary key (incident_party_id, role_scheme, role_code),
  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
- check (btrim(role_code) <> '')
+ check (role_code ~ '^[^[:space:]](.*[^[:space:]])?$')
 );
 
 create table claim.incident_categories (
  incident_id uuid not null,
+ category_scheme text not null check (category_scheme ~ '^[^[:space:]]+$'),
+ category_version text not null check (category_version ~ '^[^[:space:]]+$'),
  category_code text not null,
- primary key (incident_id, category_code),
+ primary key (incident_id, category_scheme, category_version, category_code),
  foreign key (incident_id) references incidents (incident_id) on delete restrict,
- check (btrim(category_code) <> '')
+ check (category_code ~ '^[^[:space:]](.*[^[:space:]])?$')
 );
 
 
@@ -900,10 +930,12 @@ create table claim.incident_revisions (
 
 create table claim.revision_causes (
  revision_id uuid not null,
+ cause_scheme text not null check (cause_scheme ~ '^[^[:space:]]+$'),
+ cause_version text not null check (cause_version ~ '^[^[:space:]]+$'),
  cause_code text not null,
- primary key (revision_id, cause_code),
+ primary key (revision_id, cause_scheme, cause_version, cause_code),
  foreign key (revision_id) references incident_revisions (revision_id) on delete restrict,
- check (btrim(cause_code) <> '')
+ check (cause_code ~ '^[^[:space:]](.*[^[:space:]])?$')
 );
 
 create table claim.revision_evidence (
@@ -993,14 +1025,15 @@ create table claim.benefit_due_events (
 
 create table claim.claim_unit_assignments (
  claim_id uuid not null,
+ duty_scheme text not null check (duty_scheme ~ '^[^[:space:]]+$'),
  duty_code text not null,
  effective_at timestamptz not null,
  recorded_at timestamptz not null,
  unit_id uuid,
- primary key (claim_id, duty_code, effective_at, recorded_at),
+ primary key (claim_id, duty_scheme, duty_code, effective_at, recorded_at),
  foreign key (claim_id) references policy_claims (claim_id) on delete restrict,
  foreign key (unit_id) references organization_units (unit_id) on delete restrict,
- check (btrim(duty_code) <> '')
+ check (duty_code ~ '^[^[:space:]](.*[^[:space:]])?$')
 );
 
 create table claim.review_unit_events (
@@ -1144,10 +1177,12 @@ create table claim.deadline_evidence (
 --@if reserves
 -- @module reserves
 create table claim.reserve_categories (
+ category_scheme text not null check (category_scheme ~ '^[^[:space:]]+$'),
+ category_version text not null check (category_version ~ '^[^[:space:]]+$'),
  category_code text not null,
  cost_type text not null,
- primary key (category_code),
- check (btrim(category_code) <> ''),
+ primary key (category_scheme, category_version, category_code),
+ check (category_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  check (btrim(cost_type) <> ''),
  check (cost_type in ('INDEMNITY','EXPENSE'))
 );
@@ -1155,12 +1190,14 @@ create table claim.reserve_categories (
 create table claim.claim_reserve_lines (
  reserve_line_id uuid not null default uuidv7(),
  review_unit_id uuid not null,
+ category_scheme text not null check (category_scheme ~ '^[^[:space:]]+$'),
+ category_version text not null check (category_version ~ '^[^[:space:]]+$'),
  category_code text not null,
  primary key (reserve_line_id),
- unique (review_unit_id, category_code),
+ unique (review_unit_id, category_scheme, category_version, category_code),
  foreign key (review_unit_id) references claim_review_units (review_unit_id) on delete restrict,
- foreign key (category_code) references reserve_categories (category_code) on delete restrict,
- check (btrim(category_code) <> '')
+ foreign key (category_scheme, category_version, category_code) references reserve_categories (category_scheme, category_version, category_code) on delete restrict,
+ check (category_code ~ '^[^[:space:]](.*[^[:space:]])?$')
 );
 -- @module reserves
 create table claim.reserve_movements (
@@ -1269,11 +1306,13 @@ create table medical.ward_segments (
  encounter_id uuid not null,
  started_at timestamptz not null,
  ended_at timestamptz,
+ ward_scheme text not null check (ward_scheme ~ '^[^[:space:]]+$'),
+ ward_version text not null check (ward_version ~ '^[^[:space:]]+$'),
  ward_code text not null,
  lock_version bigint not null default 1,
  primary key (encounter_id, started_at),
  foreign key (encounter_id) references medical_encounters (encounter_id) on delete restrict,
- check (btrim(ward_code) <> ''),
+ check (ward_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  check (ended_at > started_at),
  check (lock_version >= 1)
 );
@@ -1288,22 +1327,26 @@ create table medical.item_stays (
 -- @module medical
 create table medical.diagnoses (
  incident_party_id uuid not null,
+ diagnosis_scheme text not null check (diagnosis_scheme ~ '^[^[:space:]]+$'),
+ diagnosis_version text not null check (diagnosis_version ~ '^[^[:space:]]+$'),
  diagnosis_code text not null,
  confirmed_on date not null,
- primary key (incident_party_id, diagnosis_code, confirmed_on),
+ primary key (incident_party_id, diagnosis_scheme, diagnosis_version, diagnosis_code, confirmed_on),
  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
- check (btrim(diagnosis_code) <> '')
+ check (diagnosis_code ~ '^[^[:space:]](.*[^[:space:]])?$')
 );
 -- @module medical
 create table medical.diagnosis_evidence (
  incident_party_id uuid not null,
+ diagnosis_scheme text not null check (diagnosis_scheme ~ '^[^[:space:]]+$'),
+ diagnosis_version text not null check (diagnosis_version ~ '^[^[:space:]]+$'),
  diagnosis_code text not null,
  confirmed_on date not null,
  evidence_id uuid not null,
- primary key (incident_party_id, diagnosis_code, confirmed_on, evidence_id),
+ primary key (incident_party_id, diagnosis_scheme, diagnosis_version, diagnosis_code, confirmed_on, evidence_id),
  foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
- foreign key (incident_party_id, diagnosis_code, confirmed_on) references diagnoses (incident_party_id, diagnosis_code, confirmed_on) on delete restrict,
- check (btrim(diagnosis_code) <> '')
+ foreign key (incident_party_id, diagnosis_scheme, diagnosis_version, diagnosis_code, confirmed_on) references diagnoses (incident_party_id, diagnosis_scheme, diagnosis_version, diagnosis_code, confirmed_on) on delete restrict,
+ check (diagnosis_code ~ '^[^[:space:]](.*[^[:space:]])?$')
 );
 -- @module medical
 create table medical.diagnosis_versions (
@@ -1311,13 +1354,15 @@ create table medical.diagnosis_versions (
  fact_version_id uuid not null default uuidv7(),
  fact_ref text not null check (btrim(fact_ref)<>''),
  incident_party_id uuid not null,
+ diagnosis_scheme text not null check (diagnosis_scheme ~ '^[^[:space:]]+$'),
+ diagnosis_version text not null check (diagnosis_version ~ '^[^[:space:]]+$'),
  diagnosis_code text not null,
  confirmed_on date not null,
  recorded_at timestamptz not null,
  state_code text not null check (state_code in ('ASSERTED','WITHDRAWN')),
  primary key (fact_version_id),
  unique (fact_ref,recorded_at),
- foreign key (incident_party_id,diagnosis_code,confirmed_on) references diagnoses (incident_party_id,diagnosis_code,confirmed_on) on delete restrict
+ foreign key (incident_party_id,diagnosis_scheme, diagnosis_version, diagnosis_code,confirmed_on) references diagnoses (incident_party_id,diagnosis_scheme, diagnosis_version, diagnosis_code,confirmed_on) on delete restrict
 );
 -- @module medical
 create table medical.diagnosis_sources (
@@ -1331,12 +1376,14 @@ create table medical.diagnosis_sources (
 create table medical.procedures (
  procedure_id uuid not null default uuidv7(),
  incident_party_id uuid not null,
+ procedure_scheme text not null check (procedure_scheme ~ '^[^[:space:]]+$'),
+ procedure_version text not null check (procedure_version ~ '^[^[:space:]]+$'),
  procedure_code text not null,
  performed_on date not null,
  lock_version bigint not null default 1,
  primary key (procedure_id),
  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict,
- check (btrim(procedure_code) <> ''),
+ check (procedure_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  check (lock_version >= 1)
 );
 -- @module medical
@@ -1352,26 +1399,28 @@ create table medical.assessments (
 );
 -- @module medical
 create table medical.assessment_metrics (
+ instrument_scheme text not null check (instrument_scheme ~ '^[^[:space:]]+$'),
  instrument_code text not null,
  version_code text not null,
  metric_code text not null,
- primary key (instrument_code, version_code, metric_code),
- check (btrim(instrument_code) <> ''),
+ primary key (instrument_scheme, instrument_code, version_code, metric_code),
+ check (instrument_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  check (btrim(version_code) <> ''),
  check (btrim(metric_code) <> '')
 );
 -- @module medical
 create table medical.assessment_results (
  assessment_id uuid not null,
+ instrument_scheme text not null check (instrument_scheme ~ '^[^[:space:]]+$'),
  instrument_code text not null,
  version_code text not null,
  metric_code text not null,
  measured_value numeric(16,6) not null,
  lock_version bigint not null default 1,
- primary key (assessment_id, instrument_code, version_code, metric_code),
+ primary key (assessment_id, instrument_scheme, instrument_code, version_code, metric_code),
  foreign key (assessment_id) references assessments (assessment_id) on delete restrict,
- foreign key (instrument_code, version_code, metric_code) references assessment_metrics (instrument_code, version_code, metric_code) on delete restrict,
- check (btrim(instrument_code) <> ''),
+ foreign key (instrument_scheme, instrument_code, version_code, metric_code) references assessment_metrics (instrument_scheme, instrument_code, version_code, metric_code) on delete restrict,
+ check (instrument_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  check (btrim(version_code) <> ''),
  check (btrim(metric_code) <> ''),
  check (measured_value <> 'NaN'::numeric),
@@ -1422,13 +1471,15 @@ create table evidence.expense_documents (
 create table evidence.expense_lines (
  receipt_ref text not null,
  line_no integer not null,
+ expense_scheme text not null check (expense_scheme ~ '^[^[:space:]]+$'),
+ expense_version text not null check (expense_version ~ '^[^[:space:]]+$'),
  expense_code text not null,
  line_amount numeric(22,4) not null,
  lock_version bigint not null default 1,
  primary key (receipt_ref, line_no),
  foreign key (receipt_ref) references expense_documents (receipt_ref) on delete restrict,
  check (btrim(receipt_ref) <> ''),
- check (btrim(expense_code) <> ''),
+ check (expense_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  check (line_amount <> 'NaN'::numeric),
  check (line_no > 0),
  check (line_amount >= 0),
@@ -1583,12 +1634,13 @@ create table adjudication.assessment_procedures (
 create table adjudication.assessment_observations (
  determination_id uuid not null,
  assessment_id uuid not null,
- instrument_code text not null check (btrim(instrument_code) <> ''),
+ instrument_scheme text not null check (instrument_scheme ~ '^[^[:space:]]+$'),
+ instrument_code text not null check (instrument_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  version_code text not null check (btrim(version_code) <> ''),
  metric_code text not null check (btrim(metric_code) <> ''),
- primary key (determination_id,assessment_id,instrument_code,version_code,metric_code),
+ primary key (determination_id,assessment_id,instrument_scheme, instrument_code,version_code,metric_code),
  foreign key (determination_id) references benefit_eligibility_assessments (determination_id) on delete restrict,
- foreign key (assessment_id,instrument_code,version_code,metric_code) references assessment_results (assessment_id,instrument_code,version_code,metric_code) on delete restrict
+ foreign key (assessment_id,instrument_scheme, instrument_code,version_code,metric_code) references assessment_results (assessment_id,instrument_scheme, instrument_code,version_code,metric_code) on delete restrict
 );
 --@end
 
@@ -2226,12 +2278,14 @@ create table adjudication.decision_causes (
  check (finding_code in ('PROXIMATE','CONTRIBUTING','EXCLUDED','NOT_ADOPTED')),
  decision_id uuid not null,
  revision_id uuid not null,
+ cause_scheme text not null check (cause_scheme ~ '^[^[:space:]]+$'),
+ cause_version text not null check (cause_version ~ '^[^[:space:]]+$'),
  cause_code text not null,
  finding_code text not null,
- primary key (decision_id, revision_id, cause_code),
+ primary key (decision_id, revision_id, cause_scheme, cause_version, cause_code),
  foreign key (decision_id) references claim_decisions (decision_id) on delete restrict,
- foreign key (revision_id, cause_code) references revision_causes (revision_id, cause_code) on delete restrict,
- check (btrim(cause_code) <> ''),
+ foreign key (revision_id, cause_scheme, cause_version, cause_code) references revision_causes (revision_id, cause_scheme, cause_version, cause_code) on delete restrict,
+ check (cause_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  check (btrim(finding_code) <> '')
 );
 
@@ -2635,7 +2689,8 @@ create table settlement.interest_suspensions (
  calculation_id uuid not null,
  from_on date not null,
  until_on date not null,
- reason_code text not null check (btrim(reason_code) <> ''),
+ reason_scheme text not null check (reason_scheme ~ '^[^[:space:]]+$'),
+ reason_code text not null check (reason_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  evidence_id uuid not null,
  primary key (calculation_id,from_on),
  foreign key (calculation_id) references late_interest_calculations (calculation_id) on delete restrict,
@@ -3031,12 +3086,13 @@ create table claim.review_decisions (
 create table claim.review_outcomes (
  review_id uuid not null,
  closed_at timestamptz not null,
+ result_scheme text not null check (result_scheme ~ '^[^[:space:]]+$'),
  result_code text not null,
  replacement_id uuid,
  primary key (review_id),
  foreign key (review_id) references review_cases (review_id) on delete restrict,
  foreign key (replacement_id) references claim_decisions (decision_id) on delete restrict,
- check (btrim(result_code) <> '')
+ check (result_code ~ '^[^[:space:]](.*[^[:space:]])?$')
 );
 
 create table adjudication.deductible_accounts (
@@ -3217,11 +3273,12 @@ create table liability.matter_roles (
  matter_id uuid not null,
  claim_id uuid not null,
  party_id uuid not null,
- role_code text not null check (btrim(role_code)<>''),
+ role_scheme text not null check (role_scheme ~ '^[^[:space:]]+$'),
+ role_code text not null check (role_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  starts_at timestamptz not null,
  ends_at timestamptz,
  primary key (role_id),
- unique (matter_id, claim_id, party_id, role_code, starts_at),
+ unique (matter_id, claim_id, party_id, role_scheme, role_code, starts_at),
  foreign key (party_id) references parties (party_id) on delete restrict,
  foreign key (matter_id, claim_id) references matter_claims (matter_id, claim_id) on delete restrict,
  check (starts_at<ends_at)
@@ -3414,6 +3471,7 @@ create table adjudication.run_deductibles (
 
 create table payment.joint_instruments (
  instruction_id uuid not null,
+ primary_role_scheme text not null check (primary_role_scheme ~ '^[^[:space:]]+$'),
  primary_role text not null check (btrim(primary_role)<>''),
  instrument_ref text not null check (btrim(instrument_ref)<>''),
  primary key (instruction_id),
@@ -3424,7 +3482,8 @@ create table payment.joint_instruments (
 create table payment.instrument_copayees (
  instruction_id uuid not null,
  party_id uuid not null,
- role_code text not null check (btrim(role_code)<>''),
+ role_scheme text not null check (role_scheme ~ '^[^[:space:]]+$'),
+ role_code text not null check (role_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  evidence_id uuid not null,
  primary key (instruction_id, party_id),
  foreign key (instruction_id) references joint_instruments (instruction_id) on delete restrict,
@@ -3445,7 +3504,7 @@ create index ix_medical_encounters_incident_party_id on medical_encounters (inci
 create index ix_item_stays_encounter_id on item_stays (encounter_id);
 create index ix_procedures_incident_party_id on procedures (incident_party_id);
 create index ix_assessments_incident_party_id on assessments (incident_party_id);
-create index ix_assessment_results_instrument_code on assessment_results (instrument_code, version_code, metric_code);
+create index ix_assessment_results_instrument_code on assessment_results (instrument_scheme, instrument_code, version_code, metric_code);
 --@end
 create index ix_expense_documents_issuer on expense_documents (issuer_party_id);
 --@if medical
@@ -3459,11 +3518,11 @@ create index ix_benefit_due_events_party_id on benefit_due_events (party_id);
 create index ix_member_eligibility_party_id on member_eligibility (party_id);
 create index ix_claim_decisions_prior_decision_id on claim_decisions (prior_decision_id);
 --@if reserves
-create index ix_claim_reserve_lines_category_code on claim_reserve_lines (category_code);
+create index ix_claim_reserve_lines_category_code on claim_reserve_lines (category_scheme, category_version, category_code);
 create index ix_reserve_movements_reserve_line_id on reserve_movements (reserve_line_id);
 --@end
 create index ix_decision_deaths_incident_party_id on decision_deaths (incident_party_id, checked_at);
-create index ix_decision_causes_revision_id on decision_causes (revision_id, cause_code);
+create index ix_decision_causes_revision_id on decision_causes (revision_id, cause_scheme, cause_version, cause_code);
 create index ix_decision_findings_finding_id on decision_findings (finding_id);
 create index ix_decision_survival_check_id on decision_survival (check_id);
 --@if payment_options
@@ -3483,7 +3542,7 @@ create index ix_decision_losses_loss_id on decision_losses (loss_id);
 create index ix_liability_shares_party_id on liability_shares (party_id);
 --@end
 create index ix_coverage_subjects_subject_id on coverage_subjects (subject_id);
-create index ix_evidence_records_type_code on evidence_records (type_code);
+create index ix_evidence_records_type_code on evidence_records (type_scheme, type_version, type_code);
 create index ix_evidence_records_issuer_party_id on evidence_records (issuer_party_id);
 create index ix_identity_review_evidence_evidence_id on identity_review_evidence (evidence_id);
 create index ix_item_evidence_evidence_id on item_evidence (evidence_id);
@@ -3530,10 +3589,10 @@ create index ix_run_group_basis_assignment_id on run_group_basis (assignment_id)
 create index ix_run_group_basis_enrollment_id on run_group_basis (enrollment_id);
 create index ix_claim_unit_assignments_unit_id on claim_unit_assignments (unit_id);
 create index ix_coverage_relations_related_coverage_id on coverage_relations (related_coverage_id);
-create index ix_coverage_benefits_benefit_code on coverage_benefits (benefit_code);
+create index ix_coverage_benefits_benefit_code on coverage_benefits (benefit_scheme, benefit_version, benefit_code);
 create index ix_benefit_term_applications_modifier_id on benefit_term_applications (modifier_id);
 create index ix_benefit_subjects_coverage_id on benefit_subjects (coverage_id, subject_id);
-create index ix_rule_product on benefit_rules (product_ref,benefit_code);
+create index ix_rule_product on benefit_rules (product_ref,benefit_scheme, benefit_version, benefit_code);
 create index ix_claim_targets_subject_id on claim_targets (subject_id);
 create index ix_coverage_assessments_item_id on coverage_assessments (item_id);
 create index ix_claim_identities_identity_entry_id on claim_identities (identity_entry_id, reviewed_at);
@@ -3595,7 +3654,7 @@ create view opt_api.assessment_diagnoses with (security_invoker=true) as select 
 --@if medical
 create view opt_api.assessment_observations with (security_invoker=true) as select * from adjudication.assessment_observations offset 0;
 --@else
-create view opt_api.assessment_observations with (security_invoker=true) as select null::uuid as determination_id, null::uuid as assessment_id, null::text as instrument_code, null::text as version_code, null::text as metric_code where false;
+create view opt_api.assessment_observations with (security_invoker=true) as select null::uuid as determination_id, null::uuid as assessment_id, null::text as instrument_scheme, null::text as instrument_code, null::text as version_code, null::text as metric_code where false;
 --@end
 --@if medical
 create view opt_api.assessment_procedures with (security_invoker=true) as select * from adjudication.assessment_procedures offset 0;
@@ -3627,7 +3686,7 @@ create view opt_api.candidate_results with (security_invoker=true) as select nul
 --@if reserves
 create view opt_api.claim_reserve_lines with (security_invoker=true) as select * from claim.claim_reserve_lines offset 0;
 --@else
-create view opt_api.claim_reserve_lines with (security_invoker=true) as select null::uuid as reserve_line_id, null::uuid as review_unit_id, null::text as category_code where false;
+create view opt_api.claim_reserve_lines with (security_invoker=true) as select null::uuid as reserve_line_id, null::uuid as review_unit_id, null::text as category_scheme, null::text as category_version, null::text as category_code where false;
 --@end
 --@if payment_options
 create view opt_api.collection_authorities with (security_invoker=true) as select * from payment.collection_authorities offset 0;
@@ -3648,7 +3707,7 @@ create view opt_api.diagnosis_sources with (security_invoker=true) as select nul
 --@if medical
 create view opt_api.diagnosis_versions with (security_invoker=true) as select * from medical.diagnosis_versions offset 0;
 --@else
-create view opt_api.diagnosis_versions with (security_invoker=true) as select null::uuid as care_encounter_id, null::uuid as fact_version_id, null::text as fact_ref, null::uuid as incident_party_id, null::text as diagnosis_code, null::date as confirmed_on, null::timestamptz as recorded_at, null::text as state_code where false;
+create view opt_api.diagnosis_versions with (security_invoker=true) as select null::uuid as care_encounter_id, null::uuid as fact_version_id, null::text as fact_ref, null::uuid as incident_party_id, null::text as diagnosis_scheme, null::text as diagnosis_version, null::text as diagnosis_code, null::date as confirmed_on, null::timestamptz as recorded_at, null::text as state_code where false;
 --@end
 create view opt_api.expense_allocations with (security_invoker=true) as select * from evidence.expense_allocations offset 0;
 --@if payment_options
@@ -3698,7 +3757,7 @@ create view opt_api.priority_settlements with (security_invoker=true) as select 
 --@if medical
 create view opt_api.procedures with (security_invoker=true) as select * from medical.procedures offset 0;
 --@else
-create view opt_api.procedures with (security_invoker=true) as select null::uuid as procedure_id, null::uuid as incident_party_id, null::text as procedure_code, null::date as performed_on, null::bigint as lock_version where false;
+create view opt_api.procedures with (security_invoker=true) as select null::uuid as procedure_id, null::uuid as incident_party_id, null::text as procedure_scheme, null::text as procedure_version, null::text as procedure_code, null::date as performed_on, null::bigint as lock_version where false;
 --@end
 --@if medical
 create view opt_api.expense_encounters with (security_invoker=true) as select * from medical.expense_encounters offset 0;
@@ -3745,7 +3804,7 @@ select b.coverage_id,b.benefit_ref,r.rule_version_id,r.clause_version_id,r.expen
 from coverage_benefits b join policy_coverages p using(coverage_id)
 join clause_versions v on v.clause_id=b.clause_id
 join benefit_rules r on r.clause_version_id=v.clause_version_id
- and r.product_ref=p.product_ref and r.benefit_code=b.benefit_code;
+ and r.product_ref=p.product_ref and (r.benefit_scheme,r.benefit_version,r.benefit_code)=(b.benefit_scheme,b.benefit_version,b.benefit_code);
 
 create view v_allocation_versions with (security_invoker=true) as
 select a.*,d.run_id,d.cash_entitlement,d.decision_code
@@ -3963,7 +4022,7 @@ begin
      and not exists (
       select 1 from party_assignments b
       where b.party_id = a.party_id and b.unit_id = a.unit_id
-       and b.assignment_code = a.assignment_code and b.valid_from = a.valid_from
+       and b.assignment_scheme = a.assignment_scheme and b.assignment_code = a.assignment_code and b.valid_from = a.valid_from
        and b.recorded_at > a.recorded_at and b.recorded_at <= r.knowledge_at
      )
      and not exists (
@@ -4729,7 +4788,7 @@ where not exists (select 1 from claim_review_units e where e.claim_id=t.claim_id
   and e.occurrence_ref=o.occurrence_ref);
 
 create view v_item_decisions with (security_invoker=true) as
-select e.claim_id,e.review_unit_id,e.subject_id,g.coverage_no,e.benefit_ref,e.occurrence_ref,b.benefit_code,
+select e.claim_id,e.review_unit_id,e.subject_id,g.coverage_no,e.benefit_ref,e.occurrence_ref,b.benefit_scheme,b.benefit_version,b.benefit_code,
     ev.state_code,d.decision_id,d.decision_code,d.cash_entitlement,d.reviewer_ref,d.decided_at
 from claim_review_units e join policy_coverages g using(coverage_id)
 join coverage_benefits b using(coverage_id,benefit_ref)
@@ -5232,7 +5291,7 @@ begin
     or exists(select 1 from decision_causes c where c.decision_id=d.decision_id and not exists
       (select 1 from run_incidents x join incident_revisions v using(revision_id)
       join revision_causes y using(revision_id) where x.run_id=d.run_id and x.revision_id=c.revision_id
-      and y.cause_code=c.cause_code)) then
+      and (y.cause_scheme,y.cause_version,y.cause_code)=(c.cause_scheme,c.cause_version,c.cause_code))) then
     raise exception 'Inconsistent evidence or cause';
   end if;
   if exists(select 1 from v_current_expenses x join opt_api.expense_allocations s using(receipt_ref,line_no,split_no)
@@ -6392,7 +6451,7 @@ begin
  then raise exception 'Incomplete or foreign contract basis'; end if;
  if new.decision_code<>'DENIED' and (
   not exists(select 1 from v_applicable_clauses a join clause_benefits b using(clause_version_id)
-   join coverage_benefits c on c.coverage_id=a.coverage_id and c.clause_id=a.clause_id and c.benefit_code=b.benefit_code
+   join coverage_benefits c on c.coverage_id=a.coverage_id and c.clause_id=a.clause_id and (c.benefit_scheme,c.benefit_version,c.benefit_code)=(b.benefit_scheme,b.benefit_version,b.benefit_code)
    join v_coverage_rules br on br.coverage_id=c.coverage_id and br.benefit_ref=c.benefit_ref and br.clause_version_id=a.clause_version_id
    join claim_calculations cr on cr.run_id=a.run_id and cr.rule_version_id=br.rule_version_id
    where a.run_id=new.run_id and c.coverage_id=u.coverage_id and c.benefit_ref=u.benefit_ref)
@@ -6952,9 +7011,9 @@ create trigger d18 before insert on run_deductibles for each row execute functio
 create trigger d18 after insert on claim_decisions for each row execute function guard_deductible18();
 create constraint trigger d18 after insert on decision_seals deferrable initially deferred for each row execute function guard_deductible18();
 create view payment.v_named_payees21 with (security_invoker=true) as
- select q.instruction_id,q.payee_id,j.primary_role as role_code,true as primary_name
+ select q.instruction_id,q.payee_id,j.primary_role_scheme as role_scheme,j.primary_role as role_code,true as primary_name
  from payment_instructions q left join joint_instruments j using(instruction_id)
- union all select instruction_id,party_id,role_code,false from instrument_copayees;
+ union all select instruction_id,party_id,role_scheme,role_code,false from instrument_copayees;
 create function joint21() returns trigger language plpgsql set search_path from current as $$
 begin
  if tg_when='AFTER' then
@@ -7398,7 +7457,9 @@ create table claim.h_persons (
  change_id uuid not null,
  party_id uuid not null,
  birth_date date,
- gender_code text check (btrim(gender_code)<>''),
+ gender_scheme text check (gender_scheme ~ '^[^[:space:]]+$'),
+ check (num_nonnulls(gender_scheme, gender_code) in (0,2)),
+ gender_code text check (gender_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  primary key (change_id),
  foreign key (change_id) references fact_changes (change_id) on delete restrict,
  foreign key (party_id) references parties (party_id) on delete restrict
@@ -7426,7 +7487,10 @@ create table claim.h_submission_items (
  change_id uuid not null,
  item_id uuid not null,
  submission_id uuid not null,
- request_code text check (btrim(request_code)<>''),
+ request_scheme text check (request_scheme ~ '^[^[:space:]]+$'),
+ request_version text check (request_version ~ '^[^[:space:]]+$'),
+ check (num_nonnulls(request_scheme, request_version, request_code) in (0,3)),
+ request_code text check (request_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  primary key (change_id),
  foreign key (change_id) references fact_changes (change_id) on delete restrict,
  foreign key (submission_id) references claim_submissions (submission_id) on delete restrict
@@ -7436,7 +7500,8 @@ create table claim.h_item_parties (
  change_id uuid not null,
  item_id uuid not null,
  party_id uuid not null,
- role_code text not null check (btrim(role_code)<>''),
+ role_scheme text not null check (role_scheme ~ '^[^[:space:]]+$'),
+ role_code text not null check (role_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  primary key (change_id),
  foreign key (change_id) references fact_changes (change_id) on delete restrict,
  foreign key (item_id) references submission_items (item_id) on delete restrict,
@@ -7465,7 +7530,8 @@ create table claim.h_incident_parties (
 create table claim.h_incident_roles (
  change_id uuid not null,
  incident_party_id uuid not null,
- role_code text not null check (btrim(role_code)<>''),
+ role_scheme text not null check (role_scheme ~ '^[^[:space:]]+$'),
+ role_code text not null check (role_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  primary key (change_id),
  foreign key (change_id) references fact_changes (change_id) on delete restrict,
  foreign key (incident_party_id) references incident_parties (incident_party_id) on delete restrict
@@ -7474,7 +7540,9 @@ create table claim.h_incident_roles (
 create table claim.h_incident_categories (
  change_id uuid not null,
  incident_id uuid not null,
- category_code text not null check (btrim(category_code)<>''),
+ category_scheme text not null check (category_scheme ~ '^[^[:space:]]+$'),
+ category_version text not null check (category_version ~ '^[^[:space:]]+$'),
+ category_code text not null check (category_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  primary key (change_id),
  foreign key (change_id) references fact_changes (change_id) on delete restrict,
  foreign key (incident_id) references incidents (incident_id) on delete restrict
@@ -7647,7 +7715,9 @@ create table claim.h_ward_segments (
  encounter_id uuid not null,
  started_at timestamptz not null,
  ended_at timestamptz,
- ward_code text not null check (btrim(ward_code)<>''),
+ ward_scheme text not null check (ward_scheme ~ '^[^[:space:]]+$'),
+ ward_version text not null check (ward_version ~ '^[^[:space:]]+$'),
+ ward_code text not null check (ward_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  primary key (change_id),
  foreign key (change_id) references fact_changes (change_id) on delete restrict,
  foreign key (encounter_id) references medical_encounters (encounter_id) on delete restrict
@@ -7667,7 +7737,9 @@ create table claim.h_procedures (
  change_id uuid not null,
  procedure_id uuid not null,
  incident_party_id uuid not null,
- procedure_code text not null check (btrim(procedure_code)<>''),
+ procedure_scheme text not null check (procedure_scheme ~ '^[^[:space:]]+$'),
+ procedure_version text not null check (procedure_version ~ '^[^[:space:]]+$'),
+ procedure_code text not null check (procedure_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  performed_on date not null,
  primary key (change_id),
  foreign key (change_id) references fact_changes (change_id) on delete restrict,
@@ -7688,14 +7760,15 @@ create table claim.h_assessments (
 create table claim.h_assessment_results (
  change_id uuid not null,
  assessment_id uuid not null,
- instrument_code text not null check (btrim(instrument_code)<>''),
+ instrument_scheme text not null check (instrument_scheme ~ '^[^[:space:]]+$'),
+ instrument_code text not null check (instrument_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  version_code text not null check (btrim(version_code)<>''),
  metric_code text not null check (btrim(metric_code)<>''),
  measured_value numeric(16,6) not null,
  primary key (change_id),
  foreign key (change_id) references fact_changes (change_id) on delete restrict,
  foreign key (assessment_id) references assessments (assessment_id) on delete restrict,
- foreign key (instrument_code, version_code, metric_code) references assessment_metrics (instrument_code, version_code, metric_code) on delete restrict
+ foreign key (instrument_scheme, instrument_code, version_code, metric_code) references assessment_metrics (instrument_scheme, instrument_code, version_code, metric_code) on delete restrict
 );
 --@end
 
@@ -7715,7 +7788,9 @@ create table claim.h_expense_lines (
  change_id uuid not null,
  receipt_ref text not null check (btrim(receipt_ref)<>''),
  line_no integer not null,
- expense_code text not null check (btrim(expense_code)<>''),
+ expense_scheme text not null check (expense_scheme ~ '^[^[:space:]]+$'),
+ expense_version text not null check (expense_version ~ '^[^[:space:]]+$'),
+ expense_code text not null check (expense_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  line_amount numeric(22,4) not null,
  primary key (change_id),
  foreign key (change_id) references fact_changes (change_id) on delete restrict,
@@ -8022,7 +8097,7 @@ begin
  or exists(select 1 from run_assessments a join assessment_observations o using(determination_id)
   where a.run_id=k and not exists(select 1 from run_fact_changes b join h_assessment_results v using(change_id)
    join (run_fact_changes c join h_assessments t using(change_id)) on c.run_id=b.run_id and c.used_on=b.used_on and t.assessment_id=v.assessment_id
-   where b.run_id=k and v.assessment_id=o.assessment_id and v.instrument_code=o.instrument_code
+   where b.run_id=k and v.assessment_id=o.assessment_id and v.instrument_scheme=o.instrument_scheme and v.instrument_code=o.instrument_code
    and v.version_code=o.version_code and v.metric_code=o.metric_code))
  or exists(select 1 from run_assessments a join assessment_procedures o using(determination_id)
   where a.run_id=k and not exists(select 1 from run_fact_changes x join h_procedures p using(change_id)
@@ -8180,12 +8255,13 @@ create table party.party_contacts (
 create table policy.policy_relationships (
   source_id uuid not null,
   target_id uuid not null,
-  relation_code text not null check (btrim(relation_code)<>''),
+  relation_scheme text not null check (relation_scheme ~ '^[^[:space:]]+$'),
+  relation_code text not null check (relation_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
   effective_at timestamptz not null,
   recorded_at timestamptz not null,
   is_active boolean not null,
   evidence_id uuid not null,
-  primary key (source_id, target_id, relation_code, effective_at, recorded_at),
+  primary key (source_id, target_id, relation_scheme, relation_code, effective_at, recorded_at),
   foreign key (source_id) references policies (policy_id) on delete restrict,
   foreign key (target_id) references policies (policy_id) on delete restrict,
   foreign key (evidence_id) references evidence_records (evidence_id) on delete restrict,
@@ -8223,8 +8299,11 @@ create table property.place_assessments (
   assessment_ref uuid not null default uuidv7(),
   location_ref text not null check (btrim(location_ref)<>''),
   assessed_at timestamptz not null,
-  peril_code text not null check (btrim(peril_code)<>''),
-  result_code text not null check (btrim(result_code)<>''),
+  peril_scheme text not null check (peril_scheme ~ '^[^[:space:]]+$'),
+  peril_version text not null check (peril_version ~ '^[^[:space:]]+$'),
+  peril_code text not null check (peril_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
+  result_scheme text not null check (result_scheme ~ '^[^[:space:]]+$'),
+  result_code text not null check (result_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
   evidence_id uuid not null,
   primary key (assessment_ref),
   foreign key (location_ref) references geographic_locations (location_ref) on delete restrict,
@@ -8316,9 +8395,11 @@ create table medical.procedure_encounters (
 -- @module medical
 create table medical.procedure_sites (
  change_id uuid not null,
- site_code text not null check (btrim(site_code)<>''),
+ site_scheme text not null check (site_scheme ~ '^[^[:space:]]+$'),
+ site_version text not null check (site_version ~ '^[^[:space:]]+$'),
+ site_code text not null check (site_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  side_code text not null check (btrim(side_code)<>''),
- primary key (change_id,site_code,side_code),
+ primary key (change_id,site_scheme, site_version, site_code,side_code),
  foreign key (change_id) references h_procedures (change_id) deferrable initially deferred
 );
 --@end
@@ -8658,15 +8739,15 @@ create trigger apply22 after insert on h_claim_submissions for each row execute 
 create trigger guard22 before insert or update or delete on claim_submissions for each row execute function projection_guard22();
 create trigger apply22 after insert on h_submission_items for each row execute function project22('claim','submission_items','VERSIONED','item_id');
 create trigger guard22 before insert or update or delete on submission_items for each row execute function projection_guard22();
-create trigger apply22 after insert on h_item_parties for each row execute function project22('claim','item_parties','LINK','item_id,party_id,role_code');
+create trigger apply22 after insert on h_item_parties for each row execute function project22('claim','item_parties','LINK','item_id,party_id,role_scheme,role_code');
 create trigger guard22 before insert or update or delete on item_parties for each row execute function projection_guard22();
 create trigger apply22 after insert on h_incidents for each row execute function project22('claim','incidents','VERSIONED','incident_id');
 create trigger guard22 before insert or update or delete on incidents for each row execute function projection_guard22();
 create trigger apply22 after insert on h_incident_parties for each row execute function project22('claim','incident_parties','VERSIONED','incident_party_id');
 create trigger guard22 before insert or update or delete on incident_parties for each row execute function projection_guard22();
-create trigger apply22 after insert on h_incident_roles for each row execute function project22('claim','incident_roles','LINK','incident_party_id,role_code');
+create trigger apply22 after insert on h_incident_roles for each row execute function project22('claim','incident_roles','LINK','incident_party_id,role_scheme,role_code');
 create trigger guard22 before insert or update or delete on incident_roles for each row execute function projection_guard22();
-create trigger apply22 after insert on h_incident_categories for each row execute function project22('claim','incident_categories','LINK','incident_id,category_code');
+create trigger apply22 after insert on h_incident_categories for each row execute function project22('claim','incident_categories','LINK','incident_id,category_scheme,category_version,category_code');
 create trigger guard22 before insert or update or delete on incident_categories for each row execute function projection_guard22();
 create trigger apply22 after insert on h_item_incidents for each row execute function project22('claim','item_incidents','LINK','item_id,incident_id');
 create trigger guard22 before insert or update or delete on item_incidents for each row execute function projection_guard22();
@@ -8711,7 +8792,7 @@ create trigger apply22 after insert on h_procedures for each row execute functio
 create trigger guard22 before insert or update or delete on procedures for each row execute function projection_guard22();
 create trigger apply22 after insert on h_assessments for each row execute function project22('medical','assessments','VERSIONED','assessment_id');
 create trigger guard22 before insert or update or delete on assessments for each row execute function projection_guard22();
-create trigger apply22 after insert on h_assessment_results for each row execute function project22('medical','assessment_results','VERSIONED','assessment_id,instrument_code,version_code,metric_code');
+create trigger apply22 after insert on h_assessment_results for each row execute function project22('medical','assessment_results','VERSIONED','assessment_id,instrument_scheme,instrument_code,version_code,metric_code');
 create trigger guard22 before insert or update or delete on assessment_results for each row execute function projection_guard22();
 --@end
 create trigger apply22 after insert on h_expense_documents for each row execute function project22('evidence','expense_documents','VERSIONED','receipt_ref');
@@ -8818,7 +8899,7 @@ end;
 $$;
 -- BR-82 封存時逐筆核對本次採用的憑證版本、申請範圍及分攤額。
 create view evidence.v_expense_evidence with (security_invoker=true) as
- select d.receipt_ref,d.change_id,s.evidence_id,r.type_code,r.received_at
+ select d.receipt_ref,d.change_id,s.evidence_id,r.type_scheme,r.type_version,r.type_code,r.received_at
  from h_expense_documents d join change_sources s using(change_id)
  join evidence_records r using(evidence_id);
 
@@ -9169,7 +9250,7 @@ create trigger freeze70 before insert on beneficiary_designation_evidence for ea
 
 -- 封存的審理單元提供原始標的及給付，避免更正現況後改寫舊請款。
 create view entitlement.v_distribution_basis with (security_invoker=true) as
- select a.allocation_decision_id,r.basis_on,h.claim_id,h.review_unit_id,h.coverage_id,h.benefit_ref,h.subject_id,b.benefit_code
+ select a.allocation_decision_id,r.basis_on,h.claim_id,h.review_unit_id,h.coverage_id,h.benefit_ref,h.subject_id,b.benefit_scheme,b.benefit_version,b.benefit_code
  from allocation_decisions a join claim_decisions c on c.decision_id=a.claim_decision_id
  join claim_calculations r on r.run_id=c.run_id
  join run_fact_changes f on f.run_id=r.run_id and f.used_on=r.basis_on
@@ -9290,7 +9371,7 @@ create index ix_request_payee on payment_requests (payee_ref,submitted_at);
 
 -- BR-84 逐行輸出服務已核定的付款幣金額。
 create view payment.payment_request_lines with (security_invoker=true) as
- select s.instruction_id as request_id,s.request_line_id,b.benefit_code,s.component_code,s.line_amount as amount
+ select s.instruction_id as request_id,s.request_line_id,b.benefit_scheme,b.benefit_version,b.benefit_code,s.component_code,s.line_amount as amount
  from payment_request_sources s join benefit_allocations x on x.allocation_id=s.allocation_id
  join benefit_installments i on i.installment_id=x.installment_id
  join awarded_benefits w on w.benefit_id=i.benefit_id
@@ -9299,7 +9380,7 @@ create view payment.payment_request_lines with (security_invoker=true) as
 -- 僅整合服務讀這個投影。財務收到白名單欄位，不需要理賠資料庫帳號。
 create view payment.v_request_export with (security_invoker=true) as
  select r.instruction_id request_id,q.idempotency_key,r.payee_ref,r.submitted_at,q.currency_code,q.requested_amount,
-  l.request_line_id,l.benefit_code,l.component_code,l.amount
+  l.request_line_id,l.benefit_scheme,l.benefit_version,l.benefit_code,l.component_code,l.amount
  from payment_requests r join payment_instructions q using(instruction_id)
  join payment_request_lines l on l.request_id=r.instruction_id;
 
@@ -9393,7 +9474,7 @@ from remaining x join v_allocation_balance b using(allocation_id);
 -- 每個受領明細一列。以核賠當時的審理單元回查，查歷史請款時不必重算餘額。
 create view entitlement.v_recipient_items with (security_invoker=true) as
  select c.policy_id,p.policy_no,db.claim_id,db.review_unit_id,db.coverage_id,k.coverage_no,k.component_kind,
-  db.benefit_ref,db.benefit_code,t.benefit_name,d.claim_decision_id,w.allocation_decision_id,i.installment_id,
+  db.benefit_ref,db.benefit_scheme,db.benefit_version,db.benefit_code,t.benefit_name,d.claim_decision_id,w.allocation_decision_id,i.installment_id,
   i.installment_no,i.due_on,a.beneficiary_id,r.party_id as payee_id,r.recipient_role,r.assignment_id,
   r.benefit_recipient_id,a.allocation_id,c.currency_code
  from benefit_recipients r join benefit_recipient_assignments s on s.assignment_id=r.assignment_id
@@ -9404,7 +9485,7 @@ create view entitlement.v_recipient_items with (security_invoker=true) as
  join entitlement.v_distribution_basis db on db.allocation_decision_id=d.allocation_decision_id
  join policy_claims c on c.claim_id=db.claim_id join policies p on p.policy_id=c.policy_id
  join policy_coverages k on k.coverage_id=db.coverage_id
- join benefit_types t on t.benefit_code=db.benefit_code;
+ join benefit_types t on (t.benefit_scheme,t.benefit_version,t.benefit_code)=(db.benefit_scheme,db.benefit_version,db.benefit_code);
 
 create view entitlement.v_recipient_benefits with (security_invoker=true) as
  select x.*,b.determined_at,b.determined_by,b.valid_until,b.is_current,b.reconciled,
@@ -9432,7 +9513,7 @@ create trigger bind81 before insert on instruction_lines for each row execute fu
 
 
 create view payment.v_payee_benefits with (security_invoker=true) as
- select p.payee_id,p.role_code,p.primary_name,x.beneficiary_id,s.allocation_id,l.benefit_recipient_id,
+ select p.payee_id,p.role_scheme,p.role_code,p.primary_name,x.beneficiary_id,s.allocation_id,l.benefit_recipient_id,
   x.payee_id as recipient_party_id,x.recipient_role,x.policy_id,x.policy_no,x.claim_id,x.review_unit_id,
   x.coverage_id,x.coverage_no,x.component_kind,x.benefit_ref,x.benefit_name,x.claim_decision_id,
   x.allocation_decision_id,x.installment_no,v.*,
@@ -9566,14 +9647,14 @@ create function claim.award75() returns trigger language plpgsql set search_path
 declare r record; cap numeric; award numeric;
 begin
  if tg_table_name='claim_decisions' then award:=new.cash_entitlement; end if;
- select a.*,b.benefit_code,u.coverage_id,u.benefit_ref,c.currency_code,b.clause_id
+ select a.*,b.benefit_scheme,b.benefit_version,b.benefit_code,u.coverage_id,u.benefit_ref,c.currency_code,b.clause_id
  into r from claim_calculations x join award_requirements a using(rule_version_id)
  join claim_review_units u using(review_unit_id) join policy_claims c using(claim_id)
  join coverage_benefits b on b.coverage_id=u.coverage_id and b.benefit_ref=u.benefit_ref
  where x.run_id=new.run_id;
  if not found then raise exception 'CLM75: missing calculation or award requirements'; end if;
- if (r.benefit_code='DEATH' and r.death_basis='NONE')
-  or (r.benefit_code='ACC_DEATH' and r.death_basis<>'ACCIDENTAL')
+ if r.benefit_scheme='CORE' and ((r.benefit_code='DEATH' and r.death_basis='NONE')
+  or (r.benefit_code='ACC_DEATH' and r.death_basis<>'ACCIDENTAL'))
  then raise exception 'CLM75: death benefit classification required'; end if;
  if r.amount_mode='MULTIPLE' then
   select x.award_cap into cap from run_award_bases x
@@ -9791,7 +9872,7 @@ create trigger freeze71 before insert on allocation_override_evidence for each r
 -- BR-80 僅補尚無完整前導欄位的外鍵，優先覆蓋較長的複合鍵。
 create index fk80_000_coverage_benefits_clause_id on coverage_benefits (clause_id);
 create index fk80_001_clause_versions_document_id on clause_versions (document_id);
-create index fk80_002_clause_benefits_benefit_code on clause_benefits (benefit_code);
+create index fk80_002_clause_benefits_benefit_code on clause_benefits (benefit_scheme, benefit_version, benefit_code);
 create index fk80_003_coverage_clauses_evidence_id on coverage_clauses (evidence_id);
 create index fk80_004_coverage_terms_coverage_id on coverage_terms (coverage_id, benefit_ref, subject_id);
 create index fk80_005_coverage_terms_coverage_id on coverage_terms (coverage_id, subject_id);
@@ -9805,7 +9886,7 @@ create index fk80_012_contract_value_records_evidence_id on contract_value_recor
 create index fk80_013_coverage_subject_effectivity_evidence_id on coverage_subject_effectivity (evidence_id);
 create index fk80_014_benefit_plan_versions_evidence_id on benefit_plan_versions (evidence_id);
 create index fk80_015_coverage_plan_selections_plan_version_id on coverage_plan_selections (plan_version_id);
-create index fk80_016_benefit_rules_clause_version_id on benefit_rules (clause_version_id, benefit_code);
+create index fk80_016_benefit_rules_clause_version_id on benefit_rules (clause_version_id, benefit_scheme, benefit_version, benefit_code);
 create index fk80_017_benefit_dependencies_source_coverage_id on benefit_dependencies (source_coverage_id, source_benefit_ref);
 create index fk80_018_benefit_dependencies_rule_version_id on benefit_dependencies (rule_version_id);
 --@if loss
@@ -9816,7 +9897,7 @@ create index fk80_021_requirement_evidence_evidence_id on requirement_evidence (
 create index fk80_022_completeness_assessments_beneficiary_id on completeness_assessments (beneficiary_id);
 create index fk80_023_deadline_evidence_evidence_id on deadline_evidence (evidence_id);
 --@if medical
-create index fk80_024_diagnosis_versions_incident_party_id on diagnosis_versions (incident_party_id, diagnosis_code, confirmed_on);
+create index fk80_024_diagnosis_versions_incident_party_id on diagnosis_versions (incident_party_id, diagnosis_scheme, diagnosis_version, diagnosis_code, confirmed_on);
 create index fk80_025_diagnosis_sources_evidence_id on diagnosis_sources (evidence_id);
 --@end
 create index fk80_026_assessment_relations_replacement_id on assessment_relations (replacement_id);
@@ -9824,7 +9905,7 @@ create index fk80_027_assessment_evidence_evidence_id on assessment_evidence (ev
 --@if medical
 create index fk80_028_assessment_diagnoses_fact_version_id on assessment_diagnoses (fact_version_id);
 create index fk80_029_assessment_procedures_procedure_id on assessment_procedures (procedure_id);
-create index fk80_030_assessment_observations_assessment_id on assessment_observations (assessment_id, instrument_code, version_code, metric_code);
+create index fk80_030_assessment_observations_assessment_id on assessment_observations (assessment_id, instrument_scheme, instrument_code, version_code, metric_code);
 --@end
 create index fk80_031_benefit_event_groups_clause_version_id on benefit_event_groups (clause_version_id);
 create index fk80_032_benefit_event_groups_evidence_id on benefit_event_groups (evidence_id);
@@ -9989,7 +10070,7 @@ create index fk80_172_h_item_stays_item_id on h_item_stays (item_id);
 create index fk80_173_h_item_stays_encounter_id on h_item_stays (encounter_id);
 create index fk80_174_h_procedures_incident_party_id on h_procedures (incident_party_id);
 create index fk80_175_h_assessments_incident_party_id on h_assessments (incident_party_id);
-create index fk80_176_h_assessment_results_instrument_code on h_assessment_results (instrument_code, version_code, metric_code);
+create index fk80_176_h_assessment_results_instrument_code on h_assessment_results (instrument_scheme, instrument_code, version_code, metric_code);
 create index fk80_177_h_assessment_results_assessment_id on h_assessment_results (assessment_id);
 --@end
 create index ix_h_expense_documents_issuer on h_expense_documents (issuer_party_id);

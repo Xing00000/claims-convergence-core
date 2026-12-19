@@ -146,6 +146,8 @@ erDiagram
     uuid other_id PK,FK
     text series_ref  "UK1"
     integer version_no  "UK1"
+    text benefit_scheme FK "代碼表識別"
+    text benefit_version FK "代碼表版本"
     text benefit_code FK
     boolean is_void
   }
@@ -216,6 +218,8 @@ erDiagram
     integer scope_no PK
     uuid evidence_id FK
     uuid party_id FK
+    text benefit_scheme FK "代碼表識別"
+    text benefit_version FK "代碼表版本"
     text benefit_code FK
     uuid event_group_id FK
     uuid coverage_term_id FK
@@ -500,12 +504,14 @@ erDiagram
 |`other_id`|uuid|是|PK、FK1|連到當次取得的他保原件列，其上保存人、金額、要保時間及得知時間|
 |`series_ref`|text|是|UK1|來源系統內含命名空間的投保項目識別，保單號下多給付各別識別|
 |`version_no`|integer|是|UK1|同一歷程追加的序號，禁止同次取兩版|
+|`benefit_scheme`|text|是|FK2|代碼表識別|
+|`benefit_version`|text|是|FK2|代碼表版本|
 |`benefit_code`|text|是|FK2|這一版歸屬的保障類別，可因分類更正而改變|
 |`is_void`|boolean|是|—|明示撤銷，避免將整個歷程回退為上一有效版|
 
 - PK `(other_id)`，UK1 `(series_ref, version_no)`
 - FK1 `(other_id)` → `adjudication.other_insurance_coverages(other_id)`（投保原件）
-- FK2 `(benefit_code)` → `product.benefit_types(benefit_code)`（保障類別）
+- FK2 `(benefit_scheme, benefit_version, benefit_code)` → `product.benefit_types(benefit_scheme, benefit_version, benefit_code)`（保障類別）
 
 ### 4.6　`payment.receipt_versions`　實際受領版本
 
@@ -568,6 +574,8 @@ erDiagram
 |`scope_no`|integer|是|PK|允許同角色分多組、多人或多時段查詢|
 |`evidence_id`|uuid|是|FK2|引用本次已取得的查核清單或證明，含查詢規格及摘要|
 |`party_id`|uuid|條件|FK3|需要追查受領人、被保險人或既往就醫對象時指定|
+|`benefit_scheme`|text|條件|FK4|代碼表識別|
+|`benefit_version`|text|條件|FK4|代碼表版本|
 |`benefit_code`|text|條件|FK4|跨公司比對時指定同類給付，不能只按人或保單號|
 |`event_group_id`|uuid|條件|FK5|必須依某版條款的同次事故範圍查詢時指定|
 |`coverage_term_id`|uuid|條件|FK6|查詢保額時固定投保條件版本|
@@ -580,7 +588,7 @@ erDiagram
 - FK1 `(run_id)` → `adjudication.claim_calculations(run_id)`（本次理算）
 - FK2 `(run_id, evidence_id)` → `adjudication.run_evidence(run_id, evidence_id)`（同次查核佐證）
 - FK3 `(party_id)` → `party.parties(party_id)`（查詢對象）
-- FK4 `(benefit_code)` → `product.benefit_types(benefit_code)`（查詢給付類別）
+- FK4 `(benefit_scheme, benefit_version, benefit_code)` → `product.benefit_types(benefit_scheme, benefit_version, benefit_code)`（查詢給付類別）
 - FK5 `(run_id, event_group_id)` → `adjudication.run_event_groups(run_id, event_group_id)`（本次事故群組）
 - FK6 `(coverage_term_id, amount_type)` → `policy.coverage_amounts(coverage_term_id, amount_type)`（保額範圍）
 - FK7 `(account_ref)` → `adjudication.limit_accounts(account_ref)`（額度帳戶）
@@ -803,11 +811,11 @@ erDiagram
 |rule_benefit_inputs　規則輸入角色|`(rule_version_id, input_code)`|source_kind, value_kind, allow_empty|BR-02，所有候選鍵均完整決定非主屬性，3NF 通過|
 |benefit_input_bindings　契約給付輸入對應|`(coverage_id, benefit_ref, rule_version_id, input_code, source_coverage_id, source_benefit_ref)`|無|BR-02，全為主屬性，3NF 通過|
 |decision_covered_items　核賠涵蓋明細|`(decision_id, covered_no)`、`(decision_id, clause_version_id, provision_ref, change_id)`|無|BR-03，全為主屬性，3NF 通過|
-|other_coverage_versions　他保投保項目版本|`(other_id)`、`(series_ref, version_no)`|benefit_code, is_void|BR-04，所有候選鍵均完整決定非主屬性，3NF 通過|
+|other_coverage_versions　他保投保項目版本|`(other_id)`、`(series_ref, version_no)`|benefit_scheme, benefit_version, benefit_code, is_void|BR-04，所有候選鍵均完整決定非主屬性，3NF 通過|
 |receipt_versions　實際受領版本|`(receipt_version_id)`、`(transfer_ref, recorded_at)`|receipt_kind, incident_id, payer_id, recipient_id, received_at, amount, currency_code, is_void|BR-05，所有候選鍵均完整決定非主屬性，3NF 通過|
 |receipt_payout_lines　受領對應付款行|`(receipt_version_id)`|payment_ref, allocation_id|BR-05，所有候選鍵均完整決定非主屬性，3NF 通過|
 |receipt_evidence　受領憑據|`(receipt_version_id, evidence_id)`|無|BR-05，全為主屬性，3NF 通過|
-|run_check_scopes　理算查核範圍|`(run_id, input_code, scope_no)`|evidence_id, party_id, benefit_code, event_group_id, coverage_term_id, amount_type, account_ref, from_at, until_at|BR-06，所有候選鍵均完整決定非主屬性，3NF 通過|
+|run_check_scopes　理算查核範圍|`(run_id, input_code, scope_no)`|evidence_id, party_id, benefit_scheme, benefit_version, benefit_code, event_group_id, coverage_term_id, amount_type, account_ref, from_at, until_at|BR-06，所有候選鍵均完整決定非主屬性，3NF 通過|
 |run_benefit_sources　決定查核明細|`(run_id, input_code, scope_no, source_decision_id)`|item_no, excluded_reason|BR-07，所有候選鍵均完整決定非主屬性，3NF 通過|
 |run_covered_items　核給範圍查核明細|`(run_id, input_code, scope_no, source_decision_id, covered_no)`|item_no, excluded_reason|BR-07，所有候選鍵均完整決定非主屬性，3NF 通過|
 |run_received_amounts　受領或先賠查核明細|`(run_id, input_code, scope_no, receipt_version_id)`|item_no, excluded_reason|BR-07，所有候選鍵均完整決定非主屬性，3NF 通過|

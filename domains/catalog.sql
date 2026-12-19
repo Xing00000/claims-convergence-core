@@ -1,17 +1,20 @@
 create table catalog.evidence_records (evidence_id uuid primary key);
 create table catalog.benefit_types (
+ benefit_scheme text not null check (benefit_scheme ~ '^[^[:space:]]+$'),
+ benefit_version text not null check (benefit_version ~ '^[^[:space:]]+$'),
  benefit_code text not null,
  benefit_name text not null,
- primary key (benefit_code),
- check (btrim(benefit_code) <> ''),
+ primary key (benefit_scheme, benefit_version, benefit_code),
+ check (benefit_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  check (btrim(benefit_name) <> '')
 );
 create table catalog.clauses (
  clause_id uuid not null default uuidv7(),
- clause_code text not null check (btrim(clause_code)<>''),
+ clause_scheme text not null check (clause_scheme ~ '^[^[:space:]]+$'),
+ clause_code text not null check (clause_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  clause_name text not null check (btrim(clause_name)<>''),
  primary key (clause_id),
- unique (clause_code)
+ unique (clause_scheme, clause_code)
 );
 create table catalog.clause_versions (
  clause_version_id uuid not null default uuidv7(),
@@ -25,16 +28,19 @@ create table catalog.clause_versions (
 );
 create table catalog.clause_benefits (
  clause_version_id uuid not null,
+ benefit_scheme text not null check (benefit_scheme ~ '^[^[:space:]]+$'),
+ benefit_version text not null check (benefit_version ~ '^[^[:space:]]+$'),
  benefit_code text not null,
- primary key (clause_version_id,benefit_code),
+ primary key (clause_version_id,benefit_scheme, benefit_version, benefit_code),
  foreign key (clause_version_id) references clause_versions (clause_version_id),
- foreign key (benefit_code) references benefit_types (benefit_code)
+ foreign key (benefit_scheme, benefit_version, benefit_code) references benefit_types (benefit_scheme, benefit_version, benefit_code)
 );
 create table catalog.benefit_plans (
  plan_id uuid not null default uuidv7(),
- plan_code text not null check (btrim(plan_code)<>''),
+ plan_scheme text not null check (plan_scheme ~ '^[^[:space:]]+$'),
+ plan_code text not null check (plan_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  primary key (plan_id),
- unique (plan_code)
+ unique (plan_scheme, plan_code)
 );
 create table catalog.benefit_plan_versions (
  plan_version_id uuid not null default uuidv7(),
@@ -51,7 +57,8 @@ create table catalog.plan_benefit_terms (
  scope_code text not null check (btrim(scope_code)<>''),
  term_code text not null check (btrim(term_code)<>''),
  quantity numeric(28,10) not null check (quantity<>'NaN'::numeric),
- unit_code text not null check (btrim(unit_code)<>''),
+ unit_scheme text not null check (unit_scheme ~ '^[^[:space:]]+$'),
+ unit_code text not null check (unit_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  primary key (plan_version_id,scope_code,term_code),
  foreign key (plan_version_id) references benefit_plan_versions (plan_version_id),
  check (quantity>=0)
@@ -73,6 +80,7 @@ create table catalog.limit_programs (
 );
 create table catalog.calculation_rule_versions (
  rule_version_id uuid not null default uuidv7(),
+ rule_scheme text not null check (rule_scheme ~ '^[^[:space:]]+$'),
  rule_code text not null,
  version_code text not null,
  valid_from date not null,
@@ -80,8 +88,8 @@ create table catalog.calculation_rule_versions (
  recorded_at timestamptz not null,
  artifact_ref text not null,
  primary key (rule_version_id),
- unique (rule_code, version_code),
- check (btrim(rule_code) <> ''),
+ unique (rule_scheme, rule_code, version_code),
+ check (rule_code ~ '^[^[:space:]](.*[^[:space:]])?$'),
  check (btrim(version_code) <> ''),
  check (btrim(artifact_ref) <> ''),
  check (artifact_ref ~ '^sha256:[0-9a-f]{64}$'),
@@ -97,11 +105,13 @@ create table catalog.benefit_rules (
  rule_version_id uuid not null,
  product_ref text not null check (btrim(product_ref)<>''),
  clause_version_id uuid not null,
+ benefit_scheme text not null check (benefit_scheme ~ '^[^[:space:]]+$'),
+ benefit_version text not null check (benefit_version ~ '^[^[:space:]]+$'),
  benefit_code text not null,
  expense_limited boolean not null,
  primary key (rule_version_id),
  foreign key (rule_version_id) references calculation_rule_versions (rule_version_id),
- foreign key (clause_version_id,benefit_code) references clause_benefits (clause_version_id,benefit_code)
+ foreign key (clause_version_id,benefit_scheme, benefit_version, benefit_code) references clause_benefits (clause_version_id,benefit_scheme, benefit_version, benefit_code)
 );
 create table catalog.rule_modifiers (
  rule_version_id uuid not null,
