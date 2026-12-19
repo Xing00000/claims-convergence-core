@@ -71,7 +71,7 @@ def install(connect, name, bundled):
             "property.catastrophe_codes",
         ):
             assert one(db, "select to_regclass(%s)", t) is None
-        assert one(db, "select count(*) from pg_tables where tableowner=current_user") == (404)
+        assert one(db, "select count(*) from pg_tables where tableowner=current_user") == 392
     for n in PARTNERS:
         with connect(names[n], n + "_owner") as db:
             db.execute(build(n))
@@ -90,7 +90,95 @@ def approve(db, schema, k, packet):
     db.execute(f"select {schema}.approve84('RELEASE',%s,%s::jsonb)", (k, packet))
 
 
-def code_cases(db, party, proof):
+def document_cases(db, docs, party, incident_party=None):
+    """The same input contract works without visits, procedures or clinical feeds."""
+    def series(code, kind, sources, scheme=None, incident=False):
+        t = one(db, """insert into evidence.fact_types
+          (fact_scheme,fact_version,fact_code,fact_name,result_kind,result_scheme,result_version,
+           unit_scheme,unit_code,minimum,maximum)
+          values ('CLAIM','1',%s,%s,%s,%s,%s,%s,%s,%s,%s) returning fact_type_id""",
+                code, code, kind, scheme, '1' if scheme else None,
+                *(('UCUM','{score}',0,100) if kind == 'NUMBER' else (None,)*4))
+        for source in sources:
+            db.execute("insert into evidence.fact_source_types values(%s,'DOC','1',%s)", (t, source))
+        return one(db, """insert into evidence.fact_series(fact_type_id,incident_party_id,party_id)
+           values(%s,%s,%s) returning fact_id""", t, incident_party if incident else None,
+                   None if incident else party)
+
+    def record(key, sources, code=None, score=None, day=None, withdraw=False, early=False):
+        vid = uuid4()
+        for doc in sources:
+            db.execute("insert into evidence.fact_sources values(%s,%s)", (vid, docs[doc]))
+        return one(db, """insert into evidence.fact_versions values(%s,%s,date '2025-01-01',
+          case when %s then '2000-01-01'::timestamptz else clock_timestamp() end,%s,%s,%s,%s)
+          returning recorded_at""", vid, key, early, 'WITHDRAWN' if withdraw else 'ASSERTED',
+                   code, score, day)
+
+    db.execute("""insert into evidence.fact_codes values
+        ('ICD','1','X','檢查結果甲'),('ICD','2','X','檢查結果乙'),('OTHER','1','X','檢查結果丙'),
+        ('ICD','2','NEW','新版結果'),('CARE','1','A','需照護'),('CARE','2','B','需照護'),
+        ('DEATH_STATUS','1','CERTIFIED','已證明死亡'),('STATUS','1','ALIVE','生存')""")
+    with rejects(db, "duplicate key", "23505"):
+        db.execute("insert into evidence.fact_codes values('ICD','1','X','重複')")
+    with rejects(db, "check constraint", "23514"):
+        db.execute("insert into evidence.fact_codes values(' ','1','X','空白')")
+    with rejects(db, "result_version", "23502"):
+        db.execute("insert into evidence.fact_codes values('ICD',null,'X','未指定版本')")
+    dx = series('CONDITION','CODE',['CERT','PATH'],'ICD',bool(incident_party))
+    score = series('BARTHEL','NUMBER',['SCALE'])
+    care = series('CARE','CODE',['SCALE'],'CARE')
+    death = series('DEATH','CODE',['DEATH','REMOVAL'],'DEATH_STATUS',bool(incident_party))
+    alive = series('LIVING','CODE',['REGISTER'],'STATUS')
+    date = series('ATTESTED','DATE',['NOTARY'])
+    for invalid in ('需照護','B','UNKNOWN'):
+        with rejects(db,'Invalid fact result'):
+            record(care,['SCALE'],invalid)
+    with rejects(db,'Invalid fact result'):
+        record(dx,['CERT'],'NEW')
+    with rejects(db,'Document type'):
+        record(alive,['REMOVAL'],'ALIVE')
+    with rejects(db,'Document type'):
+        record(death,['CERT'],'CERTIFIED')
+    for invalid in (-1,101):
+        with rejects(db,'Invalid fact result'):
+            record(score,['SCALE'],score=invalid)
+    with rejects(db,'Invalid fact result'):
+        record(score,['SCALE'],'A')
+    with rejects(db,'Missing or premature'):
+        record(dx,[],'X')
+    with rejects(db,'Missing or premature'):
+        record(dx,['PATH'],'X',early=True)
+    with rejects(db,'Invalid fact sequence'):
+        record(score,['SCALE'],withdraw=True)
+    record(date,['NOTARY'],day='2025-01-01')
+    record(death,['DEATH','REMOVAL'],'CERTIFIED')
+    record(alive,['REGISTER'],'ALIVE')
+    record(dx,['CERT','PATH'],'X')
+    record(care,['SCALE'],'A')
+    first = record(score,['SCALE'],score=20)
+    second = record(score,['SCALE'],score=40)
+    last = record(score,['SCALE'],withdraw=True)
+    lookup = "select max(measurement) from evidence.as_of(%s,%s,%s)"
+    for clock, expected in ((first,20),(second,40),(last,None)):
+        assert one(db,lookup,score,'2025-01-01',clock)==expected
+    assert one(db,lookup,score,'2024-12-31',first) is None
+    assert one(db,"""select count(distinct v.fact_id) from evidence.fact_versions v
+        join evidence.fact_sources using(fact_version_id) where evidence_id=%s""",docs['SCALE'])==2
+    with rejects(db,'Fact sources sealed'):
+        db.execute("""insert into evidence.fact_sources select fact_version_id,%s
+         from evidence.fact_versions where fact_id=%s""",(docs['SCALE'],alive))
+    with rejects(db,'check constraint','23514'):
+        record(dx,['CERT'],'X',score=1)
+    assert one(db,"""select result_name from evidence.fact_versions join evidence.fact_series using(fact_id)
+        join evidence.fact_types using(fact_type_id) join evidence.fact_codes using(result_scheme,result_version,result_code)
+        where fact_id=%s""",care)=='需照護'
+    print("  7 document types, coded/date/score facts, source sealing and as-of withdrawal OK")
+
+
+DOCUMENTS = ('NOTARY','CERT','DEATH','PATH','SCALE','REMOVAL','REGISTER')
+
+
+def code_cases(db, party, proof, docs):
     incident, subject = uuid4(), uuid4()
 
     def fact(table):
@@ -106,20 +194,8 @@ def code_cases(db, party, proof):
                    (fact("incidents"), incident))
         db.execute("insert into claim.h_incident_parties values(%s,%s,%s,%s)",
                    (fact("incident_parties"), subject, incident, party))
-        db.execute("""insert into product.criterion_outcomes values
-            ('CARE/1','A','需照護'),('CARE/2','B','需照護')""")
-        finding = """insert into claim.functional_findings
-            values(uuidv7(),%s,'CARE/1',%s,current_date)"""
-        for bad in ("需照護", "B", "UNKNOWN"):
-            with rejects(db, "foreign key", "23503"):
-                db.execute(finding, (subject, bad))
-        db.execute(finding, (subject, "A"))
-        assert one(db, """select result_name from claim.functional_findings
-            join product.criterion_outcomes using(criterion_ref,result_code)
-            where incident_party_id=%s""", subject) == "需照護"
-        diagnosis = "insert into medical.diagnoses values(%s,%s,%s,'X',current_date)"
+        document_cases(db, docs, party, subject)
         for scheme, version in (("A", "1"), ("A", "2"), ("B", "1")):
-            db.execute(diagnosis, (subject, scheme, version))
             db.execute("insert into claim.h_incident_categories values(%s,%s,%s,%s,'X')",
                        (fact("incident_categories"), incident, scheme, version))
             db.execute("insert into claim.h_procedures values(%s,%s,%s,%s,%s,'X',current_date)",
@@ -127,17 +203,6 @@ def code_cases(db, party, proof):
         assert one(db, "select count(*) from claim.incident_categories where incident_id=%s", incident) == 3
         assert one(db, """select count(distinct (procedure_scheme,procedure_version,procedure_code))
             from medical.procedures where incident_party_id=%s""", subject) == 3
-        with rejects(db, "duplicate key", "23505"):
-            db.execute(diagnosis, (subject, "A", "1"))
-        with rejects(db, "check constraint", "23514"):
-            db.execute(diagnosis, (subject, " ", "1"))
-        with rejects(db, "diagnosis_version", "23502"):
-            db.execute(diagnosis, (subject, "B", None))
-        link = "insert into medical.diagnosis_evidence values(%s,'B',%s,'X',current_date,%s)"
-        with rejects(db, "foreign key", "23503"):
-            db.execute(link, (subject, "2", proof))
-        db.execute(link, (subject, "1", proof))
-    print("  distinct namespaces and editions preserved in history, mixed diagnosis evidence rejected")
 
 
 def release(db, author, verifier, checker, source, sink, proof):
@@ -294,7 +359,12 @@ def run(connect, name, bundled, evm):
         assert first == send("directory", party)
         assert one(db, "select display_name from party.parties") == "B"
         assert one(db, "select display_name from claim.h_parties where change_id=%s", first) == "A"
-        code_cases(db, party, proof)
+        docs = {kind: uuid4() for kind in DOCUMENTS}
+        for kind, key in docs.items():
+            owners["documents"].execute("""insert into documents.versions values
+             (%s,'T',%s,'1','DOC','1',%s,repeat('b',64),'private://original')""", (key,kind,kind))
+            assert send("documents",key) == send("documents",key)
+        code_cases(db, party, proof, docs)
         for scheme, key in (("SCALE", metric), ("OTHER", uuid4())):
             owners["clinical"].execute("insert into clinical.assessment_metrics values(%s,'A','1','M')", (scheme,))
             owners["clinical"].execute("insert into clinical.metric_ids values(%s,%s,'A','1','M')", (key, scheme))
@@ -428,6 +498,27 @@ def main():
                 admin.execute("create role " + role + " login")
         with connect("postgres", "bootstrap") as admin:
             admin.execute("create database combined owner builder")
+            admin.execute("create database minimal owner builder")
+        with connect("minimal") as db:
+            db.execute(build("claims", []))
+            with db.transaction():
+                docs = {kind: uuid4() for kind in DOCUMENTS}
+                db.execute("insert into evidence.evidence_sources values('T','測試')")
+                for kind, key in docs.items():
+                    db.execute("insert into evidence.evidence_types values('DOC','1',%s,%s)",(kind,kind))
+                    db.execute("""insert into evidence.evidence_records values
+                        (%s,'T',%s,'1','DOC','1',%s,null,clock_timestamp())""",(key,kind,kind))
+                party = uuid4()
+                for name in ('parties','persons'):
+                    change = one(db, """insert into claim.fact_changes
+                        (entity_name,operation,effective_on,recorded_at,actor_ref)
+                        values(%s,'ASSERT',current_date,clock_timestamp(),'fixture') returning change_id""",name)
+                    db.execute("insert into claim.change_sources values(%s,%s)",(change,docs['NOTARY']))
+                    if name=='parties':
+                        db.execute("insert into claim.h_parties values(%s,%s,'PERSON','test')",(change,party))
+                    else:
+                        db.execute("insert into claim.h_persons values(%s,%s,null,null,null)",(change,party))
+                document_cases(db, docs, party)
         with connect("combined") as db:
             base = ("claims", *(p for p in PARTNERS if p not in ADAPTERS))
             db.execute(compose(base))
