@@ -1,12 +1,12 @@
 # 保險生命週期 · PostgreSQL 18
 
-只有一份理賠核心。以[業務能力](CAPABILITIES.md)選配實體表與約束，各領域可單庫、分庫或接入既有服務。[混合契約範例](LIFECYCLE.md)在一張保單中結合員工團體保障、眷屬資格、個人附約與財產保障。各標的有自己的生效期間、條件與條款，亦可共用限額。
+只有一份理賠核心。以[業務能力](docs/capabilities.md)選配實體表與約束，各領域可單庫、分庫或接入既有服務。[混合契約範例](docs/lifecycle.md)在一張保單中結合員工團體保障、眷屬資格、個人附約與財產保障。各標的有自己的生效期間、條件與條款，亦可共用限額。
 
 ## 在空庫建置
 
 這個專案維護 PostgreSQL 18 資料模型、約束、事件契約與授權。建庫與執行都不需要 Python。應用服務、簽核者、投遞與重試由部署方提供。[測試目錄](tests/README.md)內的驗算模型與轉接器僅用於驗收。
 
-在專案根目錄使用 awk 組裝，成功後再用 psql 執行。部署所需原始檔只有 [組裝工具](build_pg18.awk)、[模組清單](install/)、[領域 SQL](domains/) 和選用的外掛 SQL。可將組裝結果單獨交給資料庫管理員。請勿直接執行含條件指令的 SQL 範本。
+在專案根目錄用 [awk](build_pg18.awk) 組裝，成功後再用 psql 執行。每個[業務領域](domains/)及[外掛](adapters/)各有一個同名 SQL 入口。六份[共用定義](domains/shared/)在組裝時載入。只需將選定模組的輸出交給資料庫管理員。
 
 ```bash
 # 理賠只啟用指定能力
@@ -26,7 +26,7 @@ awk -f build_pg18.awk underwriting > underwriting.sql
 awk -f build_pg18.awk billing > billing.sql
 ```
 
-舊的 general、life 及 reference 入口均已移除。空庫腳本不支援原庫直接升級，[逐表責任](domains/ownership.md)與[舊資料銜接](CAPABILITIES.md)可供遷移規劃。
+建庫限空庫。模組各自提交。請先建立所需登入角色，勿直接執行含條件指令的範本。資料維護權見[領域責任](docs/ownership.md)。
 
 ## 資料表與欄位統計
 
@@ -93,7 +93,7 @@ awk -f build_pg18.awk billing > billing.sql
 
 [PostgreSQL 18 的 CHECK 約束](https://www.postgresql.org/docs/18/ddl-constraints.html#DDL-CONSTRAINTS-CHECK-CONSTRAINTS)允許運算結果為 NULL。因此 `valid_reason_v1` 明確檢查必填、禁填及適用的原因碼。例如 `PARTIAL + LIMIT_REACHED` 合法，`DENIED + LIMIT_REACHED` 和 `DENIED + NULL` 均拒絕。代碼集是版本化的內部契約，新增原因需同步調整相關約束與介面。
 
-**相容性**　新版空庫變更了欄名、代碼約束及簽核封包，規則來源摘要格式升為 `CORE-2/PG18-v2`。既有文字理由須經人工或已核准對照表轉碼，無法判定的案件待覆核。保留舊封包，不重寫歷史簽核。
+規則來源摘要格式為 `CORE-2/PG18-v2`。
 
 ## 領域與介面
 
@@ -101,25 +101,25 @@ awk -f build_pg18.awk billing > billing.sql
 |---|---|
 |商品、投保、核保與收費|[商品](domains/catalog.sql)、[投保](domains/applications.sql)、[核保](domains/underwriting.sql)、[收費](domains/billing.sql)|
 |保服、契變及再保|[保單](domains/policy_admin.sql)、[批改](domains/endorsements.sql)、[再保](domains/reinsurance.sql)|
-|多標的、主附約和條件|[投保明細](domains/applications.sql)、[保障區段](domains/sections.sql)、[理賠採信](domains/receive.sql)|
-|雙時間軸及跨案重審|[查詢及操作流程](TEMPORAL.md)、[本地歷史](domains/history.sql)、[重審範圍](domains/reassessment.sql)|
-|保障逆轉、補付及追回|[請款](domains/finance.sql)、[財務差額](domains/ledger.sql)、[追回與銀行入帳](domains/redress.sql)|
-|自負額與理算順序|[條款範例](DEDUCTIBLES.md)、[選項](domains/deductible_options.sql)、[核賠防護](domains/deductible_claims.sql)|
-|跨域投遞|[投遞方向與授權](domains/routes.sql)、[收送與去重](domains/events.sql)|
+|多標的、主附約和條件|[投保明細](domains/applications.sql)、[保障區段](domains/policy_admin.sql)、[理賠採信](domains/claims.sql)|
+|雙時間軸及跨案重審|[查詢及操作流程](docs/temporal.md)、[本地歷史](domains/shared/history.sql)、[重審範圍](domains/claims.sql)|
+|保障逆轉、補付及追回|[差額與銀行入帳](domains/finance.sql)|
+|自負額與理算順序|[條款範例](docs/deductibles.md)、[選項](domains/shared/deductible_options.sql)、[核賠防護](domains/claims.sql)|
+|跨域投遞|[領域間的投遞方向](docs/lifecycle.md)、[收送與去重](domains/shared/events.sql)|
 |會員、聯合發單及存證|[會員治理](domains/membership.sql)、[外部發單對照](adapters/mutual.sql)、[外部證明](adapters/notary.sql)|
-|理賠決策與重播來源|[理賠資料字典](insurance_claims_v0_1_9.md)、[核心表](domains/claims.sql)、[給付查核](domains/benefit_checks.sql)、[重播](domains/replay.sql)、[商品規則](domains/models.sql)|
+|理賠決策與重播|[資料字典](docs/claims.md)、[判準與重播](docs/replay.md)、[規則定義](docs/rules.md)、[理賠 SQL](domains/claims.sql)|
 
 每個模組個別提交。同庫也可將各模組逐一安裝，分別指定擁有者。建庫前建立需要的登入角色。測試中的角色接線見 [boundaries.py](tests/boundaries.py)。正式服務不應持有 CREATE、表格所有權、超級使用者權限或控制觸發器的權限。
 
 - 各 `<領域>_service` 只在本地讀取及追加指定資料。商品、理賠和財務的業務寫入者需依職務另外授權。核保轉審及契變核准分別使用 `underwriting_reviewer`、`endorsements_reviewer`。
 - 各 `relay_<來源>_<目的>` 僅可讀取來源端指定檢視表並在目的端執行 deliver。角色名稱使用 schema 名，例如 `relay_policy_admin_claim`。跨庫可使用相同角色名稱和不同憑證，連線分開。投遞帳號是信任邊界，不能交給前端。
 - `claims_<來源>_feed` 用於 catalog、directory、documents、policy_admin、clinical、registry 的識別、證據與規則投影。保服識別與效力事件都到達後才能登錄事故日保障。交易採 SERIALIZABLE。
-- 追回核准用 `finance_recovery_reviewer`，實收入帳用 `finance_bank_feed`，回送理賠用 `relay_finance_claim`。詳見[停復效與差額結算](TEMPORAL.md)。這些角色須在建庫前按需建立。
+- 追回核准用 `finance_recovery_reviewer`，實收入帳用 `finance_bank_feed`，回送理賠用 `relay_finance_claim`。詳見[停復效與差額結算](docs/temporal.md)。這些角色須在建庫前按需建立。
 - 聯合發單簽署者各自取得 mutual schema 的 USAGE 及 `mutual.sign(uuid,text)` 的 EXECUTE。會員投票只需 membership schema 的 USAGE 與 votes 的 INSERT。兩者分開授權。
 
 ## BR-84 與 BR-85 的提交順序
 
-每個啟用的範圍各用一個獨立登入帳號。角色由部署方建立，建庫腳本只向既有帳號授權。後建的帳號可用物件所有者重跑 [verifier_grants.sql](install/verifier_grants.sql)。缺少對應簽核時拒絕提交。
+每個啟用的範圍各用一個獨立登入帳號。角色由部署方建立，建庫腳本只向既有帳號授權。後建的帳號可用物件所有者重跑[理賠 SQL](domains/claims.sql)末段的 `do $grants$` 授權區塊。缺少對應簽核時拒絕提交。
 
 |範圍與登入身分|業務鍵|資料庫重新比對的時點|
 |---|---|---|
@@ -165,9 +165,9 @@ npm install --prefix /tmp/insurance-evm --ignore-scripts solc@0.8.30 ethers@6.15
 NODE_PATH=/tmp/insurance-evm/node_modules python tests/boundaries.py --evm
 ```
 
-`verify.py` 使用原有 641 筆 Gherkin 規格檢查統一核心，另有 219 組 CHECK 真值案例。獨立的 `tests/convergence.py` 枚舉五案的 1,440 組到達順序和重審，逐案核對累計前額和淨額。`capabilities.py` 將五項能力的 32 種組合逐一安裝於 PG18 新庫。`postgres18.py` 驗證兩種能力組合的規則圖、金額、審批和財務。`boundaries.py` 讓相同業務流程在同庫、分庫各走一次，並比較外部映射安裝前後的欄位。加上 `--evm` 時編譯及部署本機合約，驗證聯合授權摘要與回執，另模擬失敗、未達終局與重組。
+`verify.py` 使用 457 筆 Gherkin 規格檢查統一核心，另有 219 組 CHECK 真值案例。獨立的 `tests/convergence.py` 枚舉五案的 1,440 組到達順序和重審，逐案核對累計前額和淨額。`capabilities.py` 將五項能力的 32 種組合逐一安裝於 PG18 新庫。`postgres18.py` 驗證兩種能力組合的規則圖、金額、審批和財務。`boundaries.py` 讓相同業務流程在同庫、分庫各走一次，並比較外部映射安裝前後的欄位。加上 `--evm` 時編譯及部署本機合約，驗證聯合授權摘要與回執，另模擬失敗、未達終局與重組。
 
-實庫測試建立僅監聽私有 Unix socket 的暫時叢集。跨域流程的出單、契變、保障確認、給付封存、分配、準備金、請款、財務撥款及再保核對使用一般登入者與啟用的防護。理賠中段部分案件、理算明細、既定核定和預占資料由測試管理員以 replica 模式在獨立交易載入。完整 641 案的端到端測試仍待補齊。新增的[自負額流程](tests/deductibles.py)從商品至理賠封存均使用一般登入與正常觸發器，包含跨案重算及兩個交易爭用同一順位。
+實庫測試建立僅監聽私有 Unix socket 的暫時叢集。跨域流程的出單、契變、保障確認、給付封存、分配、準備金、請款、財務撥款及再保核對使用一般登入者與啟用的防護。理賠中段部分案件、理算明細、既定核定和預占資料由測試管理員以 replica 模式在獨立交易載入。完整 457 案的端到端測試仍待補齊。新增的[自負額流程](tests/deductibles.py)從商品至理賠封存均使用一般登入與正常觸發器，包含跨案重算及兩個交易爭用同一順位。
 
 小額網格採 2 或 3 行，每行 1 至 5、匯率 0.1 至 2.0、精度 0。兩種配置都逐一比對 SQL、Python 與獨立枚舉的最小絕對誤差解，另測小數精度 1 至 4。3,000 組中 2,601 組有解、399 組轉人工。16,000 次排列應保持業務行金額一致。
 

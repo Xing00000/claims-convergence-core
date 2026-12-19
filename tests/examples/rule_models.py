@@ -5,9 +5,6 @@ from calendar import monthrange
 from decimal import Decimal as D,ROUND_HALF_UP
 from collections import defaultdict
 from operator import eq,ge,lt,add,sub,mul,truediv
-import re
-doc=(Path(__file__).resolve().parents[2]/'claims_rule_definitions.md').read_text()
-sql=re.findall(chr(96)*3+r'sql\n([\s\S]*?)'+chr(96)*3,doc)
 def load(text):
     result=defaultdict(lambda:defaultdict(list))
     for st in parse_sql(text):
@@ -140,7 +137,7 @@ def evaluate(db,mid,ctx,output='PAYABLE',active=(),permitted=(),path=()):
         return source,groups
     return val(root,{},{})
 
-db=load(sql[0])
+db=load(Path(__file__).with_suffix('.sql').read_text())
 ids={r['model_versions'][0][0]:m for m,r in db.items()}
 def run(name,**values):return evaluate(db,ids[name],values)
 

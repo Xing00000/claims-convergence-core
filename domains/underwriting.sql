@@ -1,3 +1,7 @@
+begin;
+create schema underwriting;
+set local search_path=underwriting,pg_temp;
+--@include domains/shared/deductible_contract.sql
 create table underwriting.decisions (
  application_id uuid primary key,
  accepted boolean not null,
@@ -113,3 +117,44 @@ begin
  end if;
 end;
 $uw$;
+--@include domains/shared/immutable.sql
+--@links 'applications.submitted','endorsements.proposed'
+--@include domains/shared/events.sql
+create view underwriting.to_billing as select topic,object_id,revision,event_id,
+                    body as body from underwriting.outbox where topic in ('ruling');
+create view underwriting.to_policy_admin as select topic,object_id,revision,event_id,
+                    body as body from underwriting.outbox where topic in ('ruling','amended');
+create view underwriting.to_endorsements as select topic,object_id,revision,event_id,
+                    body as body from underwriting.outbox where topic in ('amended');
+do $routes$ begin
+if to_regrole('relay_applications_underwriting') is not null then
+             grant usage on schema underwriting to relay_applications_underwriting;
+             grant execute on function underwriting.deliver(text,text,uuid,integer,uuid,jsonb) to relay_applications_underwriting; end if;
+if to_regrole('relay_endorsements_underwriting') is not null then
+             grant usage on schema underwriting to relay_endorsements_underwriting;
+             grant execute on function underwriting.deliver(text,text,uuid,integer,uuid,jsonb) to relay_endorsements_underwriting; end if;
+if to_regrole('relay_underwriting_billing') is not null then
+             grant usage on schema underwriting to relay_underwriting_billing;
+             grant select on underwriting.to_billing to relay_underwriting_billing; end if;
+if to_regrole('relay_underwriting_policy_admin') is not null then
+             grant usage on schema underwriting to relay_underwriting_policy_admin;
+             grant select on underwriting.to_policy_admin to relay_underwriting_policy_admin; end if;
+if to_regrole('relay_underwriting_endorsements') is not null then
+             grant usage on schema underwriting to relay_underwriting_endorsements;
+             grant select on underwriting.to_endorsements to relay_underwriting_endorsements; end if;
+end; $routes$;
+create view underwriting.deductible_menu as
+         select object_id,revision,body->'options' as options,body->'programs' as programs,
+                body->'choices' as choices,body->'state' as publication
+          from underwriting.inbox_v1 where origin='applications' and topic='submitted';
+         do $read$ begin if to_regrole('underwriting_service') is not null then
+           grant select on underwriting.deductible_menu to underwriting_service;
+         end if; end; $read$;
+create view underwriting.deductible_reviews as
+          select object_id,body from underwriting.inbox_v1
+           where origin='endorsements' and topic='proposed';
+         do $read$ begin if to_regrole('underwriting_reviewer') is not null then
+            grant select on underwriting.deductible_reviews to underwriting_reviewer;
+         end if; end; $read$;
+--@include domains/shared/history.sql
+commit;

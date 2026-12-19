@@ -23,3 +23,11 @@ def compose(profiles, capabilities=None):
 
 def build(profile, capabilities=None):
     return compose([profile], capabilities)
+
+
+def replay_sql():
+    sql = build("claims")
+    _, start, tail = sql.partition("set local search_path = public, pg_temp;")
+    replay, end, _ = tail.partition("create function claim.capabilities_v1()")
+    assert start and end
+    return replay

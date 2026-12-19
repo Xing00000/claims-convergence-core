@@ -1,3 +1,7 @@
+begin;
+create schema applications;
+set local search_path=applications,pg_temp;
+--@include domains/shared/deductible_contract.sql
 create table applications.quotes (
  application_id uuid primary key,
  product_ref text not null check (btrim(product_ref)<>''),
@@ -152,3 +156,30 @@ end;
 $$;
 revoke all on function applications.submit_v1() from public;
 create trigger submit after insert on applications.proposals for each row execute function applications.submit_v1();
+--@include domains/shared/immutable.sql
+--@links 'catalog.offer'
+--@include domains/shared/events.sql
+create view applications.to_underwriting as select topic,object_id,revision,event_id,
+                    body as body from applications.outbox where topic in ('submitted');
+create view applications.to_policy_admin as select topic,object_id,revision,event_id,
+                    body as body from applications.outbox where topic in ('submitted');
+do $routes$ begin
+if to_regrole('relay_catalog_applications') is not null then
+             grant usage on schema applications to relay_catalog_applications;
+             grant execute on function applications.deliver(text,text,uuid,integer,uuid,jsonb) to relay_catalog_applications; end if;
+if to_regrole('relay_applications_underwriting') is not null then
+             grant usage on schema applications to relay_applications_underwriting;
+             grant select on applications.to_underwriting to relay_applications_underwriting; end if;
+if to_regrole('relay_applications_policy_admin') is not null then
+             grant usage on schema applications to relay_applications_policy_admin;
+             grant select on applications.to_policy_admin to relay_applications_policy_admin; end if;
+end; $routes$;
+create view applications.deductible_menu as
+         select object_id,revision,body->'options' as options,body->'programs' as programs,
+                body->'choices' as choices,body->'state' as publication
+          from applications.inbox_v1 where origin='catalog' and topic='offer';
+         do $read$ begin if to_regrole('applications_service') is not null then
+           grant select on applications.deductible_menu to applications_service;
+         end if; end; $read$;
+--@include domains/shared/history.sql
+commit;

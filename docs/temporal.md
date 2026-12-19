@@ -19,8 +19,8 @@ from claim.as_of('policy_admin','term',:'policy_id',date '2024-03-01',:'known_by
 ## 兩條時間軸
 
 - 業務日用當地契約日期，區間含起日、不含迄日。查詢先取本地截至該時點可以使用的版本，再取業務日之前或當日最後一個生效日。同日取較大版號。下個已知生效日截斷本段。原始訊息仍保留整份契約的到期日。
-- 歷史查詢要求含時區的截止時間。[事件查詢](domains/events.sql)只查本領域的 `timeline`。保服用發送端的記錄時間，理賠用收件版本連續後的採信可用時間。即使同庫也不跨領域取最新版。對外調閱須由獲准讀取該領域內容的帳號執行。
-- [本地事實索引](domains/history.sql)只留主鍵、有效區間和資料庫記錄時間。用 `known_facts('billing.movements', day, known_by)` 等函式在所屬 schema 查本地事實，再以主鍵取原件。這個查詢列出符合的歷次斷言，生命週期狀態由各領域依序解讀。技術登錄缺乏獨立生效日的項目採 UTC 登錄日，清單標為 `registration`。
+- 歷史查詢要求含時區的截止時間。[事件查詢](../domains/shared/events.sql)只查本領域的 `timeline`。保服用發送端的記錄時間，理賠用收件版本連續後的採信可用時間。即使同庫也不跨領域取最新版。對外調閱須由獲准讀取該領域內容的帳號執行。
+- [本地事實索引](../domains/shared/history.sql)只留主鍵、有效區間和資料庫記錄時間。用 `known_facts('billing.movements', day, known_by)` 等函式在所屬 schema 查本地事實，再以主鍵取原件。這個查詢列出符合的歷次斷言，生命週期狀態由各領域依序解讀。技術登錄缺乏獨立生效日的項目採 UTC 登錄日，清單標為 `registration`。
 - 記錄時間由 PostgreSQL 在本地寫入時取得。查詢只看已可見的記錄。長交易的寫入時間與提交瞬間可能不同，跨庫也沒有全域提交時鐘。稽核特定決策要以封存的版本、輸入與驗算包為準。
 
 |流程|業務時間依據|
@@ -36,12 +36,12 @@ from claim.as_of('policy_admin','term',:'policy_id',date '2024-03-01',:'known_by
 
 ## 接收與重審
 
-1. [傳輸契約](domains/events.sql)以來源、主題、物件、版號及事件識別去重。先寫入 `deliveries_v2`，有缺口可從 `gaps` 查出。收件回執表示已持久保存，補齊前版才依序寫入 `inbox_v1`。有保單缺版時阻擋新採信和封存。相同事件異文拒絕。舊的單據與參照資料 `receive_v1` 仍使用自己的版本協定。
+1. [傳輸契約](../domains/shared/events.sql)以來源、主題、物件、版號及事件識別去重。先寫入 `deliveries_v2`，有缺口可從 `gaps` 查出。收件回執表示已持久保存，補齊前版才依序寫入 `inbox_v1`。有保單缺版時阻擋新採信和封存。相同事件異文拒絕。舊的單據與參照資料 `receive_v1` 仍使用自己的版本協定。
 2. 依 `claim.pending_adoptions` 核對保障。以原案號再次執行 `Claims.register`。保單、標的、保障、幣別與事故日不可換。重送已存版本比對完整內容，成功只回覆原識別。採信紀錄追加至 `cover_adoptions`。原 `loss_cover` 名稱提供目前採信的檢視表。新案須符合有效保障。既有案得追加保服確認的停效、撤銷或解約事證，標的與條件查核仍然適用。
 3. `claim.run_cover` 固定試算當時已採信的版本。變更後舊簽核包仍可重建。從 `adjudication.pending_reassessments` 查採信與核定版本不同的審理單元。已採信新版仍不會自動改錢。取得這些審理單元原核損，再合併本次新案或修正核損。
 4. 外部重審程式接收完整核損，依商品順位重算舊、新帳戶，傳回須重審的單元、前額、順位、各項金額、原決定及差額。每筆建立新試算，使用 `adjudication.record_deductible` 記錄採用內容，逐筆驗算並獨立核准。核准內容有變必須重新驗算。
 5. 提交前核對已核准的清單。主鍵為原試算識別。整批以 SERIALIZABLE 提交，封存時間一致。延遲約束重查兩邊帳戶的每一順位、累計前額及共用上限。漏掉受影響案件會回滾。遇 40001 或 40P01 回滾整批，重新讀取並計畫。回執遺失時先以原清單重送。
-6. 理賠每個審理單元送出有前版鏈結的 `adjustment`，包括負的舊額、新額及淨差。財務以 [accrue](domains/ledger.sql) 在本地收件交易按差額借記理賠費用、貸記應付理賠，負差反向，零差留回執。不同案件的訊息可能分時送達。跨庫對帳要等受影響案件的版次全部到齊。
+6. 理賠每個審理單元送出有前版鏈結的 `adjustment`，包括負的舊額、新額及淨差。財務以 [accrue](../domains/finance.sql) 在本地收件交易按差額借記理賠費用、貸記應付理賠，負差反向，零差留回執。不同案件的訊息可能分時送達。跨庫對帳要等受影響案件的版次全部到齊。
 
 ## 同案拒賠、復效與跨案範圍
 
@@ -52,7 +52,7 @@ select unit_id, case_id, needs_adoption, needs_review
 from adjudication.review_scope(array[:'unit_id'::uuid]);
 ```
 
-[候選範圍](domains/reassessment.sql)沿共用限額、契約池、自負額、關聯保單及前項給付遞迴去重。歷史關聯可能擴大候選集合。各商品依本身的核賠規則決定受影響金額。D1 重播會自動計算同帳戶後續順位的影響，其餘商品仍須提供自己的重算邏輯。候選清單本身無權核賠。
+[候選範圍](../domains/claims.sql)沿共用限額、契約池、自負額、關聯保單及前項給付遞迴去重。歷史關聯可能擴大候選集合。各商品依本身的核賠規則決定受影響金額。D1 重播會自動計算同帳戶後續順位的影響，其餘商品仍須提供自己的重算邏輯。候選清單本身無權核賠。
 
 停效後，原核定有效到新決定獲准並封存為止。D1 會提出拒賠建議。事證撤回可由審理端明示拒賠理由 `EVIDENCE_REVOKED`。原決定、採信版本與拒賠理由納入 RUN 核准內容。拒賠用零金額、無扣抵的試算，經覆核後取代舊決定。復效可循決定鏈找到上次核損，覆核人員可調整核損並重新簽核。復效本身不會撥款。若保障標的消失或附約條件缺件，須先補足資格證據。
 
@@ -60,7 +60,7 @@ from adjudication.review_scope(array[:'unit_id'::uuid]);
 
 已固定契約版本的核定送出 `adjustment`。請款介面另送審理單元、決定、銀行本金與原幣本金。BR-84 核准的原幣指令金額扣掉利息後才是原幣本金。例中 USD 100 核給，銀行付 TWD 2 本金及 TWD 1 利息，原指令本金 USD 1，應付餘額 USD 99。不能用已取整的台幣反推美元。跨幣別會計匯差、換匯分錄及跨幣別追回另需財務規則。
 
-`finance.unit_balances` 按單元與幣別核對已過帳本金及實收。執行前另扣除已在途而尚未過帳的請款。以下為[同幣別驗收](tests/redress.py)，金額為新台幣。
+`finance.unit_balances` 按單元與幣別核對已過帳本金及實收。執行前另扣除已在途而尚未過帳的請款。以下為[同幣別驗收](../tests/redress.py)，金額為新台幣。
 
 |階段|核給|累計已付|累計追回|淨付|待補付|待追回|
 |---|---:|---:|---:|---:|---:|---:|
@@ -70,7 +70,7 @@ from adjudication.review_scope(array[:'unit_id'::uuid]);
 |復效並重新核損|200,000|250,000|100,000|150,000|50,000|0|
 |補付已過帳|200,000|300,000|100,000|200,000|0|0|
 
-1. `finance_recovery_reviewer` 用 [finance.authorize_recovery](domains/redress.sql) 逐筆核准，綁定原請款、最新核定、幣別與金額。已核准未收的同版金額占用可追回額度。
+1. `finance_recovery_reviewer` 用 [finance.authorize_recovery](../domains/finance.sql) 逐筆核准，綁定原請款、最新核定、幣別與金額。已核准未收的同版金額占用可追回額度。
 2. `finance_bank_feed` 用獨立登入執行 `finance.receive_recovery`，核對銀行參考、日期、幣別、金額及有效核定。每筆實收對應一張核准單。收款、借記銀行、貸記應付理賠與 `recovered` 事件在同一交易提交。過版款項須人工核對，原成功回執可重送。
 3. `relay_finance_claim` 回送實收結果。補付仍需新請款與授權。只准依財務端連續收到的核定執行，外域尚未傳來的決定無法預知。各端使用 SERIALIZABLE。序列化衝突後重讀，不得用另一個銀行參考重複入帳。
 
@@ -78,6 +78,6 @@ from adjudication.review_scope(array[:'unit_id'::uuid]);
 
 ## 部署及重現
 
-依 [README](README.md) 建立空庫。先建立需要的 `relay_claim_finance`、`relay_finance_claim`、`finance_recovery_reviewer` 及 `finance_bank_feed`，同庫及分庫使用相同投影。既有庫切換前，保存舊簽核包及來源業務鍵，取得核准的商品順位，從歷史採信證據回填時間及版號，按帳戶比對逐案差額。不可拿現在的批次匯入時間冒充過去知悉時間。此版本未提供舊庫原地遷移。
+依 [README](../README.md) 建立空庫。先建立需要的 `relay_claim_finance`、`relay_finance_claim`、`finance_recovery_reviewer` 及 `finance_bank_feed`，同庫及分庫使用相同投影。批次匯入時間不能代替原始知悉時間。
 
-[跨域測試](tests/deductibles.py)走真實商品發版、核保、批改與理賠簽核。[財務補充測試](tests/temporal.py)以合成的外部付款請款和本金分配，實際走財務核准、撥款登錄與傳票核對。使用本地測試叢集，未對外撥款。
+[跨域測試](../tests/deductibles.py)走真實商品發版、核保、批改與理賠簽核。[財務補充測試](../tests/temporal.py)以合成的外部付款請款和本金分配，實際走財務核准、撥款登錄與傳票核對。使用本地測試叢集，未對外撥款。

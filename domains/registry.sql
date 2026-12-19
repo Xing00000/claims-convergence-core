@@ -1,3 +1,6 @@
+begin;
+create schema registry;
+set local search_path=registry,pg_temp;
 create table registry.catastrophes (
  catastrophe_id uuid not null default uuidv7(),
  primary key (catastrophe_id)
@@ -12,3 +15,7 @@ create table registry.catastrophe_codes (
 create view registry.outgoing as
  select catastrophe_id as object_id, 1::bigint as revision, '{}'::jsonb as payload
  from registry.catastrophes;
+--@include domains/shared/immutable.sql
+--@include domains/shared/feed.sql
+--@include domains/shared/history.sql
+commit;
