@@ -163,6 +163,7 @@ create table catalog.rule_fact_inputs (
   fact_scheme text check (fact_scheme ~ '^[^[:space:]]+$'),
   fact_version text check (fact_version ~ '^[^[:space:]]+$'),
   fact_code text check (fact_code ~ '^[^[:space:]]+$'),
+  is_cause boolean not null default false check (not is_cause or fact_code is not null),
   primary key (rule_version_id, entity_name),
   unique (rule_version_id,fact_scheme,fact_version,fact_code),
   check ((num_nonnulls(fact_scheme,fact_version,fact_code)=0 and left(entity_name,1)<>'@')
@@ -583,6 +584,9 @@ begin
    where i.rule_version_id=k and i.criterion_ref is not null and not exists(
     select from catalog.criterion_outcomes o where o.criterion_ref=i.criterion_ref))
  then raise exception 'BR86: empty input vocabulary'; end if;
+ if exists(select from catalog.award_requirements a where a.rule_version_id=k and a.death_basis='ACCIDENTAL')
+    and not exists(select from catalog.rule_fact_inputs q where q.rule_version_id=k and q.is_cause)
+ then raise exception 'Accidental death requires a declared cause input'; end if;
  ids:=rules.closure85(root_id);
  source_doc:=jsonb_build_object('root',root_id,'format','CORE-2/PG18-v2');
  foreach tab in array array['model_versions','nodes','input_nodes','benefit_inputs','constants','operations',

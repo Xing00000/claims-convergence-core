@@ -52,18 +52,22 @@ PLANS = {
 }
 
 
-def publish(author, verifier, checker, sources, sinks, relay, proof):
+def publish(author, verifier, checker, sources, sinks, relay, proof, existing=None):
     rule, clause, version, model = [uuid4() for _ in range(4)]
     with author.transaction():
-        author.execute("insert into catalog.clauses values(%s,'CORE','D1','Property')", (clause,))
+        edition = '2' if existing else '1'
+        if existing:
+            clause = existing
+        else:
+            author.execute("insert into catalog.clauses values(%s,'CORE','D1','Property')", (clause,))
         author.execute(
-            "insert into catalog.clause_versions values(%s,%s,'1',%s)", (version, clause, proof)
+            "insert into catalog.clause_versions values(%s,%s,%s,%s)", (version, clause, edition, proof)
         )
         author.execute("insert into catalog.clause_benefits values(%s,'CORE','1','TEST')", (version,))
         author.execute(
             """insert into catalog.calculation_rule_versions
-          values(%s,'CORE','D1','1',%s,null,now(),'sha256:'||repeat('d',64),1000,'TWD',array['loss'])""",
-            (rule, START),
+          values(%s,'CORE','D1',%s,%s,null,now(),'sha256:'||repeat('d',64),1000,'TWD',array['loss'])""",
+            (rule, edition, START),
         )
         author.execute(
             "insert into catalog.benefit_rules values(%s,'D1',%s,'CORE','1','TEST',false)", (rule, version)
@@ -79,16 +83,20 @@ def publish(author, verifier, checker, sources, sinks, relay, proof):
             author.execute("insert into catalog.rule_fact_inputs values(%s,%s,false)", (rule, entity))
         author.execute("""insert into catalog.rule_fact_inputs
             values(%s,'@area',false,'APPRAISAL','1','AREA')""",(rule,))
-        author.execute("insert into rules.model_versions values(%s,'property','1','CORE-2')", (model,))
+        author.execute("""insert into catalog.rule_fact_inputs
+            values(%s,'@cause',false,'REPORT','1','CAUSE',true)""",(rule,))
+        author.execute("insert into rules.model_versions values(%s,'property',%s,'CORE-2')", (model,edition))
         author.execute("insert into rules.nodes values(%s,'gross')", (model,))
         author.execute("insert into rules.outputs values(%s,'PAYABLE','gross')", (model,))
         author.execute("insert into rules.constants values(%s,'gross','MONEY','100')", (model,))
         author.execute("insert into rules.bindings values(%s,%s)", (model, rule))
-        with rejects(author, "empty input vocabulary"):
-            author.execute("select rules.proposal85(%s,%s,'owner')", (rule, proof))
-        with rejects(author, "check constraint", "23514"):
-            author.execute("insert into catalog.criterion_outcomes values('PROPERTY','YES',' ')")
-        author.execute("insert into catalog.criterion_outcomes values('PROPERTY','YES','符合財產保障')")
+        if not existing:
+            with rejects(author, "empty input vocabulary"):
+                author.execute("select rules.proposal85(%s,%s,'owner')", (rule, proof))
+            with rejects(author, "check constraint", "23514"):
+                author.execute("insert into catalog.criterion_outcomes values('PROPERTY','YES',' ')")
+            author.execute("insert into catalog.criterion_outcomes values('PROPERTY','YES','符合財產保障')")
+            author.execute("insert into catalog.criterion_outcomes values('PROPERTY','NO','未符合財產保障')")
         for rank, code in enumerate(("FIRE", "FLOOD"), 1):
             author.execute(
                 "insert into catalog.deductible_sections values(%s,%s,'CAT',%s)", (rule, code, rank)
@@ -130,6 +138,7 @@ def publish(author, verifier, checker, sources, sinks, relay, proof):
                 )
     packet = one(author, "select rules.proposal85(%s,%s,'owner')::text", rule, proof)
     assert json.loads(packet)["outcomes"] == [
+        dict(criterion_ref="PROPERTY", result_code="NO", result_name="未符合財產保障"),
         dict(criterion_ref="PROPERTY", result_code="YES", result_name="符合財產保障")
     ]
     assert len(json.loads(packet)["catalog.deductible_options"]) == len(PLANS)
@@ -145,6 +154,8 @@ def publish(author, verifier, checker, sources, sinks, relay, proof):
     with rejects(sinks["catalog"].db, "missing or mismatched"):
         sinks["catalog"].receive(replace(message, payload=message.payload.replace('"MAX"', '"MIN"')))
     sinks["catalog"].receive(message)
+    if existing:
+        return rule, version
     for dest in ("applications", "policy_admin"):
         relay("catalog", dest, "offer", rule)
     return Released(sources["catalog"].db, rule), clause, version
@@ -380,6 +391,12 @@ def exercise(
         values('APPRAISAL','1','AREA','公證受損面積','NUMBER','UCUM','m2',0) returning fact_type_id""")
     db.execute("""insert into evidence.fact_source_types select %s,type_scheme,type_version,type_code
         from evidence.evidence_records where evidence_id=%s""",(damage_type,proof))
+    cause_type = one(db, """insert into evidence.fact_types
+        (fact_scheme,fact_version,fact_code,fact_name,result_kind,result_scheme,result_version)
+        values('REPORT','1','CAUSE','通報成因','CODE','WEATHER','1') returning fact_type_id""")
+    db.execute("insert into evidence.fact_codes values('WEATHER','1','RAIN','豪雨')")
+    db.execute("""insert into evidence.fact_source_types select %s,type_scheme,type_version,type_code
+        from evidence.evidence_records where evidence_id=%s""",(cause_type,proof))
     offer, clause, version = publish(author, verifier, checker, sources, sinks, relay, proof)
     book, issued, flood, a, b = originate(svc, reviewers, relay, offer, send, proof)
     delayed = []
@@ -425,7 +442,7 @@ def exercise(
         return key
 
     loss_ids = {}
-    damage = {}
+    damage, causes = {}, {}
 
     def event(day):
         incident, rev = uuid4(), uuid4()
@@ -443,6 +460,12 @@ def exercise(
                 "insert into claim.h_incident_parties values(%s,uuidv7(),%s,%s)",
                 (fact("incident_parties", day), incident, actor),
             )
+            series = one(db, """insert into evidence.fact_series(fact_type_id,incident_id)
+                values(%s,%s) returning fact_id""",cause_type,incident)
+            causes[rev] = uuid4()
+            db.execute("insert into evidence.fact_sources values(%s,%s)",(causes[rev],proof))
+            db.execute("""insert into evidence.fact_versions
+                values(%s,%s,%s,now(),'ASSERTED','RAIN',null,null)""",(causes[rev],series,day))
         return incident, rev
 
     def open_case(v, subject, occurrence, day=None):
@@ -496,15 +519,16 @@ def exercise(
                 recorded_at,state_code,measurement) values(%s,%s,%s,now(),'ASSERTED',12.5)""",
                 (damage[unit],series,day))
             db.execute(
-                "insert into adjudication.assessment_cases values(%s,%s,'PROPERTY','loss')",
-                (assessment, unit),
+                "insert into adjudication.assessment_cases values(%s,%s,'PROPERTY','loss',%s)",
+                (assessment, unit,issued.rule_id),
             )
             db.execute(
-                "insert into adjudication.benefit_eligibility_assessments values(%s,%s,%s,'YES',now(),'adjuster')",
-                (finding, assessment, day),
+                "insert into adjudication.benefit_eligibility_assessments values(%s,%s,%s,'YES',now(),'adjuster',%s)",
+                (finding, assessment, day, day),
             )
             db.execute("insert into adjudication.assessment_evidence values(%s,%s)", (finding, proof))
             db.execute("insert into adjudication.assessment_facts values(%s,%s)",(finding,damage[unit]))
+            db.execute("insert into adjudication.assessment_facts values(%s,%s)",(finding,causes[rev]))
         return unit, cov, day, rev, unit_fact, link_fact, finding
 
     def run(case, gross, net, negative=False, context=None, denial=None):
@@ -609,6 +633,7 @@ def exercise(
                     archive()
         check_area = """insert into adjudication.run_fact_checks values(%s,'@area','USED',
             encode(sha256(convert_to(%s::text,'UTF8')),'hex'),null,%s)"""
+        db.execute(check_area.replace('@area','@cause'),(k,causes[rev],proof))
         if negative:
             with rejects(db,"inconsistent fact inventory"):
                 archive()
@@ -617,8 +642,11 @@ def exercise(
                 archive()
         db.execute(check_area,(k,damage[unit],proof))
         packet = one(db, "select claim.envelope84('RUN',%s,%s)::text", k, Jsonb(header))
+        assert json.loads(packet)["incident_revisions"] == [str(rev)]
         assert json.loads(packet)["document_inputs"] == [
-            {"run_id":str(k), "entity_name":"@area", "fact_version_id":str(damage[unit])}]
+            {"run_id":str(k), "entity_name":"@area", "fact_version_id":str(damage[unit]),"is_cause":False},
+            {"run_id":str(k), "entity_name":"@cause", "fact_version_id":str(causes[rev]),"is_cause":True}]
+        assert json.loads(packet)["assessments"][0]["clause_version_id"] == str(version)
         if not denial:
             expected = json.loads(packet)["deductible"]
             assert expected["gross_minor"] == gross and expected["payable"] == net
@@ -633,7 +661,7 @@ def exercise(
         )
         return k, net, loss_ids[unit], gross
 
-    def seal(result, previous=None, conn=db, adopted=None):
+    def seal(result, previous=None, conn=db, adopted=None, finding="PROXIMATE"):
         k, net, loss, gross = result
         with conn.transaction():
             decision = one(
@@ -652,10 +680,13 @@ def exercise(
                 (decision, loss, proof),
             )
             if adopted is None:
-                adopted = one(conn,"select fact_version_id from adjudication.v_run_document_inputs where run_id=%s",k)
+                adopted = one(conn,"select fact_version_id from adjudication.v_run_document_inputs where run_id=%s and not is_cause",k)
             if adopted:
                 conn.execute("insert into adjudication.decision_facts values(%s,%s,'CURRENT')",
                              (decision,adopted))
+                conn.execute("""insert into adjudication.decision_facts
+                    select %s,fact_version_id,'CURRENT',%s from adjudication.v_run_document_inputs
+                    where run_id=%s and is_cause""",(decision,finding,k))
             conn.execute(
                 "insert into adjudication.decision_seals values(%s,clock_timestamp())", (decision,)
             )
@@ -677,7 +708,7 @@ def exercise(
             k, _, loss, gross = outcome
             batch.append(
                 Approved(
-                    "reviewer", k, item.replaces, () if item.denial else ((loss, gross),), item.denial
+                    "reviewer", k, item.replaces, () if item.denial else ((loss, gross),), item.denial, "PROXIMATE"
                 )
             )
         return plan, batch
@@ -703,6 +734,56 @@ def exercise(
     day = site.effective_on
     old_storm = event(day)
     old_a = open_case(issued, a, old_storm, day)
+    # Routing never adjudicates coverage. Neither edition is selected by criterion name alone.
+    with db.transaction(force_rollback=True):
+        submission, item = uuid4(),uuid4()
+        db.execute("insert into claim.h_claim_submissions values(%s,%s,now())",
+                   (fact("claim_submissions",day),submission))
+        db.execute("insert into claim.h_submission_items values(%s,%s,%s)",
+                   (fact("submission_items",day),item,submission))
+        db.execute("insert into claim.claim_item_assignments values(%s,%s,clock_timestamp())",(cid(old_a),item))
+        route = "insert into claim.intake_routes values(%s,%s,clock_timestamp(),%s,'intake',%s)"
+        for state,reason in [('NOT_INSURED','NO_POLICY'),('OUT_OF_PERIOD','DATE_MISMATCH'),
+                             ('SUBJECT_NOT_COVERED','SUBJECT_MISMATCH'),('MATCHED','EXCLUSION')]:
+            with rejects(db,'check constraint','23514'):
+                db.execute(route,(cid(old_a),item,state,reason))
+        db.execute(route,(cid(old_a),item,'MATCHED',None))
+
+    other_rule, other_version = publish(author,verifier,checker,sources,sinks,relay,proof,existing=clause)
+    with db.transaction(force_rollback=True):
+        old_case = one(db,"select assessment_case_id from adjudication.benefit_eligibility_assessments where determination_id=%s",old_a[-1])
+        case2 = one(db,"""insert into adjudication.assessment_cases
+            values(uuidv7(),%s,'PROPERTY','loss',%s) returning assessment_case_id""",old_a[0],other_rule)
+        assess = """insert into adjudication.benefit_eligibility_assessments
+            values(uuidv7(),%s,%s,'NO',clock_timestamp(),'adjuster',%s) returning determination_id"""
+        with rejects(db,"Clause not applicable"):
+            one(db,assess,case2,day,day)
+        past = one(db,'select clock_timestamp()')
+        db.execute("""insert into policy.coverage_clauses values(uuidv7(),%s,%s,%s,null,clock_timestamp(),%s)""",
+                   (old_a[1],other_version,START,proof))
+        editions = """select rule_version_id from adjudication.fact_candidates(%s,%s,%s)
+            where fact_version_id=%s and coverage_id=%s"""
+        cause = causes[old_storm[1]]
+        for stamp,expected in ((past,issued.rule_id),(one(db,'select clock_timestamp()'),other_rule)):
+            assert db.execute(editions,(cid(old_a),day,stamp,cause,old_a[1])).fetchall()==[(expected,)]
+        with rejects(db,"Clause not applicable"):
+            one(db,assess,old_case,day,day)
+        unrelated = event(day)
+        changed = one(db,assess,case2,day,day)
+        with rejects(db,'Fact outside assessment incident'):
+            db.execute("insert into adjudication.assessment_facts values(%s,%s)",(changed,causes[unrelated[1]]))
+        db.execute("insert into adjudication.assessment_facts values(%s,%s)",(changed,cause))
+        db.execute("insert into adjudication.assessment_evidence values(%s,%s)",(changed,proof))
+        assert set(db.execute("""select a.rule_version_id,a.result_code from claim.v_assessments a
+            join adjudication.assessment_facts f using(determination_id)
+            where f.fact_version_id=%s and a.review_unit_id=%s""",(cause,old_a[0])).fetchall()) == {
+                (issued.rule_id,'YES'),(other_rule,'NO')}
+        trial = one(db,"""insert into adjudication.claim_calculations
+            values(uuidv7(),%s,%s,%s,clock_timestamp(),clock_timestamp(),%s,'engine',0) returning run_id""",
+            old_a[0],issued.rule_id,day,proof)
+        with rejects(db,"Assessment outside run"):
+            db.execute("insert into adjudication.run_assessments values('CURRENT',%s,%s)",(trial,changed))
+        print("  intake cannot deny, same incident and criterion across two editions YES/NO, no cross-use OK")
     with db.transaction(force_rollback=True):
         patient = one(db, "select incident_party_id from claim.incident_parties where incident_id=%s",old_storm[0])
         encounter = uuid4()
@@ -812,6 +893,8 @@ def exercise(
         seal(approved_a, adopted=damage[old_b[0]])
     with rejects(db,"Missing adoption"):
         seal(approved_a,adopted=False)
+    with rejects(db,"Causal finding"):
+        seal(approved_a,finding=None)
     first_old = seal(approved_a, adopted=damage[old_a[0]])
     with db.transaction(force_rollback=True):
         old = damage[old_a[0]]
@@ -822,12 +905,27 @@ def exercise(
             'ASSERTED',14.5 from evidence.fact_versions where fact_version_id=%s""",(corrected,old))
         assert one(db, """select exists(select from claim.v_impacted_units23
             where kind='FACT' and event_id=%s and review_unit_id=%s)""",corrected,old_a[0])
-        assert one(db,"select fact_version_id from adjudication.decision_facts where decision_id=%s",
+        assert one(db,"select fact_version_id from adjudication.decision_facts where decision_id=%s and finding_code is null",
                    first_old)==old
         assert not one(db,"select evidence.usable(%s,%s,%s,clock_timestamp(),true)",old,approved_a[0],day)
     print("  nonmedical document adopted, wrong property rejected, correction routed to sealed case")
     approved_b = run(old_b, 500000, 470000)
-    seal(approved_b)
+    second_old = seal(approved_b,finding="CONTRIBUTING")
+    assert set(db.execute("""select finding_code from adjudication.decision_facts
+        where decision_id in (%s,%s) and fact_version_id=%s""",
+        (first_old,second_old,causes[old_storm[1]])).fetchall()) == {("PROXIMATE",),("CONTRIBUTING",)}
+    with db.transaction(force_rollback=True):
+        withdrawn = uuid4()
+        db.execute("insert into evidence.fact_sources values(%s,%s)",(withdrawn,proof))
+        db.execute("""insert into evidence.fact_versions
+            select %s,fact_id,effective_on,clock_timestamp(),'WITHDRAWN',null,null,null
+            from evidence.fact_versions where fact_version_id=%s""",(withdrawn,causes[old_storm[1]]))
+        impacted = db.execute("""select review_unit_id from claim.v_impacted_units23
+            where kind='FACT' and event_id=%s""",(withdrawn,)).fetchall()
+        assert {old_a[0],old_b[0]} <= {u for u, in impacted}
+        assert not one(db,"""select exists(select from adjudication.fact_candidates(%s,%s,clock_timestamp())
+            where fact_version_id=%s)""",cid(old_a),day,causes[old_storm[1]])
+    print("  shared incident version, independent contractual cause findings and withdrawal OK")
     assert awards(old_a, old_b) == [250000, 470000]
     before = one(db, "select clock_timestamp()")
     cutoff = Cutoff(day, before)

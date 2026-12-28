@@ -115,6 +115,7 @@ class Approved:
     # Property items are expressed in minor units. Other modules may have no item.
     losses: tuple[tuple[UUID, int], ...] = ()
     denial: str | None = None
+    cause_finding: str | None = None
 
 
 class Settlement(Protocol):
