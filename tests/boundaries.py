@@ -71,7 +71,7 @@ def install(connect, name, bundled):
             "property.catastrophe_codes",
         ):
             assert one(db, "select to_regclass(%s)", t) is None
-        assert one(db, "select count(*) from pg_tables where tableowner=current_user") == 390
+        assert one(db, "select count(*) from pg_tables where tableowner=current_user") == 386
     for n in PARTNERS:
         with connect(names[n], n + "_owner") as db:
             db.execute(build(n))
@@ -196,11 +196,28 @@ def code_cases(db, party, proof, docs):
                    (fact("incident_parties"), subject, incident, party))
         document_cases(db, docs, party, subject)
         for scheme, version in (("A", "1"), ("A", "2"), ("B", "1")):
-            db.execute("insert into claim.h_incident_categories values(%s,%s,%s,%s,'X')",
-                       (fact("incident_categories"), incident, scheme, version))
+            # Classifications are coded assertions with documentary provenance, even before a policy exists.
+            kind = one(db, """insert into evidence.fact_types
+                (fact_scheme,fact_version,fact_code,fact_name,result_kind,result_scheme,result_version)
+                values('OBS',%s,%s,'事件分類','CODE',%s,%s) returning fact_type_id""",
+                version,scheme,scheme,version)
+            db.execute("insert into evidence.fact_codes values(%s,%s,'X','分類')",(scheme,version))
+            db.execute("""insert into evidence.fact_source_types select %s,type_scheme,type_version,type_code
+                from evidence.evidence_records where evidence_id=%s""",(kind,proof))
+            with rejects(db,'check constraint','23514'):
+                db.execute("""insert into evidence.fact_series(fact_type_id,incident_id,incident_party_id)
+                    values(%s,%s,%s)""",(kind,incident,subject))
+            series = one(db,"""insert into evidence.fact_series(fact_type_id,incident_id)
+                values(%s,%s) returning fact_id""",kind,incident)
+            ver = uuid4()
+            db.execute("insert into evidence.fact_sources values(%s,%s)",(ver,proof))
+            db.execute("""insert into evidence.fact_versions values
+                (%s,%s,current_date,clock_timestamp(),'ASSERTED','X',null,null)""",(ver,series))
             db.execute("insert into claim.h_procedures values(%s,%s,%s,%s,%s,'X',current_date)",
                        (fact("procedures"), uuid4(), subject, scheme, version))
-        assert one(db, "select count(*) from claim.incident_categories where incident_id=%s", incident) == 3
+        assert one(db, """select count(distinct (result_scheme,result_version,result_code))
+            from evidence.fact_series join evidence.fact_types using(fact_type_id)
+            join evidence.fact_versions using(fact_id) where incident_id=%s""",incident) == 3
         assert one(db, """select count(distinct (procedure_scheme,procedure_version,procedure_code))
             from medical.procedures where incident_party_id=%s""", subject) == 3
 
@@ -469,7 +486,8 @@ def run(connect, name, bundled, evm):
             sinks["catalog"].receive(withdrawal)
         approve(checker, "claim", json.loads(withdrawal.payload)["event_id"], withdrawal.payload)
         assert send("catalog", rule, 2) == send("catalog", rule, 2)
-        assert one(db, "select count(*) from product.rule_release_events") == 3
+        assert dict(db.execute("""select event_kind,count(*) from product.rule_release_events
+            group by event_kind""").fetchall()) == {"PUBLISH":3,"WITHDRAW":1}
         print("  financial receipt and verified withdrawal OK")
 
 

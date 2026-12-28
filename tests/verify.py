@@ -46,12 +46,12 @@ plan GW benefit_plan_versions coverage_plan_selections plan_benefit_terms|計畫
 group FI organizations group_enrollments group_coverage_units member_eligibility run_group_basis|個別成員資格與權益
 id GW party_identifiers persons identity_reviews identity_review_evidence|重號及人工歸戶
 obj OM insured_subjects subject_parties subject_properties coverage_subjects|保障與標的一致
-incident OM incidents incident_revisions revision_causes revision_evidence run_incidents|採用哪一版事故及多因
+incident OM incidents incident_revisions fact_series.incident_id fact_versions fact_sources revision_evidence run_incidents intake_routes|採用哪一版事故及多因
 item GW submission_items item_review_units claim_review_units.occurrence_ref coverage_benefits.benefit_ref|漏審及錯派
 due FI benefit_due_events fact_versions decision_facts|無事故到期及生存認定
-death OM fact_versions fact_sources decision_facts decision_causes.finding_code ~PROXIMATE ~EXCLUDED ~adopt76|死亡版本、證據時序及近因採信
+death OM fact_versions fact_sources decision_facts decision_facts.finding_code rule_fact_inputs.is_cause ~PROXIMATE ~EXCLUDED ~adopt76|死亡版本、證據時序及近因採信
 diagnosis FH fact_series fact_versions fact_sources assessment_facts benefit_eligibility_assessments.result_code|診斷與各條款認定分離
-assess FI assessment_cases assessment_relations.relation_type run_assessments benefit_eligibility_assessments.effective_on|同日多次認定、差額及採用版
+assess FI assessment_cases.rule_version_id benefit_eligibility_assessments.clause_on assessment_relations.relation_type run_assessments benefit_eligibility_assessments.effective_on|同日多次認定、差額及採用版
 dis FI fact_versions decision_facts qualification_intervals benefit_eligibility_periods|失能程度、持續期間及復工
 metric FH fact_types.unit_code fact_versions.measurement assessment_facts|量表門檻與單位
 stay FH medical_encounters.encounter_type ward_segments item_stays benefit_event_encounters|住院合併條件與日數
@@ -113,7 +113,7 @@ for x in rules.splitlines():
  require(k not in checks and src in refs,k)
  checks[k]=(src,tests,b)
 feature=(D/'claims.feature').read_text(encoding='utf-8')
-require(hashlib.sha256(feature.encode()).hexdigest()=='dea63ee3f024a67743007f2684fcf6a61a9480d1cf69cec824207d4dd7f07500','Gherkin 基準已變更，請先審查差異')
+require(hashlib.sha256(feature.encode()).hexdigest()=='458a9c2f75622534a19f4da39aad423a8c62aefdc387860676866350a132eff4','Gherkin 基準已變更，請先審查差異')
 parsed=Parser().parse(feature);parsed['uri']='claims.feature'
 pickles=Compiler().compile(parsed)
 metadata={line+1: json.loads(row[4:]) for line,row in enumerate(feature.splitlines(),1) if row.startswith('  # {')}

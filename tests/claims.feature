@@ -711,10 +711,10 @@ Feature: 保險給付與理賠履行逐案驗證
     Then 用 decision_facts 指定採信版本。喪葬若依實支核付，費用證明與限額計算回查理算來源
 
   @I1763 @incident @death
-  Scenario: I1763 意外身故或傷害，受傷和死亡可分兩個日期，incident_links 串聯事件，revision_causes 逐筆記成因
-    Given 意外身故或傷害，受傷和死亡可分兩個日期，incident_links 串聯事件，revision_causes 逐筆記成因
+  Scenario: I1763 意外身故或傷害，受傷和死亡可分兩個日期，incident_links 串聯事件，fact_versions 逐筆記來源所述成因
+    Given 意外身故或傷害，受傷和死亡可分兩個日期，incident_links 串聯事件，fact_versions 逐筆記來源所述成因
     When 核對該給付項目的履行方式
-    Then 不同保障分案，decision_causes 分別記各原因是否採信，不能由身故分類直接推定意外責任
+    Then 不同保障分案，decision_facts.finding_code 分別記各原因的契約認定，不能由身故分類直接推定意外責任
 
   @I1764 @dis @assess
   Scenario: I1764 失能、加重、工作能力喪失，用 fact_versions 逐項記版本化判準、等級或能力結果、生效日及憑據

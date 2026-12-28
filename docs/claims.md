@@ -526,7 +526,7 @@ claim.v_act_candidates21 以單元已列求償為界，納入規則要求或同�
 
 ### 既有事故原因及入帳歷史
 
-**BR-47　事故原因只採一個來源。** 原始通報作為來源憑據保存。每次事故版本可登錄多個 revision_causes。核賠的 decision_causes 直接指向版本與原因，封存時再驗證該版本屬於此次 run_incidents。判斷結果仍各自屬於核賠決定，不把條款結論回填事故事實。
+**BR-47　事件成因與契約因果。** 查勘或通報所述成因以事件為事實對象，每份主張可有多個來源。商品以 rule_fact_inputs.is_cause 指定成因輸入，必須使用代碼型事實。每次理算按 run_incidents 採用事故修訂，再檢查事實是否屬於該事件、當時可知且來源完整。每一核賠決定依契約獨立記錄近因、促成、排除或不採信。同一事故在不同保障下可以有不同結論。
 
 **BR-48　正式入帳歷史。** claim.v_posted_balance20 將限額實際異動（L）與自負額封存及取代（D）轉為同一格式，按帳別、帳戶鍵、封存時點彙總再累加。兩種帳戶不互抵，帳戶本身決定幣別或量綱。延遲至交易結束檢查受影響帳戶的每個歷史餘額。未入帳保留仍由限額保留規則檢查，未追溯模擬歷史暫占。
 
@@ -826,7 +826,7 @@ flowchart TD
 
 **讀圖方式**　先辨識給付項目，再判斷歷次認定的關係。不同附約各自引用診斷和憑據。重度若屬同一附約的另一給付項次，也走右側的跨項流程。
 
-1. **定位標的。** 同一契約給付、承保對象及事由沿用原審理單元。後續申請透過案件關聯追到原單元，必要時重開。`assessment_cases` 依單元、判準版本和標的參照區分左右肢、不同病灶或其他評估對象。每個判準只有一個標的時使用穩定的整體參照。不同單元可共用憑據及診斷版本，各自判斷。判準版本變更須重新對應，禁止直接串接不同判準。
+1. **定位標的。** 同一契約給付、承保對象及事由沿用原審理單元。後續申請透過案件關聯追到原單元，必要時重開。`assessment_cases` 依單元、商品規則版本、判準及標的參照區分左右肢、不同病灶或其他評估對象。每個判準只有一個標的時使用穩定的整體參照。不同單元可共用憑據及診斷版本，各自判斷。判準版本變更須重新對應，禁止直接串接不同判準。
 2. **分清日期。** `fact_versions.effective_on` 是事實適用日，`effective_on` 是條款認定適用日，`assessed_at` 是認定作成時點，`decided_at` 是核賠時點。`v_assessments` 由標的鍵取得單元與判準。僅診斷事實本身有誤時才更正診斷版本。每次認定另掛一至多份來源憑據。
 3. **選擇依據。** 理算以 `knowledge_at` 截止已知資料，採 `run_basis_dates` 的 ASSESSMENT 日期，省略時沿用 `basis_on`。每個適用判準至少有一個標的，每個當時已有適用認定的標的恰選一筆 CURRENT。PRIOR 表示前次，BASELINE 表示比較基準，兩者須早於本次作成。COMPARATIVE 可記同時的其他意見。歷史依據不能單獨支持核賠。標的所需清單、評估人授權及意見衝突的裁決由審查服務核實。
 4. **保留歷程。** `assessment_relations` 從前次指向作成時間較晚的認定，先建立關係再採用後次結果。相同時刻的平行意見各自留存，可由稍後的裁決分別引用。審查服務須按實際登錄時點控管補登、拒絕倒填已知時間，並在新資料到達後重審受影響的決定。
@@ -891,7 +891,7 @@ A 累計 356.1644，若已核 273.9726，本次只新增 82.1918。C 獨立核�
 
 - period_rights 是本版完整本金分布，按受益人及 obligation_id 勾稽，同日不同義務分列。一次金也填權利日。零額省略。v_period_postings 按期對照差額，v_right_changes 再核對受益人總額。七月追收一萬、八月補一萬須分別入帳。同一期先沖未付，再追已付。十萬已付改判六萬再恢復十萬時，尚未收回的四萬以 recovery_releases 沖銷。已收一萬則沖三萬並補一萬。合併多期追收須以 recovery_applications 指明實收歸屬。
 - limit_bases 逐計畫、憑據及來源行分配日期和用量。服務依來源拆期並核實日期，資料庫按帳戶勾稽來源總量。兩年各認列一萬、四萬時，零與五萬的帳戶分配應失敗。PERSON 使用統一對象，額度由計畫及期間區分。純實支在 benefit_rules.expense_limited 登錄，定額及混合給付另由規則核算。
-- 撤件與移轉採最新 coverage_assessments，v_active_links 保留歷史且只取有效申請。未決且無其他有效申請的試算可用 NOT_APPLICABLE 加原因終止。有決定時須處理既有義務。涉及實體重審的 REOPENED 須選 reopen_kind = REASSESS，重新結案須有重開後的最新核定封存。行政重開仍可沿用本金決定。
+- 撤件與移轉採最新 intake_routes，v_active_links 保留歷史且只取有效申請。未決且無其他有效申請的試算可用 NOT_APPLICABLE 加原因終止。有決定時須處理既有義務。涉及實體重審的 REOPENED 須選 reopen_kind = REASSESS，重新結案須有重開後的最新核定封存。行政重開仍可沿用本金決定。
 
 - 責任險以 affected_parties 明列該審理單元涵蓋的受傷者，對應事故及實際就醫者。僅法律責任標的可使用此路徑，服務核對求償資格及因果關係。
 
@@ -1007,7 +1007,7 @@ flowchart TD
 B03 與 C01 的給付種類可以相同，各自引用條款與規則，拒賠或重核其中一項不改動另一項。若條款 E 只使 B01 加倍，記入 benefit_term_applications，不再建立另一筆日額。若 E 同時創設獨立請求權，才另列該項次。
 
 **圖 D　承保項目如何對應理賠請求**
-由上往下對照保險契約及送件內容。承保比對成功後才進入逐項審理。只調整日額倍數的條款沿用原給付項目，有獨立請求權的項目則分開核賠。
+由上往下對照保險契約及送件內容。收件配對後逐項審理承保責任。只調整日額倍數的條款沿用原給付項目，有獨立請求權的項目則分開核賠。
 
 ```mermaid
 flowchart TD
@@ -1015,10 +1015,10 @@ flowchart TD
   C --> B["保險給付項目"]
   C --> M["修改條款"] -->|調整既有給付| B
   B --> S["給付適用對象與審理事由"]
-  S --> A{"承保比對"}
+  S --> A{"收件分流"}
   R["理賠請求項目"] --> A
-  A -->|符合| E["建立理賠審理單元"]
-  A -->|未承保| N["記錄比對結果與理由"]
+  A -->|已配對| E["建立理賠審理單元"]
+  A -->|未配對| N["待查或移轉"]
   E --> U["給付要件認定、理算及覆核"]
   U --> D["理賠決定"]
   D -->|核給| F["確認權利人及給付內容"]
@@ -1027,7 +1027,7 @@ flowchart TD
 
 **BR-17　契約。** 保單內的 coverage_no 識別投保項次。component_kind 區分 BASE、RIDER、ENDORSEMENT。product_ref 指向商品，條款原件、效期及承保金額見 BR-31。coverage_relations 限同一保單，ATTACHED 表依附，MODIFIES 表修改，禁止循環。coverage_benefits 的鍵是承保項目加給付項次，同一種類可重複。benefit_subjects 明列適用對象並以兩組複合外鍵防止跨保障錯配。保障從生效、停效、復效至終止均追加效力點。coverage_status 先以資料截止時間篩選，再取基準日當時最近的生效點，同日按生效時間及登錄時間排序，細節見 BR-32。未知須補查，非有效僅能拒賠。主約停效是否連動附約由承保端依條款展開各項效力，不能一律推定。修改條款適用時，服務須依當時效力及優先順序選用完整規則包。
 
-**BR-18　受理與審理。** 同號證件可並存，claim_identities 連到案件採用的身分查證版本。request_scheme、request_version、request_code 須同時填寫或同時留空。保單已識別但無適用項目時，在 coverage_assessments 留存負向結論、審查人及理由。保單尚未識別時留在受理端，不得虛構案件。每案先登記 claim_targets，再按契約展開候選並登錄發生清單，對可能適用的項目逐一建立審理單元。item_review_units 保留多對多，直接請求不得以 NOT_APPLICABLE 略過裁定。純篩選候選若不適用，登錄 NOT_APPLICABLE 及理由。申請補充採新原件及新評估，已採用之配對不得回填。每份申請是否已送達所有應比對的保單仍由受理端核對。
+**BR-18　受理與審理。** 同號證件可並存，claim_identities 連到案件採用的身分查證版本。request_scheme、request_version、request_code 須同時填寫或同時留空。待查及未配對項目不得結案，分流結果不決定承保責任。保單尚未識別時留在受理端，不得虛構案件。每案先登記 claim_targets，再按契約展開候選並登錄發生清單，對可能適用的項目逐一建立審理單元。item_review_units 保留多對多，直接請求不得以 NOT_APPLICABLE 略過裁定。純篩選候選若不適用，登錄 NOT_APPLICABLE 及理由。申請補充採新原件及新評估，已採用之配對不得回填。每份申請是否已送達所有應比對的保單仍由受理端核對。
 
 **BR-19　費用與額度。** expense_allocations 保存原幣分項。run_expenses 使用契約指定的 expense_pool，不得自行分池。實支須有費用分攤、申請行與採用版本，醫療分攤另核對就醫者及事故，定額不登實支耗用。v_current_expenses 列出最新有效裁定的採用行。共用池必須由承保端配置，實支正額核給必須列明認列費用。服務核對實際認列、匯率與支付條件。額度見 BR-22。
 
@@ -1045,7 +1045,7 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 #### 核定、付款與結案的交易順序
 
 1. 先匯入完整契約、效力、規則、對象與額度配置，再受理和建立審理單元。團險核給須有有效 run_group_basis。已確認無資格可用 run_group_basis.exclusion_code 加 run_evidence 正式拒賠。兩種依據互斥，待查時皆不核定。若根本不在承保對象清單，改記申請比對結果。
-2. 每次事件認定先登記 incident_revisions，同交易補齊 revision_evidence 及 revision_causes，再交由 run_incidents 引用。採用後不得補掛。理算固定當時的規則、資料截止時間、身分查證及醫療證據。artifact_ref 為 sha256 加冒號及 64 位小寫十六進位摘要，服務須保存並驗算包含引擎、條款與進位方式的規則包。名稱、身分證號、生日或性別都不能取代主體鍵。
+2. 每次事故修訂先登記 incident_revisions，同交易補齊 revision_evidence，再交由 run_incidents 引用。事件分類、成因等主張依原件另記 fact_versions。採用後不得補掛。理算固定當時的規則、資料截止時間、身分查證及醫療證據。artifact_ref 為 sha256 加冒號及 64 位小寫十六進位摘要，服務須保存並驗算包含引擎、條款與進位方式的規則包。名稱、身分證號、生日或性別都不能取代主體鍵。
 3. 依序登錄理算明細、人工調整、資格期間、run_limits 和 run_reviews。最後一關必須為核定人本人的 AUTHORIZED，授權政策、額度及職務分離由服務查核。第一筆授權後即停止補寫理算依據，重算另開理算。現金核定保存本版權利總額，必須等於理算合計，差異先以具理由及經辦人的調整說明。純豁免或無現金拒賠可不填金額。填零時應有合計為零的計算。
 4. 核賠交易寫入 claim_decisions、核賠依據及額度過帳，最後以 decision_seals 封存。另以 SERIALIZABLE 交易完成分配及其封存，依 BR-33 獨立結算和支付。後續證據及申覆另開 review_cases，APPEAL 連回原判。後續改判指向同一審理單元最後一版，不能回寫舊判。
 5. v_decision_delta 只顯示總額差。v_right_changes 以分配決定及受益人比較本版與前版權利差 right_delta 和實際入帳差 booked_delta，增加建新期款，減少先用 REVISION 沖減未付本金，已支付才用 OVERPAYMENT 配對 recovery_sources。原實付未沖正、同一審理單元且不能重複追收。依 BR-24 分期勾稽，服務另外核對退還義務人、稅費及利息、在途款與匯率。v_current_expenses 列出未被取代且獲核給的理算所用費用。
@@ -1135,7 +1135,7 @@ order by coverage_no,benefit_ref,occurrence_ref,review_unit_id;
 |給付情境|要保存的獨立事實|核定與執行|
 |---|---|---|
 |一般身故、宣告死亡、喪葬費用|事件記死亡日，`fact_versions` 逐次登錄通報、證明或宣告及撤銷。宣告所定死亡日與查證時間分開|用 `decision_facts` 指定採信版本。喪葬若依實支核付，費用證明與限額計算回查理算來源|
-|意外身故或傷害|受傷和死亡可分兩個日期，`incident_links` 串聯事件，`revision_causes` 逐筆記成因|不同保障分案，`decision_causes` 分別記各原因是否採信，不能由身故分類直接推定意外責任|
+|意外身故或傷害|受傷和死亡可分兩個日期，`incident_links` 串聯事件，`fact_versions` 逐筆記來源所述成因|不同保障分案，`decision_facts.finding_code` 分別記各原因的契約認定，不能由身故分類直接推定意外責任|
 |失能、加重、工作能力喪失|用 `fact_versions` 逐項記版本化判準、等級或能力結果、生效日及憑據|用 `decision_facts` 分別指向既往及本次認定，補差額以本次核定為準|
 |長期照護、失能扶助|保存起始資格與複評，每次複評可有多項結果|每期以 `installment_facts` 連結實際採用的複評，未達續付條件不可撥款|
 |滿期、生存、祝壽|用 `benefit_due_events` 保存條款到期日和受查人。需要生存條件時以 `fact_versions` 留證|用 `decision_facts` 鎖定核定時證明，核准後按權利人分配|
@@ -2246,6 +2246,7 @@ erDiagram
     uuid rule_version_id PK,FK "固定商品規則"
     text entity_name PK "歷程類別或 @ 開頭的事實輸入名稱"
     boolean allow_absence  "允許記缺件或排除"
+    boolean is_cause "是否要求核賠判斷成因"
     text fact_scheme FK "事實碼系"
     text fact_version FK "事實版次"
     text fact_code FK "事實代碼"
@@ -2443,12 +2444,6 @@ erDiagram
     text role_scheme PK "代碼表識別"
     text role_code PK "事故角色"
   }
-  incident_categories["incident_categories　事故類別"] {
-    uuid incident_id PK, FK "事故鍵"
-    text category_scheme PK "代碼表識別"
-    text category_version PK "代碼表版本"
-    text category_code PK "性質碼"
-  }
   item_incidents["item_incidents　請求項目與事故"] {
     uuid item_id PK, FK "理賠請求項目鍵"
     uuid incident_id PK, FK "事故鍵"
@@ -2463,12 +2458,6 @@ erDiagram
     date effective_on "事實發生日"
     timestamptz recorded_at UK "入庫時點"
   }
-  revision_causes["revision_causes　事故版本原因"] {
-    uuid revision_id PK, FK "版本鍵"
-    text cause_scheme PK "代碼表識別"
-    text cause_version PK "代碼表版本"
-    text cause_code PK "原因碼"
-  }
   revision_evidence["revision_evidence　事故版本憑據"] {
     uuid revision_id PK, FK "認定鍵"
     uuid evidence_id PK, FK "來源憑據鍵"
@@ -2476,13 +2465,11 @@ erDiagram
   incidents ||..o{ incident_parties : "事故鍵"
   parties ||..o{ incident_parties : "主體鍵"
   incident_parties ||--o{ incident_roles : "事故關係人鍵"
-  incidents ||--o{ incident_categories : "事故鍵"
   submission_items ||--o{ item_incidents : "理賠請求項目鍵"
   incidents ||--o{ item_incidents : "事故鍵"
   incidents ||--o{ incident_links : "先行事件"
   incidents ||--o{ incident_links : "後續事件"
   incidents ||..o{ incident_revisions : "事件鍵"
-  incident_revisions ||--o{ revision_causes : "版本鍵"
   incident_revisions ||--o{ revision_evidence : "認定鍵"
   evidence_records ||--o{ revision_evidence : "來源憑據鍵"
 ```
@@ -2801,13 +2788,13 @@ erDiagram
   parties["parties　主體"]
   policy_claims["policy_claims　理賠案件"]
   submission_items["submission_items　理賠請求項目"]
-  coverage_assessments["coverage_assessments　承保比對結果"] {
+  intake_routes["intake_routes　收件分流"] {
     uuid claim_id PK, FK "案件鍵"
     uuid item_id PK, FK "理賠請求項目"
     timestamptz assessed_at PK "評估時間"
     text result_code "比對結論"
     text reviewer_ref "審理人"
-    text reason_code "未配對原因碼"
+    text reason_code "分流原因碼"
   }
   member_eligibility["member_eligibility　成員承保資格"] {
     uuid review_unit_id PK, FK "審理單元鍵"
@@ -2820,8 +2807,8 @@ erDiagram
     uuid review_unit_id PK, FK "審理單元鍵"
     uuid evidence_id PK, FK "來源憑據鍵"
   }
-  policy_claims ||--o{ coverage_assessments : "案件鍵"
-  submission_items ||--o{ coverage_assessments : "理賠請求項目"
+  policy_claims ||--o{ intake_routes : "案件鍵"
+  submission_items ||--o{ intake_routes : "理賠請求項目"
   claim_review_units ||--o| member_eligibility : "審理單元鍵"
   parties ||..o{ member_eligibility : "實際成員"
   member_eligibility ||--o{ member_eligibility_evidence : "審理單元鍵"
@@ -3020,13 +3007,6 @@ erDiagram
     text role_scheme "代碼表識別"
     text role_code  "事故角色"
   }
-  h_incident_categories["h_incident_categories　事故類別歷程"] {
-    uuid change_id PK,FK "唯一異動"
-    uuid incident_id FK "事故鍵"
-    text category_scheme "代碼表識別"
-    text category_version "代碼表版本"
-    text category_code  "性質碼"
-  }
   h_item_incidents["h_item_incidents　請求項目與事故歷程"] {
     uuid change_id PK,FK "唯一異動"
     uuid item_id FK "理賠請求項目鍵"
@@ -3048,8 +3028,6 @@ erDiagram
   }
   fact_changes ||--o| h_incident_roles : "唯一異動"
   incident_parties ||..o{ h_incident_roles : "事故關係人鍵"
-  fact_changes ||--o| h_incident_categories : "唯一異動"
-  incidents ||..o{ h_incident_categories : "事故鍵"
   fact_changes ||--o| h_item_incidents : "唯一異動"
   submission_items ||..o{ h_item_incidents : "理賠請求項目鍵"
   incidents ||..o{ h_item_incidents : "事故鍵"
@@ -3298,6 +3276,7 @@ erDiagram
   evidence_types ||--o{ fact_source_types : "允許的原件類別"
   fact_types ||--o{ fact_source_types : "可用來源"
   fact_types ||..o{ fact_series : "事實定義"
+  incidents |o..o{ fact_series : "事件本身"
   incident_parties |o..o{ fact_series : "事故關係人"
   parties |o..o{ fact_series : "當事人"
   geographic_locations |o..o{ fact_series : "地點版本"
@@ -3682,7 +3661,16 @@ erDiagram
 ```mermaid
 erDiagram
   direction TB
+  assessment_cases["assessment_cases　給付要件認定標的"] {
+    uuid assessment_case_id PK "認定標的"
+    uuid review_unit_id FK "審理單元"
+    uuid rule_version_id FK "固定條款的規則版本"
+    text criterion_ref FK "判準"
+    text assessment_ref "評估對象"
+  }
+  benefit_criteria ||..o{ assessment_cases : "規則版本與判準"
   benefit_eligibility_assessments["benefit_eligibility_assessments　保險給付要件認定"] {
+    date clause_on "選用條款的業務日"
     uuid determination_id PK "區分同日甚至同時的判斷"
     uuid assessment_case_id FK "回查標的及判準"
     date effective_on "此次結果適用起日"
@@ -4486,14 +4474,6 @@ erDiagram
     text weight_code "採信結果"
     text reason_code "取捨原因"
   }
-  decision_causes["decision_causes　核賠採用事故原因"] {
-    uuid decision_id PK, FK "理賠決定鍵"
-    uuid revision_id PK, FK "採用的事故版本鍵"
-    text cause_scheme PK, FK "代碼表識別"
-    text cause_version PK, FK "代碼表版本"
-    text cause_code PK, FK "成因碼"
-    text finding_code "判斷結果"
-  }
   decision_losses["decision_losses　核定損失"] {
     uuid decision_id PK, FK "理賠決定鍵"
     uuid loss_id PK, FK "損失鍵"
@@ -4518,8 +4498,6 @@ erDiagram
   claim_decisions |o..o{ claim_decisions : "前次核定鍵"
   claim_decisions ||--o{ decision_evidence : "理賠決定鍵"
   evidence_records ||--o{ decision_evidence : "來源憑據鍵"
-  claim_decisions ||--o{ decision_causes : "理賠決定鍵"
-  revision_causes ||--o{ decision_causes : "事故版本與原因複合鍵"
   claim_decisions ||--o{ decision_losses : "理賠決定鍵"
   losses ||--o{ decision_losses : "損失鍵"
   claim_decisions ||--o| decision_seals : "理賠決定鍵"
@@ -5555,11 +5533,9 @@ erDiagram
 |[`incidents`](#tbl-incidents)|申報事故|9|
 |[`incident_parties`](#tbl-incident_parties)|事故關係人|9|
 |[`incident_roles`](#tbl-incident_roles)|事故角色|9|
-|[`incident_categories`](#tbl-incident_categories)|事故類別|9|
 |[`item_incidents`](#tbl-item_incidents)|請求項目與事故|9|
 |[`incident_links`](#tbl-incident_links)|事故關聯|9|
 |[`incident_revisions`](#tbl-incident_revisions)|事故版本|9|
-|[`revision_causes`](#tbl-revision_causes)|事故版本原因|9|
 |[`revision_evidence`](#tbl-revision_evidence)|事故版本憑據|9|
 |[`pc_facts`](#tbl-pc_facts)|產險事實紀錄|9p|
 |[`pc_fact_evidence`](#tbl-pc_fact_evidence)|產險事實憑據|9p|
@@ -5592,7 +5568,7 @@ erDiagram
 |[`mandate_revocations`](#tbl-mandate_revocations)|代理權撤回|10p|
 |[`legal_acts`](#tbl-legal_acts)|求償與法律行為|10p|
 |[`act_mandates`](#tbl-act_mandates)|行為採用代理權|10p|
-|[`coverage_assessments`](#tbl-coverage_assessments)|承保比對結果|11|
+|[`intake_routes`](#tbl-intake_routes)|收件分流|11|
 |[`member_eligibility`](#tbl-member_eligibility)|成員承保資格|11|
 |[`member_eligibility_evidence`](#tbl-member_eligibility_evidence)|成員資格憑據|11|
 |[`document_requirements`](#tbl-document_requirements)|理賠應備文件|12|
@@ -5608,7 +5584,6 @@ erDiagram
 |[`h_incidents`](#tbl-h_incidents)|申報事故歷程|12h1|
 |[`h_incident_parties`](#tbl-h_incident_parties)|事故關係人歷程|12h1|
 |[`h_incident_roles`](#tbl-h_incident_roles)|事故角色歷程|12h2|
-|[`h_incident_categories`](#tbl-h_incident_categories)|事故類別歷程|12h2|
 |[`h_item_incidents`](#tbl-h_item_incidents)|請求項目與事故歷程|12h2|
 |[`h_incident_links`](#tbl-h_incident_links)|事故關聯歷程|12h2|
 |[`h_claim_review_units`](#tbl-h_claim_review_units)|理賠審理單元歷程|12h2|
@@ -5738,7 +5713,6 @@ erDiagram
 |[`notice_routes`](#tbl-notice_routes)|決定通知途徑|21n|
 |[`claim_decisions`](#tbl-claim_decisions)|理賠決定|22|
 |[`decision_evidence`](#tbl-decision_evidence)|理賠決定憑據|22|
-|[`decision_causes`](#tbl-decision_causes)|核賠採用事故原因|22|
 |[`decision_losses`](#tbl-decision_losses)|核定損失|22|
 |[`decision_seals`](#tbl-decision_seals)|理賠決定封存|22|
 |[`decision_notices`](#tbl-decision_notices)|理賠決定通知|22|
@@ -7256,6 +7230,7 @@ BR-57　按給付規則版本先定義所需的事實類別。
 |`rule_version_id`|`uuid`|是|固定商品規則|benefit_rules.rule_version_id|
 |`entity_name`|`text`|是|歷程類別或 @ 開頭的事實輸入名稱|—|
 |`allow_absence`|`boolean`|是|允許記缺件或排除|—|
+|`is_cause`|`boolean`|是|限代碼型事件事實，核賠須逐筆判斷原因|—|
 |`fact_scheme`|`text`|文件事實必填|事實碼系|fact_types.fact_scheme|
 |`fact_version`|`text`|文件事實必填|事實版次|fact_types.fact_version|
 |`fact_code`|`text`|文件事實必填|事實代碼|fact_types.fact_code|
@@ -7593,23 +7568,6 @@ BR-41　公司案號依發號範圍唯一，子案號只在父案內唯一。
 
 - `(incident_party_id)` → `incident_parties(incident_party_id)`
 
-<a id="tbl-incident_categories"></a>
-
-#### `incident_categories`　事故類別
-
-一次事故具有的一項性質
-
-由 [`h_incident_categories`](#tbl-h_incident_categories) 投影，承辦人僅能追加建立或撤銷事件。PK `(incident_id, category_scheme, category_version, category_code)`
-
-|欄位|型別|必填|用途|風險|
-|---|---|---|---|---|
-|`incident_id` PK FK|`uuid`|是|事故鍵|同一事件可並列多種性質|
-|`category_scheme` PK|`text`|是|代碼表識別|界定碼值適用範圍|
-|`category_version` PK|`text`|是|代碼表版本|區分相同碼值的不同版本|
-|`category_code` PK|`text`|是|性質碼|辨別身故、受傷等客觀事件|
-
-- `(incident_id)` → `incidents(incident_id)`
-
 <a id="tbl-item_incidents"></a>
 
 #### `item_incidents`　請求項目與事故
@@ -7658,23 +7616,6 @@ BR-41　公司案號依發號範圍唯一，子案號只在父案內唯一。
 |`recorded_at` UK|`timestamptz`|是|入庫時點|排除當時尚未知悉的更正|
 
 - `(incident_id)` → `incidents(incident_id)`
-
-<a id="tbl-revision_causes"></a>
-
-#### `revision_causes`　事故版本原因
-
-事故版本採認的一個原因
-
-追加。PK `(revision_id, cause_scheme, cause_version, cause_code)`
-
-|欄位|型別|必填|用途|風險|
-|---|---|---|---|---|
-|`revision_id` PK FK|`uuid`|是|版本鍵|更正時不改寫舊原因|
-|`cause_scheme` PK|`text`|是|代碼表識別|界定碼值適用範圍|
-|`cause_version` PK|`text`|是|代碼表版本|區分相同碼值的不同版本|
-|`cause_code` PK|`text`|是|原因碼|同一版可有多因|
-
-- `(revision_id)` → `incident_revisions(revision_id)`
 
 <a id="tbl-revision_evidence"></a>
 
@@ -8138,9 +8079,9 @@ BR-39　契約時窗、請求、協商及司法行為各自留存。
 
 ### 11　承保效力與資格
 
-<a id="tbl-coverage_assessments"></a>
+<a id="tbl-intake_routes"></a>
 
-#### `coverage_assessments`　承保比對結果
+#### `intake_routes`　收件分流
 
 理賠請求項目在一案中的一次篩選結果
 
@@ -8149,11 +8090,11 @@ BR-39　契約時窗、請求、協商及司法行為各自留存。
 |欄位|型別|必填|用途|風險|
 |---|---|---|---|---|
 |`claim_id` PK FK|`uuid`|是|案件鍵|同一請求可送多份保單|
-|`item_id` PK FK|`uuid`|是|理賠請求項目|未承保仍可保留處理結果|
+|`item_id` PK FK|`uuid`|是|理賠請求項目|配對前可留存待查狀態|
 |`assessed_at` PK|`timestamptz`|是|評估時間|追加更正並取最新結果|
-|`result_code`|`text`|是|比對結論|待查、命中、未保、期間外、對象不符或重複|
+|`result_code`|`text`|是|比對結論|待查、配對、未配對、重複、撤件或移轉|
 |`reviewer_ref`|`text`|是|審理人|追溯無審理單元時的判斷|
-|`reason_code`|`text`|否|未配對原因碼|保留排除理由|
+|`reason_code`|`text`|否|分流原因碼|依分流狀態檢查，禁止填寫條款除外|
 
 - `(claim_id)` → `policy_claims(claim_id)`
 - `(item_id)` → `submission_items(item_id)`
@@ -8437,20 +8378,6 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 |`incident_party_id`|`uuid`|是|事故關係人鍵|incident_parties.incident_party_id|
 |`role_scheme`|`text`|是|代碼表識別|界定碼值適用範圍|
 |`role_code`|`text`|是|事故角色|—|
-
-<a id="tbl-h_incident_categories"></a>
-
-#### `h_incident_categories`　事故類別歷程
-
-保存 incident_categories 每次建立與撤銷。 僅新增。鍵 (change_id)。
-
-|欄位|型別|必填|用途|參照|
-|---|---|---|---|---|
-|`change_id`|`uuid`|是|唯一異動|fact_changes.change_id|
-|`incident_id`|`uuid`|是|事故鍵|incidents.incident_id|
-|`category_scheme`|`text`|是|代碼表識別|界定碼值適用範圍|
-|`category_version`|`text`|是|代碼表版本|區分相同碼值的不同版本|
-|`category_code`|`text`|是|性質碼|—|
 
 <a id="tbl-h_item_incidents"></a>
 
@@ -8816,7 +8743,7 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 #### `fact_series`　事實與對象
 
-主鍵 `(fact_id)`。fact_type_id 指向定義。incident_party_id、party_id、subject_id 及地點 location_ref 恰選一個。啟用財損後可填地點，須一併指定 assessor_ref（查勘人識別）與 assessed_at（查勘時點）。啟用醫療後可用 care_encounter_id 連到同一事故關係人的就醫紀錄。
+主鍵 `(fact_id)`。fact_type_id 指向定義。incident_id、incident_party_id、party_id、subject_id 及地點 location_ref 恰選一個。啟用財損後可填地點，須一併指定 assessor_ref（查勘人識別）與 assessed_at（查勘時點）。啟用醫療後可用 care_encounter_id 連到同一事故關係人的就醫紀錄。
 
 <a id="tbl-fact_versions"></a>
 
@@ -8840,7 +8767,7 @@ BR-53　同一案件分行估列，一批一次核准並整批回執。
 
 #### `decision_facts`　核賠採信
 
-主鍵 `(decision_id, fact_version_id)`。basis_role 區分 CURRENT 與 PRIOR，既往事實僅供比較。
+主鍵 `(decision_id, fact_version_id)`。basis_role 區分 CURRENT 與 PRIOR，既往事實僅供比較。屬於成因輸入的當期版本必填 finding_code，使用 PROXIMATE、CONTRIBUTING、EXCLUDED 或 NOT_ADOPTED。其他輸入留空。
 
 <a id="tbl-installment_facts"></a>
 
@@ -9402,7 +9329,8 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 |---|---|---|---|
 |`assessment_case_id`|uuid|是|跨次認定共用的標的鍵|
 |`review_unit_id`|uuid|是|限定同一給付及事由|
-|`criterion_ref`|text|是|固定適用判準版本|
+|`criterion_ref`|text|是|與規則版本一起參照 benefit_criteria|
+|`rule_version_id`|uuid|是|透過 benefit_rules 固定條款版次|
 |`assessment_ref`|text|是|區別同判準下不同病灶、部位或評估對象|
 
 <a id="tbl-benefit_eligibility_assessments"></a>
@@ -9416,6 +9344,7 @@ BR-54　版本內容與現況共用欄位語意，異動鍵固定各次紀錄。
 |`determination_id`|uuid|是|區分同日甚至同時的判斷|
 |`assessment_case_id`|uuid|是|回查標的及判準|
 |`effective_on`|date|是|此次結果適用起日，可與初次確診日不同|
+|`clause_on`|date|是|依此日及 assessed_at 選定條款。當期認定須與理算選版日相同|
 |`result_code`|text|是|由判準結果字典限定的本次結論|
 |`assessed_at`|timestamptz|是|記錄何時作成判斷，控制理算可知範圍|
 |`assessor_ref`|text|是|追溯審查者或規則引擎|
@@ -10588,26 +10517,6 @@ BR-60　逐次記錄通道及實際發送時刻。
 
 - `(decision_id)` → `claim_decisions(decision_id)`
 - `(evidence_id)` → `evidence_records(evidence_id)`
-
-<a id="tbl-decision_causes"></a>
-
-#### `decision_causes`　核賠採用事故原因
-
-一次核定對一個原因的契約判斷
-
-追加。PK `(decision_id, revision_id, cause_scheme, cause_version, cause_code)`
-
-|欄位|型別|必填|用途|風險|
-|---|---|---|---|---|
-|`decision_id` PK FK|`uuid`|是|理賠決定鍵|區分各契約或改判對同一原因的認定|
-|`revision_id` PK FK|`uuid`|是|採用的事故版本鍵|與成因碼共同指定當次採用事實|
-|`cause_scheme` PK FK|`text`|是|代碼表識別|界定碼值適用範圍|
-|`cause_version` PK FK|`text`|是|代碼表版本|區分相同碼值的不同版本|
-|`cause_code` PK FK|`text`|是|成因碼|一案可逐項審查多個原因|
-|`finding_code`|`text`|是|判斷結果|辨識近因、促成、排除或不採信|
-
-- `(decision_id)` → `claim_decisions(decision_id)`
-- `(revision_id, cause_scheme, cause_version, cause_code)` → `revision_causes(revision_id, cause_scheme, cause_version, cause_code)`
 
 <a id="tbl-decision_losses"></a>
 
@@ -12254,7 +12163,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |表名|候選鍵|非主屬性|結論|
 |---|---|---|---|
-|[`rule_fact_inputs`](#tbl-rule_fact_inputs)　規則事實需求|(rule_version_id, entity_name)|allow_absence, fact_scheme, fact_version, fact_code|上述相依下符合 3NF|
+|[`rule_fact_inputs`](#tbl-rule_fact_inputs)　規則事實需求|(rule_version_id, entity_name)|allow_absence, fact_scheme, fact_version, fact_code, is_cause|上述相依下符合 3NF|
 
 <a id="nf-7"></a>
 
@@ -12302,11 +12211,9 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |`incidents`　申報事故|(incident_id)|reported_on_date, lock_version|BR-02 符合|
 |`incident_parties`　事故關係人|(incident_party_id)、(incident_id, party_id)|lock_version|BR-02 符合|
 |`incident_roles`　事故角色|(incident_party_id, role_scheme, role_code)|全為主屬性|BR-02 符合|
-|`incident_categories`　事故類別|(incident_id, category_scheme, category_version, category_code)|全為主屬性|BR-02 符合|
 |`item_incidents`　請求項目與事故|(item_id, incident_id)|全為主屬性|BR-02 符合|
 |`incident_links`　事故關聯|(prior_id, subsequent_id)|全為主屬性|BR-03 符合|
 |`incident_revisions`　事故版本|(revision_id)、(incident_id, recorded_at)|effective_on|BR-11 符合|
-|`revision_causes`　事故版本原因|(revision_id, cause_scheme, cause_version, cause_code)|全為主屬性|BR-18 符合|
 |`revision_evidence`　事故版本憑據|(revision_id, evidence_id)|全為主屬性|BR-18 符合|
 
 <a id="nf-9p"></a>
@@ -12374,7 +12281,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |表名|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|`coverage_assessments`　承保比對結果|(claim_id, item_id, assessed_at)|result_code, reviewer_ref, reason_code|BR-18 符合|
+|`intake_routes`　收件分流|(claim_id, item_id, assessed_at)|result_code, reviewer_ref, reason_code|BR-18 符合|
 |`member_eligibility`　成員承保資格|(review_unit_id)|party_id, covered_from, covered_until, lock_version|BR-05 符合|
 |`member_eligibility_evidence`　成員資格憑據|(review_unit_id, evidence_id)|全為主屬性|BR-10 符合|
 
@@ -12429,7 +12336,6 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |表名|候選鍵|非主屬性|結論|
 |---|---|---|---|
 |`h_incident_roles`　事故角色歷程|(change_id)|incident_party_id, role_scheme, role_code|符合 3NF|
-|`h_incident_categories`　事故類別歷程|(change_id)|incident_id, category_scheme, category_version, category_code|符合 3NF|
 |`h_item_incidents`　請求項目與事故歷程|(change_id)|item_id, incident_id|符合 3NF|
 |`h_incident_links`　事故關聯歷程|(change_id)|prior_id, subsequent_id|符合 3NF|
 |`h_claim_review_units`　理賠審理單元歷程|(change_id)|review_unit_id, claim_id, coverage_id, subject_id, benefit_ref, occurrence_ref|符合 3NF|
@@ -12495,7 +12401,7 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |[`fact_versions`](#tbl-fact_versions)|(fact_version_id)|另有候選鍵 (fact_id, recorded_at)|
 |[`fact_sources`](#tbl-fact_sources)|(fact_version_id, evidence_id)|每個版本至少引用一份已收到的原件版本|
 |[`assessment_facts`](#tbl-assessment_facts)|(determination_id, fact_version_id)|條款要件採信的事實版本|
-|[`decision_facts`](#tbl-decision_facts)|(decision_id, fact_version_id)|basis_role 區分 CURRENT 與 PRIOR，既往事實僅供比較|
+|[`decision_facts`](#tbl-decision_facts)|(decision_id, fact_version_id)|finding_code 為因果判斷，basis_role 區分 CURRENT 與 PRIOR，既往事實僅供比較|
 |[`installment_facts`](#tbl-installment_facts)|(installment_id, fact_version_id)|按期款權利日與分配決定時點核對|
 
 <a id="nf-15"></a>
@@ -12585,8 +12491,8 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 
 |表名|候選鍵|非主屬性|規則與 3NF|
 |---|---|---|---|
-|`assessment_cases`　給付要件認定標的|(assessment_case_id) 或 (review_unit_id,criterion_ref,assessment_ref)|全為主屬性|BR-29 符合|
-|`benefit_eligibility_assessments`　保險給付要件認定|(determination_id)|assessment_case_id, effective_on, result_code, assessed_at, assessor_ref|BR-29 符合|
+|`assessment_cases`　給付要件認定標的|(assessment_case_id) 或 (review_unit_id,rule_version_id,criterion_ref,assessment_ref)|全為主屬性|BR-29 符合|
+|`benefit_eligibility_assessments`　保險給付要件認定|(determination_id)|assessment_case_id, effective_on, result_code, assessed_at, assessor_ref, clause_on|BR-29 符合|
 |`assessment_relations`　認定前後關係|(previous_id,replacement_id)|relation_type, reason_code|BR-29 符合|
 |`assessment_evidence`　給付要件認定憑據|(determination_id,evidence_id)|全為主屬性|通過¹|
 |`assessment_procedures`　採信手術|(determination_id,procedure_id)|全為主屬性|通過¹|
@@ -12775,7 +12681,6 @@ BR-29 的審理單元、判準與部位只存於認定標的。每次結論取�
 |---|---|---|---|
 |`claim_decisions`　理賠決定|(decision_id)、(run_id)|cash_entitlement, prior_decision_id, decided_at, decision_code, reason_code, reviewer_ref|BR-05 符合|
 |`decision_evidence`　理賠決定憑據|(decision_id, evidence_id)|weight_code, reason_code|BR-10 符合|
-|`decision_causes`　核賠採用事故原因|(decision_id, revision_id, cause_scheme, cause_version, cause_code)|finding_code|BR-06 符合|
 |`decision_losses`　核定損失|(decision_id, loss_id)|assessed_amount, liability_mode|BR-08 符合|
 |`decision_seals`　理賠決定封存|(decision_id)|sealed_at|BR-18 符合|
 |`decision_notices`　理賠決定通知|(decision_id, recipient_id, evidence_id)|全為主屬性|BR-21 符合|
